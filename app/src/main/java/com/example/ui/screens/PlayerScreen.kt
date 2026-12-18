@@ -1,0 +1,1898 @@
+package com.example.ui.screens
+
+import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Dns
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.Mouse
+import androidx.compose.material.icons.filled.OpenInBrowser
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SmartDisplay
+import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.PlayerView
+import com.example.R
+import com.example.data.extractor.NativeStreamSniffer
+import com.example.data.extractor.SniffedStream
+import com.example.data.model.StreamServer
+import com.example.data.subtitles.RemoteSubtitleTrack
+import com.example.data.subtitles.SubtitleCue
+import com.example.data.subtitles.SubtitleLoadState
+import com.example.data.subtitles.SubtitleManager
+import com.example.data.subtitles.SubtitleParser
+import com.example.ui.components.ServerPickerModal
+import com.example.ui.components.SubtitlePickerModal
+import com.example.ui.theme.CinemaBlack
+import com.example.ui.theme.CinemaCyan
+import com.example.ui.theme.CinemaDark
+import com.example.ui.theme.CinemaGold
+import com.example.ui.theme.CinemaRed
+import com.example.ui.theme.CinemaSurface
+import com.example.ui.theme.CinemaSurfaceVariant
+import com.example.ui.theme.FocusBorderGlow
+import com.example.ui.theme.TextGray
+import com.example.ui.theme.TextWhite
+import com.example.ui.video.HdrColorEngine
+import com.example.ui.video.HdrColorPreset
+import kotlinx.coroutines.delay
+import okhttp3.OkHttpClient
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlin.math.roundToInt
+
+private const val WEB_TV_USER_AGENT =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 SmartTV/1.0"
+
+private const val STANDARD_CHROME_UA =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+private class PlayerJsBridge(
+    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit
+) {
+    @JavascriptInterface
+    fun reportPlayback(seconds: Double, playing: Boolean) {
+        if (seconds >= 0) {
+            onTimeUpdate((seconds * 1000.0).toLong(), playing)
+        }
+    }
+
+    @JavascriptInterface
+    fun reportPostMessage(rawJson: String) {
+        runCatching {
+            val obj = JSONObject(rawJson)
+            val data = obj.optJSONObject("data") ?: obj
+            val timeSec = when {
+                data.has("currentTime") -> data.optDouble("currentTime", -1.0)
+                data.has("time") -> data.optDouble("time", -1.0)
+                data.has("position") -> data.optDouble("position", -1.0)
+                else -> -1.0
+            }
+            if (timeSec >= 0.0) {
+                val event = obj.optString("event", data.optString("event", ""))
+                val playing = !event.contains("pause", ignoreCase = true)
+                onTimeUpdate((timeSec * 1000.0).toLong(), playing)
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+fun PlayerScreen(
+    title: String,
+    tmdbId: Int,
+    isTv: Boolean,
+    initialSeason: Int = 1,
+    initialEpisode: Int = 1,
+    customStreamUrl: String? = null,
+    favoriteServerId: String? = null,
+    initialServerId: String? = null,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    val subtitleManager = remember { SubtitleManager(context.applicationContext) }
+
+    val orderedServers = remember(favoriteServerId) {
+        StreamServer.orderedWithFavorite(favoriteServerId)
+    }
+    var serverIndex by remember(orderedServers, initialServerId) {
+        val startIndex = if (!initialServerId.isNullOrBlank()) {
+            orderedServers.indexOfFirst { it.id == initialServerId }.coerceAtLeast(0)
+        } else {
+            0
+        }
+        mutableIntStateOf(startIndex)
+    }
+    val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
+
+    var season by remember { mutableIntStateOf(initialSeason) }
+    var episode by remember { mutableIntStateOf(initialEpisode) }
+    var showServerPicker by remember { mutableStateOf(false) }
+    var showExtractorInfo by remember { mutableStateOf(false) }
+    var showControls by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(true) }
+    var webViewInstance by remember { mutableStateOf<WebView?>(null) }
+    var lastLoadedWebUrl by remember { mutableStateOf<String?>(null) }
+    var customView by remember { mutableStateOf<View?>(null) }
+
+    // Integrated Built-in ExoPlayer vs Web TV Mode State
+    var preferBuiltInPlayer by remember { mutableStateOf(true) }
+    var sniffedStream by remember { mutableStateOf<SniffedStream?>(null) }
+    var isUsingNativePlayer by remember { mutableStateOf(false) }
+    var webFallbackRevealed by remember { mutableStateOf(false) }
+    var exoPlayerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
+    var nativePlayerView by remember { mutableStateOf<PlayerView?>(null) }
+    var nativeDurationMs by remember { mutableLongStateOf(0L) }
+    var nativeIsBuffering by remember { mutableStateOf(false) }
+
+    // Web Mode TV & Virtual Remote Pointer State
+    var webModeTv by remember { mutableStateOf(true) }
+    var pointerMode by remember { mutableStateOf(false) }
+    var cursorXFraction by remember { mutableFloatStateOf(0.5f) }
+    var cursorYFraction by remember { mutableFloatStateOf(0.5f) }
+
+    // GPU HDR Color Enhancement State (Default: Facial & Character Clarity)
+    var hdrPreset by remember { mutableStateOf(HdrColorPreset.FACE_CLARITY) }
+
+    // Mandatory Arabic Subtitles State
+    var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
+    var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var subtitleStatusLabel by remember { mutableStateOf("جاري تجهيز الترجمة العربية...") }
+    var playbackPosMs by remember { mutableLongStateOf(0L) }
+    var isVideoPlaying by remember { mutableStateOf(true) }
+    var hasBridgeTime by remember { mutableStateOf(false) }
+    var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
+    var subtitleReloadTrigger by remember { mutableIntStateOf(0) }
+    var showSubtitlePicker by remember { mutableStateOf(false) }
+    var availableSubtitleTracks by remember { mutableStateOf<List<RemoteSubtitleTrack>>(emptyList()) }
+    var isLoadingSubtitleList by remember { mutableStateOf(false) }
+    var selectedSubtitleTrack by remember { mutableStateOf<RemoteSubtitleTrack?>(null) }
+    var subtitlesEnabled by remember { mutableStateOf(true) }
+
+    // TV Remote HUD Banner state
+    var showRemoteBanner by remember { mutableStateOf(false) }
+    var remoteBannerText by remember { mutableStateOf("") }
+    var interactionTick by remember { mutableIntStateOf(0) }
+
+    val playerFocusRequester = remember { FocusRequester() }
+    val controlsEntryFocusRequester = remember { FocusRequester() }
+
+    fun triggerHudBanner(message: String) {
+        remoteBannerText = message
+        showRemoteBanner = true
+    }
+
+    val activeUrl = remember(customStreamUrl, currentServer, tmdbId, season, episode, isTv) {
+        if (!customStreamUrl.isNullOrBlank()) {
+            customStreamUrl
+        } else {
+            currentServer.getStreamUrl(tmdbId, season, episode, isTv)
+        }
+    }
+
+    // Check immediately if the passed URL is already a direct video stream (.m3u8 / .mp4 / .mpd)
+    LaunchedEffect(activeUrl) {
+        exoPlayerInstance?.stop()
+        exoPlayerInstance?.clearMediaItems()
+        isUsingNativePlayer = false
+        webFallbackRevealed = false
+        nativeDurationMs = 0L
+        playbackPosMs = 0L
+        hasBridgeTime = false
+        isLoading = true
+
+        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+            sniffedStream = NativeStreamSniffer.buildSniffedStream(
+                streamUrl = activeUrl,
+                pageUrl = activeUrl,
+                requestHeaders = null,
+                userAgent = WEB_TV_USER_AGENT
+            )
+        } else {
+            sniffedStream = null
+        }
+    }
+
+    // Keep first web player completely hidden while sniffing; reveal only if direct stream isn't exposed in 10s
+    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer) {
+        if (preferBuiltInPlayer && !isUsingNativePlayer) {
+            delay(10_000L)
+            if (!isUsingNativePlayer && sniffedStream == null) {
+                webFallbackRevealed = true
+                isLoading = false
+                webViewInstance?.evaluateJavascript(
+                    "document.querySelectorAll('video').forEach(v => { v.muted = false; v.play().catch(function(){}); });",
+                    null
+                )
+            }
+        }
+    }
+
+    // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured
+    LaunchedEffect(sniffedStream, preferBuiltInPlayer) {
+        val stream = sniffedStream
+        if (stream != null && preferBuiltInPlayer) {
+            isUsingNativePlayer = true
+            webFallbackRevealed = false
+            nativeIsBuffering = true
+
+            // Silence background WebView once stream is handed off to Native Built-in Player
+            webViewInstance?.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(v => { v.pause(); v.muted = true; });",
+                null
+            )
+
+            // Release previous player and build fresh OkHttp-backed ExoPlayer with stream headers
+            exoPlayerInstance?.release()
+
+            val headers = buildMap {
+                put("Referer", stream.referer)
+                put("User-Agent", stream.userAgent)
+                if (!stream.origin.isNullOrBlank()) {
+                    put("Origin", stream.origin)
+                }
+            }
+            val okHttp = OkHttpClient.Builder()
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(25, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .build()
+            val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
+                .setDefaultRequestProperties(headers)
+
+            val player = ExoPlayer.Builder(context)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .build()
+
+            val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
+            if (!stream.mimeType.isNullOrBlank()) {
+                mediaItemBuilder.setMimeType(stream.mimeType)
+            }
+
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(playbackState: Int) {
+                    nativeIsBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        nativeDurationMs = player.duration.coerceAtLeast(0L)
+                        isLoading = false
+                    }
+                }
+
+                override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    isVideoPlaying = isPlaying
+                }
+
+                override fun onPlayerError(error: PlaybackException) {
+                    // Graceful fallback to Integrated Web TV Mode if stream rejects native ExoPlayer
+                    isUsingNativePlayer = false
+                    webFallbackRevealed = true
+                    nativeIsBuffering = false
+                    isLoading = false
+                    webViewInstance?.evaluateJavascript(
+                        "document.querySelectorAll('video').forEach(v => { v.muted = false; v.play().catch(function(){}); });",
+                        null
+                    )
+                    triggerHudBanner("⚠️ تعذر التشغيل المباشر، تم التحويل لمشغل الويب TV")
+                }
+            })
+
+            player.setMediaItem(mediaItemBuilder.build())
+            player.playWhenReady = true
+            player.prepare()
+            exoPlayerInstance = player
+            nativePlayerView?.player = player
+        } else if (!preferBuiltInPlayer) {
+            exoPlayerInstance?.pause()
+            isUsingNativePlayer = false
+            webFallbackRevealed = true
+            isLoading = false
+            webViewInstance?.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(v => { v.muted = false; v.play().catch(function(){}); });",
+                null
+            )
+        }
+    }
+
+    // Poll exact playback time from ExoPlayer for frame-accurate Arabic Subtitles & Seekbar
+    LaunchedEffect(isUsingNativePlayer, exoPlayerInstance) {
+        while (isUsingNativePlayer && exoPlayerInstance != null) {
+            val player = exoPlayerInstance
+            if (player != null) {
+                playbackPosMs = player.currentPosition.coerceAtLeast(0L)
+                if (player.duration > 0) {
+                    nativeDurationMs = player.duration
+                }
+                hasBridgeTime = true
+            }
+            delay(200)
+        }
+    }
+
+    fun switchServer(delta: Int) {
+        val total = orderedServers.size
+        serverIndex = (serverIndex + delta + total) % total
+        val newServer = orderedServers[serverIndex]
+        triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
+        isLoading = true
+        hasBridgeTime = false
+        isUsingNativePlayer = false
+        webFallbackRevealed = false
+        sniffedStream = null
+    }
+
+    fun cycleHdrPreset() {
+        hdrPreset = hdrPreset.next()
+        webViewInstance?.let { HdrColorEngine.applyToWebView(it, hdrPreset) }
+        nativePlayerView?.let { pv -> HdrColorEngine.applyToView(pv.videoSurfaceView ?: pv, hdrPreset) }
+        triggerHudBanner("🎨 نمط التباين والألوان (GPU): ${hdrPreset.titleAr}")
+    }
+
+    fun toggleBuiltInVsWebMode() {
+        if (sniffedStream != null) {
+            preferBuiltInPlayer = !preferBuiltInPlayer
+            if (!preferBuiltInPlayer) webFallbackRevealed = true
+            triggerHudBanner(
+                if (preferBuiltInPlayer) "🎬 المشغل المدمج الأصلي مفعل"
+                else "📺 وضع مشغل الويب TV مفعل"
+            )
+        } else {
+            webModeTv = !webModeTv
+            webViewInstance?.let { wv ->
+                wv.settings.userAgentString = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                wv.reload()
+            }
+            triggerHudBanner(if (webModeTv) "📺 تم تفعيل وضع Web Mode TV" else "🌐 تم التبديل للوضع القياسي")
+        }
+    }
+
+    fun togglePointerMode() {
+        if (isUsingNativePlayer) {
+            triggerHudBanner("🎬 أنت في المشغل المدمج — استخدم الأسهم للتقديم والترجيع")
+            return
+        }
+        pointerMode = !pointerMode
+        if (pointerMode) {
+            showControls = false
+            triggerHudBanner("🖱️ مؤشر الويب TV مفعل — حرّك بالأسهم واضغط OK للنقر")
+        } else {
+            showControls = true
+            triggerHudBanner("🎮 تم العودة لأزرار تحكم المشغل")
+        }
+    }
+
+    fun seekNativeBy(deltaMs: Long) {
+        val player = exoPlayerInstance ?: return
+        if (!isUsingNativePlayer) return
+        val maxDur = if (player.duration > 0L) player.duration else Long.MAX_VALUE
+        val target = (player.currentPosition + deltaMs).coerceIn(0L, maxDur)
+        player.seekTo(target)
+        playbackPosMs = target
+        val secLabel = if (deltaMs > 0) "+${deltaMs / 1000} ثانية ⏩" else "${deltaMs / 1000} ثانية ⏪"
+        triggerHudBanner(secLabel)
+    }
+
+    fun togglePlayPause() {
+        if (isUsingNativePlayer) {
+            val player = exoPlayerInstance ?: return
+            val willPlay = !player.isPlaying
+            if (willPlay) player.play() else player.pause()
+            isVideoPlaying = willPlay
+        } else {
+            isVideoPlaying = !isVideoPlaying
+            webViewInstance?.evaluateJavascript(
+                "(function(){ const v=document.querySelector('video'); if(v){ if(v.paused) v.play(); else v.pause(); } })();",
+                null
+            )
+        }
+    }
+
+    fun dispatchWebViewTouchAtCursor() {
+        val wv = webViewInstance ?: return
+        val x = (cursorXFraction * wv.width).coerceIn(1f, (wv.width - 1).coerceAtLeast(1).toFloat())
+        val y = (cursorYFraction * wv.height).coerceIn(1f, (wv.height - 1).coerceAtLeast(1).toFloat())
+        val downTime = SystemClock.uptimeMillis()
+        val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val upEvent = MotionEvent.obtain(downTime, downTime + 60, MotionEvent.ACTION_UP, x, y, 0)
+        wv.dispatchTouchEvent(downEvent)
+        wv.dispatchTouchEvent(upEvent)
+        downEvent.recycle()
+        upEvent.recycle()
+    }
+
+    // Reset track list when episode/title changes
+    LaunchedEffect(tmdbId, isTv, season, episode) {
+        availableSubtitleTracks = emptyList()
+        selectedSubtitleTrack = null
+        subtitlesEnabled = true
+    }
+
+    // Load Mandatory / Selected Arabic Subtitles automatically
+    LaunchedEffect(tmdbId, isTv, season, episode, subtitleReloadTrigger, selectedSubtitleTrack) {
+        if (tmdbId <= 0) {
+            subtitleState = SubtitleLoadState.Unavailable("بث مخصص بدون معرف ترجمة")
+            subtitleStatusLabel = "بث مخصص بدون معرف ترجمة"
+            return@LaunchedEffect
+        }
+        subtitleCues = emptyList()
+        val flow = if (selectedSubtitleTrack != null) {
+            subtitleManager.loadSpecificSubtitleTrack(
+                tmdbId = tmdbId,
+                isTv = isTv,
+                season = season,
+                episode = episode,
+                track = selectedSubtitleTrack!!
+            )
+        } else {
+            subtitleManager.loadMandatoryArabicSubtitles(
+                tmdbId = tmdbId,
+                isTv = isTv,
+                season = season,
+                episode = episode,
+                forceRefresh = subtitleReloadTrigger > 0
+            )
+        }
+        flow.collect { state ->
+            subtitleState = state
+            when (state) {
+                is SubtitleLoadState.Loading -> {
+                    subtitleStatusLabel = "جاري جلب الترجمة العربية..."
+                }
+                is SubtitleLoadState.Translating -> {
+                    subtitleCues = state.partialCues
+                    subtitleStatusLabel = "ترجمة عربية فورية (${state.translatedCount}/${state.totalCount})..."
+                }
+                is SubtitleLoadState.Ready -> {
+                    subtitleCues = state.cues
+                    subtitleStatusLabel = state.sourceLabel
+                }
+                is SubtitleLoadState.Unavailable -> {
+                    subtitleStatusLabel = state.reason
+                }
+            }
+        }
+    }
+
+    // Populate available online subtitle tracks when Subtitle Picker opens
+    LaunchedEffect(showSubtitlePicker, tmdbId, isTv, season, episode) {
+        if (showSubtitlePicker && availableSubtitleTracks.isEmpty() && tmdbId > 0) {
+            isLoadingSubtitleList = true
+            availableSubtitleTracks = subtitleManager.getAvailableSubtitleTracks(
+                tmdbId = tmdbId,
+                isTv = isTv,
+                season = season,
+                episode = episode
+            )
+            isLoadingSubtitleList = false
+        }
+    }
+
+    // Fallback playback timer when in WebView mode without postMessage time updates
+    LaunchedEffect(isLoading, isVideoPlaying, hasBridgeTime, isUsingNativePlayer) {
+        while (true) {
+            delay(250)
+            if (!isUsingNativePlayer && !isLoading && isVideoPlaying && !hasBridgeTime) {
+                playbackPosMs += 250L
+            }
+        }
+    }
+
+    // Re-apply GPU HDR filter whenever preset or views update
+    LaunchedEffect(hdrPreset, webViewInstance, nativePlayerView) {
+        webViewInstance?.let { HdrColorEngine.applyToWebView(it, hdrPreset) }
+        nativePlayerView?.let { pv -> HdrColorEngine.applyToView(pv.videoSurfaceView ?: pv, hdrPreset) }
+    }
+
+    LaunchedEffect(showRemoteBanner, remoteBannerText) {
+        if (showRemoteBanner) {
+            delay(3200)
+            showRemoteBanner = false
+        }
+    }
+
+    LaunchedEffect(showControls, showServerPicker, showSubtitlePicker, interactionTick) {
+        if (showControls && !showServerPicker && !showSubtitlePicker) {
+            delay(8000)
+            showControls = false
+        }
+    }
+
+    LaunchedEffect(showControls, pointerMode) {
+        if (showControls && !pointerMode) {
+            delay(80)
+            runCatching { controlsEntryFocusRequester.requestFocus() }
+        } else {
+            runCatching { playerFocusRequester.requestFocus() }
+        }
+    }
+
+    val activeSubtitleCue = remember(subtitleCues, playbackPosMs, subtitleOffsetMs) {
+        val effectiveMs = (playbackPosMs + subtitleOffsetMs).coerceAtLeast(0L)
+        SubtitleParser.findActiveCue(subtitleCues, effectiveMs)
+    }
+
+    BackHandler {
+        when {
+            customView != null -> customView = null
+            pointerMode -> togglePointerMode()
+            showControls -> showControls = false
+            else -> onBack()
+        }
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(CinemaBlack)
+            .focusRequester(playerFocusRequester)
+            .focusable(enabled = !showControls || pointerMode)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    val code = keyEvent.nativeKeyEvent.keyCode
+                    if (showControls) {
+                        interactionTick++
+                    }
+
+                    if (pointerMode && !isUsingNativePlayer) {
+                        when (code) {
+                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                cursorYFraction = (cursorYFraction - 0.045f).coerceIn(0.02f, 0.98f)
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                cursorYFraction = (cursorYFraction + 0.045f).coerceIn(0.02f, 0.98f)
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                cursorXFraction = (cursorXFraction - 0.035f).coerceIn(0.02f, 0.98f)
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                cursorXFraction = (cursorXFraction + 0.035f).coerceIn(0.02f, 0.98f)
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_DPAD_CENTER,
+                            KeyEvent.KEYCODE_ENTER,
+                            KeyEvent.KEYCODE_BUTTON_A -> {
+                                dispatchWebViewTouchAtCursor()
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                    }
+
+                    // Global hardware remote shortcuts
+                    when (code) {
+                        KeyEvent.KEYCODE_CHANNEL_UP,
+                        KeyEvent.KEYCODE_MEDIA_NEXT,
+                        KeyEvent.KEYCODE_PROG_GREEN,
+                        KeyEvent.KEYCODE_BUTTON_R1 -> {
+                            switchServer(1)
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_CHANNEL_DOWN,
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                        KeyEvent.KEYCODE_PROG_RED,
+                        KeyEvent.KEYCODE_BUTTON_L1 -> {
+                            switchServer(-1)
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (isUsingNativePlayer) seekNativeBy(10_000L) else switchServer(1)
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            if (isUsingNativePlayer) seekNativeBy(-10_000L) else switchServer(-1)
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_PROG_BLUE,
+                        KeyEvent.KEYCODE_H,
+                        KeyEvent.KEYCODE_0 -> {
+                            cycleHdrPreset()
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_MENU,
+                        KeyEvent.KEYCODE_INFO,
+                        KeyEvent.KEYCODE_PROG_YELLOW -> {
+                            togglePointerMode()
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_CAPTIONS -> {
+                            subtitleReloadTrigger++
+                            triggerHudBanner("💬 تحديث الترجمة العربية الإجبارية...")
+                            return@onPreviewKeyEvent true
+                        }
+
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                        KeyEvent.KEYCODE_MEDIA_PLAY,
+                        KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                            togglePlayPause()
+                            showControls = true
+                            return@onPreviewKeyEvent true
+                        }
+                    }
+
+                    // When controls overlay is hidden: OK opens controls + focuses controls, Left/Right seeks in Native Player
+                    if (!showControls) {
+                        when (code) {
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                if (isUsingNativePlayer) {
+                                    seekNativeBy(10_000L)
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                if (isUsingNativePlayer) {
+                                    seekNativeBy(-10_000L)
+                                    return@onPreviewKeyEvent true
+                                }
+                            }
+                            KeyEvent.KEYCODE_DPAD_CENTER,
+                            KeyEvent.KEYCODE_ENTER,
+                            KeyEvent.KEYCODE_BUTTON_A -> {
+                                showControls = true
+                                return@onPreviewKeyEvent true
+                            }
+                            KeyEvent.KEYCODE_DPAD_UP,
+                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                showControls = true
+                                return@onPreviewKeyEvent true
+                            }
+                        }
+                    }
+                }
+                false
+            }
+            .pointerInput(pointerMode) {
+                detectTapGestures {
+                    if (!pointerMode) {
+                        showControls = !showControls
+                    }
+                }
+            }
+            .testTag("player_screen_container")
+    ) {
+        val containerWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
+        val containerHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
+
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden while extracting stream for built-in ExoPlayer)
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .alpha(if (!isUsingNativePlayer && (!preferBuiltInPlayer || webFallbackRevealed)) 1f else 0f),
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        loadWithOverviewMode = true
+                        useWideViewPort = true
+                        layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
+                        mediaPlaybackRequiresUserGesture = false
+                        javaScriptCanOpenWindowsAutomatically = false
+                        setSupportMultipleWindows(false)
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        userAgentString = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                        allowContentAccess = true
+                        allowFileAccess = true
+                        setSupportZoom(false)
+                        builtInZoomControls = false
+                        displayZoomControls = false
+                    }
+
+                    CookieManager.getInstance().setAcceptCookie(true)
+                    CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
+                    addJavascriptInterface(
+                        PlayerJsBridge { timeMs, playing ->
+                            if (!isUsingNativePlayer) {
+                                hasBridgeTime = true
+                                playbackPosMs = timeMs
+                                isVideoPlaying = playing
+                            }
+                        },
+                        "AndroidPlayerBridge"
+                    )
+
+                    HdrColorEngine.applyToWebView(this, hdrPreset)
+
+                    webChromeClient = object : WebChromeClient() {
+                        override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            customView = view
+                        }
+
+                        override fun onHideCustomView() {
+                            customView = null
+                        }
+
+                        override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                            if (newProgress > 65 && (!preferBuiltInPlayer || webFallbackRevealed)) {
+                                isLoading = false
+                            }
+                        }
+                    }
+
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                            if (!isUsingNativePlayer) {
+                                isLoading = true
+                            }
+                        }
+
+                        override fun shouldInterceptRequest(
+                            view: WebView?,
+                            request: WebResourceRequest?
+                        ): WebResourceResponse? {
+                            val reqUrl = request?.url?.toString() ?: return null
+                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs for Built-in ExoPlayer
+                            if (preferBuiltInPlayer && sniffedStream == null &&
+                                NativeStreamSniffer.isDirectMediaUrl(reqUrl)
+                            ) {
+                                val captured = NativeStreamSniffer.buildSniffedStream(
+                                    streamUrl = reqUrl,
+                                    pageUrl = activeUrl,
+                                    requestHeaders = request.requestHeaders,
+                                    userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                )
+                                mainHandler.post {
+                                    if (sniffedStream == null) {
+                                        sniffedStream = captured
+                                    }
+                                }
+                            }
+                            return super.shouldInterceptRequest(view, request)
+                        }
+
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            if (!preferBuiltInPlayer || webFallbackRevealed) {
+                                isLoading = false
+                            }
+                            val shouldMuteWeb = preferBuiltInPlayer && !webFallbackRevealed
+                            view?.let { wv ->
+                                HdrColorEngine.applyToWebView(wv, hdrPreset)
+                                wv.evaluateJavascript(
+                                    """
+                                    (function() {
+                                        window.open = function() { return null; };
+                                        window.alert = function() {};
+                                        window.confirm = function() { return true; };
+
+                                        if (${webModeTv}) {
+                                            var tvStyle = document.getElementById('cinema-web-tv-mode');
+                                            if (!tvStyle) {
+                                                tvStyle = document.createElement('style');
+                                                tvStyle.id = 'cinema-web-tv-mode';
+                                                (document.head || document.documentElement).appendChild(tvStyle);
+                                            }
+                                            tvStyle.textContent =
+                                                'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#000 !important; }' +
+                                                'video { width:100vw !important; height:100vh !important; object-fit:contain !important; }' +
+                                                'iframe { width:100% !important; height:100% !important; border:0 !important; }';
+                                        }
+
+                                        const badSelectors = [
+                                            'iframe[src*="ad"]', 'div[id*="ad"]', 'div[class*="banner"]',
+                                            'div[class*="pop"]', 'div[class*="overlay"]:not([class*="player"])'
+                                        ];
+                                        badSelectors.forEach(sel => {
+                                            document.querySelectorAll(sel).forEach(el => el.remove());
+                                        });
+
+                                        if (!window.__cinemaPostMsgAttached) {
+                                            window.__cinemaPostMsgAttached = true;
+                                            window.addEventListener('message', function(e) {
+                                                try {
+                                                    var payload = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
+                                                    if (payload && (payload.indexOf('currentTime') !== -1 || payload.indexOf('time') !== -1)) {
+                                                        AndroidPlayerBridge.reportPostMessage(payload);
+                                                    }
+                                                } catch (_) {}
+                                            });
+                                        }
+
+                                        if (!window.__cinemaTimePoller) {
+                                            window.__cinemaTimePoller = setInterval(function() {
+                                                var v = document.querySelector('video');
+                                                if (v && !isNaN(v.currentTime)) {
+                                                    AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
+                                                }
+                                            }, 350);
+                                        }
+
+                                        function playStream() {
+                                            const v = document.querySelector('video');
+                                            if (v) {
+                                                v.muted = $shouldMuteWeb;
+                                                v.play().catch(function() {});
+                                            }
+                                            const playButtons = [
+                                                '.play-btn', '.jw-display-icon-container',
+                                                '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
+                                                'button.vjs-big-play-button', '#play-button'
+                                            ];
+                                            playButtons.forEach(btnSel => {
+                                                const b = document.querySelector(btnSel);
+                                                if (b) b.click();
+                                            });
+                                        }
+                                        playStream();
+                                        setTimeout(playStream, 1200);
+                                        setTimeout(playStream, 2500);
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
+                            }
+                        }
+
+                        override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
+                            val reqUrl = request?.url?.toString() ?: return false
+                            val host = request.url.host?.lowercase() ?: ""
+                            val lowerUrl = reqUrl.lowercase()
+
+                            if (lowerUrl.startsWith("intent:") || lowerUrl.startsWith("market:") ||
+                                lowerUrl.startsWith("play.google.com") || lowerUrl.startsWith("tg:") ||
+                                lowerUrl.startsWith("whatsapp:")
+                            ) {
+                                return true
+                            }
+
+                            val blockedAdPatterns = listOf(
+                                "doubleclick", "googlesyndication", "googleadservices", "adservice",
+                                "popads", "popcash", "propellerads", "adserver", "histats",
+                                "yandex", "mc.yandex", "adsterra", "monetag", "exoclick", "juicyads"
+                            )
+                            if (blockedAdPatterns.any { host.contains(it) || lowerUrl.contains(it) }) {
+                                return true
+                            }
+
+                            if (!request.isForMainFrame) {
+                                return false
+                            }
+
+                            val allowedPatterns = listOf(
+                                "vidlink", "vidfast", "vidrock",
+                                "vidzee", "xpass", "vidy", "vidup",
+                                "vidqueen", "vidly", "movenerds", "cineruv", "hexa", "cinezo",
+                                "cloudflare", "hls", "m3u8", "mp4",
+                                "stream", "cdn", "themoviedb", "tmdb", "embed", "google"
+                            )
+                            val isAllowed = allowedPatterns.any { host.contains(it) } ||
+                                lowerUrl.contains(".m3u8") || lowerUrl.contains(".mp4")
+
+                            return !isAllowed
+                        }
+                    }
+
+                    if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+                        val headers = mapOf("Referer" to activeUrl)
+                        lastLoadedWebUrl = activeUrl
+                        loadUrl(activeUrl, headers)
+                    }
+                    webViewInstance = this
+                }
+            },
+            update = { wv ->
+                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
+                    isLoading = true
+                    lastLoadedWebUrl = activeUrl
+                    val headers = mapOf("Referer" to activeUrl)
+                    wv.loadUrl(activeUrl, headers)
+                }
+            }
+        )
+
+        // 2. BUILT-IN NATIVE VIDEO PLAYER (Media3 ExoPlayer with TextureView + GPU HDR)
+        if (isUsingNativePlayer) {
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("native_exoplayer_view"),
+                factory = { ctx ->
+                    val tempParent = android.widget.FrameLayout(ctx)
+                    val inflated = LayoutInflater.from(ctx)
+                        .inflate(R.layout.exo_texture_player_view, tempParent, false) as PlayerView
+                    inflated.apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        player = exoPlayerInstance
+                        keepScreenOn = true
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        HdrColorEngine.applyToView(videoSurfaceView ?: this, hdrPreset)
+                        tag = hdrPreset
+                        nativePlayerView = this
+                    }
+                },
+                update = { pv ->
+                    if (pv.player !== exoPlayerInstance) {
+                        pv.player = exoPlayerInstance
+                    }
+                    if (pv.tag != hdrPreset) {
+                        HdrColorEngine.applyToView(pv.videoSurfaceView ?: pv, hdrPreset)
+                        pv.tag = hdrPreset
+                    }
+                }
+            )
+        }
+
+        // Custom HTML5 Fullscreen view
+        if (!isUsingNativePlayer && customView != null) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { customView!! }
+            )
+        }
+
+        // ONLINE ARABIC SUBTITLES OVERLAY (Enlarged 3 steps to 30sp, without black box)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 32.dp,
+                    end = 32.dp,
+                    bottom = if (showControls) 128.dp else 36.dp
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (subtitlesEnabled && activeSubtitleCue != null) {
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = activeSubtitleCue.text,
+                            style = TextStyle(
+                                color = Color.Black,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                textAlign = TextAlign.Center,
+                                textDirection = TextDirection.Rtl,
+                                lineHeight = 40.sp,
+                                drawStyle = Stroke(width = 7f, join = StrokeJoin.Round)
+                            )
+                        )
+                        Text(
+                            text = activeSubtitleCue.text,
+                            style = TextStyle(
+                                color = Color.White,
+                                fontSize = 30.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                textAlign = TextAlign.Center,
+                                textDirection = TextDirection.Rtl,
+                                lineHeight = 40.sp,
+                                shadow = Shadow(
+                                    color = Color.Black,
+                                    offset = Offset(2f, 3f),
+                                    blurRadius = 8f
+                                )
+                            ),
+                            modifier = Modifier.testTag("mandatory_arabic_subtitle_text")
+                        )
+                    }
+                }
+            }
+        }
+
+        // Subtle online subtitle fetch/translation indicator only while loading (top-right NATIVE PLAYER & GPU HDR boxes hidden)
+        if (subtitleState is SubtitleLoadState.Loading || subtitleState is SubtitleLoadState.Translating) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 20.dp)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CinemaDark.copy(alpha = 0.85f))
+                    .border(1.dp, CinemaGold.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    text = subtitleStatusLabel,
+                    color = TextWhite,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // Virtual TV Mouse Pointer (Web Mode TV)
+        if (pointerMode && !isUsingNativePlayer) {
+            val offsetX = (cursorXFraction * containerWidthPx).roundToInt() - 18
+            val offsetY = (cursorYFraction * containerHeightPx).roundToInt() - 18
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(offsetX, offsetY) }
+                    .size(36.dp)
+            ) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawCircle(color = CinemaGold.copy(alpha = 0.35f), radius = size.minDimension / 2f)
+                    drawCircle(color = CinemaGold, radius = 7.dp.toPx())
+                    drawCircle(color = Color.White, radius = 3.dp.toPx())
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(CinemaDark.copy(alpha = 0.9f))
+                    .border(1.dp, CinemaGold, RoundedCornerShape(10.dp))
+                    .clickable { togglePointerMode() }
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Text(
+                    text = "🖱️ وضع المؤشر مفعل • OK للنقر • رجوع لإغلاق المؤشر",
+                    color = CinemaGold,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        // TV REMOTE HUD BANNER
+        AnimatedVisibility(
+            visible = showRemoteBanner,
+            enter = slideInVertically(initialOffsetY = { -it }) + fadeIn(),
+            exit = slideOutVertically(targetOffsetY = { -it }) + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 56.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(CinemaDark.copy(alpha = 0.95f))
+                    .border(2.dp, CinemaGold, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 24.dp, vertical = 12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = if (isUsingNativePlayer) Icons.Default.SmartDisplay else Icons.Default.Tv,
+                        contentDescription = null,
+                        tint = CinemaGold,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = remoteBannerText,
+                        color = TextWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Black
+                    )
+                }
+            }
+        }
+
+        // Loading / Buffering Overlay
+        if (isLoading || (isUsingNativePlayer && nativeIsBuffering)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    CircularProgressIndicator(color = CinemaGold, strokeWidth = 3.5.dp)
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = if (isUsingNativePlayer) "جاري تحميل البث في المشغل المدمج..." else "جاري الاتصال واستخراج البث من: ${currentServer.name}...",
+                        color = TextWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "CH+/CH- لقلب السيرفر • الأزرق/H لتبديل HDR • القائمة لمؤشر الويب TV",
+                        color = CinemaGold,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        // TV / Touch Controller Overlay
+        AnimatedVisibility(
+            visible = showControls && !pointerMode,
+            enter = fadeIn(),
+            exit = fadeOut()
+        ) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Top Bar
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.TopCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(CinemaBlack.copy(alpha = 0.96f), Color.Transparent)
+                            )
+                        )
+                        .padding(horizontal = 20.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    var isBackFocused by remember { mutableStateOf(false) }
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isBackFocused) CinemaGold else CinemaDark.copy(alpha = 0.8f))
+                            .border(1.dp, if (isBackFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                            .onFocusChanged { isBackFocused = it.isFocused }
+                            .testTag("player_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = if (isBackFocused) CinemaBlack else Color.White
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = title,
+                            color = TextWhite,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (isTv) {
+                                Text(
+                                    text = "الموسم $season • الحلقة $episode",
+                                    color = CinemaGold,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = "• $subtitleStatusLabel",
+                                color = CinemaCyan,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Built-in Native Player / Web TV Mode Toggle Button
+                    var isModeFocused by remember { mutableStateOf(false) }
+                    OutlinedButton(
+                        onClick = { toggleBuiltInVsWebMode() },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (isModeFocused) CinemaGold else if (isUsingNativePlayer) CinemaGold.copy(alpha = 0.16f) else CinemaCyan.copy(alpha = 0.16f),
+                            contentColor = if (isModeFocused) CinemaBlack else if (isUsingNativePlayer) CinemaGold else CinemaCyan
+                        ),
+                        modifier = Modifier
+                            .onFocusChanged { isModeFocused = it.isFocused }
+                            .border(
+                                1.5.dp,
+                                if (isModeFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.6f),
+                                RoundedCornerShape(8.dp)
+                            )
+                            .testTag("btn_player_engine_mode")
+                    ) {
+                        Icon(
+                            imageVector = if (isUsingNativePlayer) Icons.Default.SmartDisplay else Icons.Default.Tv,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = when {
+                                isUsingNativePlayer -> "المشغل المدمج"
+                                webModeTv -> "Web TV: مفعل"
+                                else -> "Web TV: عادي"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    if (!isUsingNativePlayer) {
+                        var isPtrFocused by remember { mutableStateOf(false) }
+                        OutlinedButton(
+                            onClick = { togglePointerMode() },
+                            shape = RoundedCornerShape(8.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = if (isPtrFocused) CinemaGold else Color.Transparent,
+                                contentColor = if (isPtrFocused) CinemaBlack else CinemaGold
+                            ),
+                            modifier = Modifier
+                                .onFocusChanged { isPtrFocused = it.isFocused }
+                                .border(
+                                    1.5.dp,
+                                    if (isPtrFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.5f),
+                                    RoundedCornerShape(8.dp)
+                                )
+                                .testTag("btn_tv_pointer")
+                        ) {
+                            Icon(Icons.Default.Mouse, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("مؤشر الريموت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+
+
+
+                    var isHdrFocused by remember { mutableStateOf(false) }
+                    Button(
+                        onClick = { cycleHdrPreset() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isHdrFocused) CinemaGold else CinemaSurfaceVariant,
+                            contentColor = if (isHdrFocused) CinemaBlack else CinemaGold
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .onFocusChanged { isHdrFocused = it.isFocused }
+                            .border(1.5.dp, if (isHdrFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                            .testTag("btn_hdr_preset")
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("GPU ${hdrPreset.badge}", fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    var isInfoFocused by remember { mutableStateOf(false) }
+                    IconButton(
+                        onClick = { showExtractorInfo = true },
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (isInfoFocused) CinemaGold else CinemaDark.copy(alpha = 0.8f))
+                            .border(1.dp, if (isInfoFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                            .onFocusChanged { isInfoFocused = it.isFocused }
+                            .testTag("player_info_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = "Link Extractor Info",
+                            tint = if (isInfoFocused) CinemaBlack else CinemaGold
+                        )
+                    }
+                }
+
+                // BOTTOM CONTROLS
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .align(Alignment.BottomCenter)
+                        .background(
+                            Brush.verticalGradient(
+                                colors = listOf(Color.Transparent, CinemaBlack.copy(alpha = 0.96f))
+                            )
+                        )
+                        .padding(horizontal = 20.dp, vertical = 12.dp)
+                ) {
+                    // Built-in Native Player Seekbar + Play/Pause/Rewind/Forward
+                    if (isUsingNativePlayer) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 8.dp)
+                        ) {
+                            var isRewFocused by remember { mutableStateOf(false) }
+                            IconButton(
+                                onClick = { seekNativeBy(-10_000L) },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isRewFocused) CinemaGold else Color.Transparent)
+                                    .border(1.dp, if (isRewFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                    .onFocusChanged { isRewFocused = it.isFocused }
+                            ) {
+                                Icon(
+                                    Icons.Default.FastRewind,
+                                    contentDescription = "Rewind 10s",
+                                    tint = if (isRewFocused) CinemaBlack else TextWhite
+                                )
+                            }
+
+                            var isPlayFocused by remember { mutableStateOf(false) }
+                            IconButton(
+                                onClick = { togglePlayPause() },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isPlayFocused) CinemaGold else CinemaRed)
+                                    .border(1.5.dp, if (isPlayFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                    .onFocusChanged { isPlayFocused = it.isFocused }
+                            ) {
+                                Icon(
+                                    imageVector = if (isVideoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                    contentDescription = "Play/Pause",
+                                    tint = if (isPlayFocused) CinemaBlack else Color.White
+                                )
+                            }
+
+                            var isFwdFocused by remember { mutableStateOf(false) }
+                            IconButton(
+                                onClick = { seekNativeBy(10_000L) },
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isFwdFocused) CinemaGold else Color.Transparent)
+                                    .border(1.dp, if (isFwdFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                    .onFocusChanged { isFwdFocused = it.isFocused }
+                            ) {
+                                Icon(
+                                    Icons.Default.FastForward,
+                                    contentDescription = "Forward 10s",
+                                    tint = if (isFwdFocused) CinemaBlack else TextWhite
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            Text(
+                                text = formatDurationMs(playbackPosMs),
+                                color = CinemaGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+
+                            val maxDur = nativeDurationMs.coerceAtLeast(1L)
+                            Slider(
+                                value = (playbackPosMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f),
+                                onValueChange = { fraction ->
+                                    val target = (fraction * maxDur).toLong()
+                                    exoPlayerInstance?.seekTo(target)
+                                    playbackPosMs = target
+                                },
+                                colors = SliderDefaults.colors(
+                                    thumbColor = CinemaGold,
+                                    activeTrackColor = CinemaRed,
+                                    inactiveTrackColor = CinemaSurfaceVariant
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(horizontal = 8.dp)
+                            )
+
+                            Text(
+                                text = formatDurationMs(nativeDurationMs),
+                                color = TextGray,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+
+                    // Bottom bar: Reload + Mandatory Arabic Subtitle Sync + Integrated Servers Box + Episodes
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            var isReloadFocused by remember { mutableStateOf(false) }
+                            OutlinedButton(
+                                onClick = {
+                                    if (isUsingNativePlayer) {
+                                        exoPlayerInstance?.seekTo(0L)
+                                        exoPlayerInstance?.prepare()
+                                        exoPlayerInstance?.play()
+                                    } else {
+                                        isLoading = true
+                                        sniffedStream = null
+                                        lastLoadedWebUrl = activeUrl
+                                        val headers = mapOf("Referer" to activeUrl)
+                                        webViewInstance?.loadUrl(activeUrl, headers)
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isReloadFocused) CinemaGold else Color.Transparent,
+                                    contentColor = if (isReloadFocused) CinemaBlack else TextWhite
+                                ),
+                                modifier = Modifier
+                                    .onFocusChanged { isReloadFocused = it.isFocused }
+                                    .border(
+                                        1.5.dp,
+                                        if (isReloadFocused) FocusBorderGlow else TextGray.copy(alpha = 0.4f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = if (isReloadFocused) CinemaBlack else CinemaGold,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("إعادة تحميل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Prominent Subtitle Picker Button + Sync Controls
+                            var isSubPickFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSubPickFocused) CinemaGold else CinemaSurfaceVariant)
+                                    .border(
+                                        width = if (isSubPickFocused) 2.dp else 1.dp,
+                                        color = if (isSubPickFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isSubPickFocused = it.isFocused }
+                                    .clickable { showSubtitlePicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("btn_pick_subtitle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Subtitles,
+                                        contentDescription = "اختر الترجمة",
+                                        tint = if (isSubPickFocused) CinemaBlack else CinemaGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (subtitlesEnabled) "الترجمة" else "الترجمة (متوقفة)",
+                                        color = if (isSubPickFocused) CinemaBlack else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(CinemaSurface)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text("تزامن:", color = TextGray, fontSize = 10.sp)
+
+                                var isSubMinusFocused by remember { mutableStateOf(false) }
+                                Text(
+                                    text = "-2ث",
+                                    color = if (isSubMinusFocused) CinemaBlack else TextWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (isSubMinusFocused) CinemaGold else CinemaSurfaceVariant)
+                                        .border(1.dp, if (isSubMinusFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(4.dp))
+                                        .onFocusChanged { isSubMinusFocused = it.isFocused }
+                                        .clickable {
+                                            subtitleOffsetMs -= 2000L
+                                            triggerHudBanner("💬 إزاحة الترجمة: ${subtitleOffsetMs / 1000} ثانية")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+
+                                var isSubPlusFocused by remember { mutableStateOf(false) }
+                                Text(
+                                    text = "+2ث",
+                                    color = if (isSubPlusFocused) CinemaBlack else TextWhite,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (isSubPlusFocused) CinemaGold else CinemaSurfaceVariant)
+                                        .border(1.dp, if (isSubPlusFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(4.dp))
+                                        .onFocusChanged { isSubPlusFocused = it.isFocused }
+                                        .clickable {
+                                            subtitleOffsetMs += 2000L
+                                            triggerHudBanner("💬 إزاحة الترجمة: ${subtitleOffsetMs / 1000} ثانية")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+
+                                var isSubReloadFocused by remember { mutableStateOf(false) }
+                                Text(
+                                    text = "تحديث",
+                                    color = if (isSubReloadFocused) CinemaBlack else CinemaGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(if (isSubReloadFocused) CinemaGold else CinemaSurfaceVariant)
+                                        .border(1.dp, if (isSubReloadFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(4.dp))
+                                        .onFocusChanged { isSubReloadFocused = it.isFocused }
+                                        .clickable {
+                                            selectedSubtitleTrack = null
+                                            subtitlesEnabled = true
+                                            subtitleReloadTrigger++
+                                            triggerHudBanner("💬 إعادة جلب الترجمة العربية...")
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            // Dedicated Integrated Servers Box beside Subtitles for smooth D-Pad navigation
+                            var isServersBoxFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .focusRequester(controlsEntryFocusRequester)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (isServersBoxFocused) CinemaRed else CinemaSurfaceVariant
+                                    )
+                                    .border(
+                                        width = if (isServersBoxFocused) 2.dp else 1.dp,
+                                        color = if (isServersBoxFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isServersBoxFocused = it.isFocused }
+                                    .clickable { showServerPicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("btn_show_servers_box"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Dns,
+                                        contentDescription = "عرض السيرفرات",
+                                        tint = if (isServersBoxFocused) Color.White else CinemaGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})",
+                                        color = if (isServersBoxFocused) Color.White else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isTv) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (episode > 1) {
+                                    var isPrevEpFocused by remember { mutableStateOf(false) }
+                                    Button(
+                                        onClick = { episode -= 1 },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isPrevEpFocused) CinemaGold else CinemaSurface,
+                                            contentColor = if (isPrevEpFocused) CinemaBlack else Color.White
+                                        ),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .onFocusChanged { isPrevEpFocused = it.isFocused }
+                                            .border(1.5.dp, if (isPrevEpFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                    ) {
+                                        Icon(Icons.Default.SkipPrevious, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("الحلقة ${episode - 1}", fontSize = 11.sp)
+                                    }
+                                }
+
+                                var isNextEpFocused by remember { mutableStateOf(false) }
+                                Button(
+                                    onClick = { episode += 1 },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isNextEpFocused) CinemaGold else CinemaSurface,
+                                        contentColor = if (isNextEpFocused) CinemaBlack else Color.White
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .onFocusChanged { isNextEpFocused = it.isFocused }
+                                        .border(1.5.dp, if (isNextEpFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                ) {
+                                    Text("الحلقة ${episode + 1}", fontSize = 11.sp)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Icon(Icons.Default.SkipNext, contentDescription = null, modifier = Modifier.size(15.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+
+
+        if (showServerPicker) {
+            ServerPickerModal(
+                selectedServer = currentServer,
+                servers = orderedServers,
+                favoriteServerId = favoriteServerId,
+                onSelectServer = { server ->
+                    serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
+                    isLoading = true
+                    hasBridgeTime = false
+                    isUsingNativePlayer = false
+                    webFallbackRevealed = false
+                    sniffedStream = null
+                    Toast.makeText(context, "تم اختيار سيرفر: ${server.name}", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showServerPicker = false }
+            )
+        }
+
+        if (showSubtitlePicker) {
+            SubtitlePickerModal(
+                tracks = availableSubtitleTracks,
+                selectedTrack = selectedSubtitleTrack,
+                subtitlesEnabled = subtitlesEnabled,
+                isLoadingTracks = isLoadingSubtitleList,
+                onSelectTrack = { track ->
+                    subtitlesEnabled = true
+                    selectedSubtitleTrack = track
+                    triggerHudBanner("💬 جاري تحميل الترجمة: ${track.fileName.ifBlank { "عربي أونلاين" }}")
+                },
+                onDisableSubtitles = {
+                    subtitlesEnabled = false
+                    triggerHudBanner("💬 تم إيقاف الترجمة")
+                },
+                onDismiss = { showSubtitlePicker = false }
+            )
+        }
+
+        if (showExtractorInfo) {
+            val shownUrl = sniffedStream?.streamUrl ?: activeUrl
+            Dialog(onDismissRequest = { showExtractorInfo = false }) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.92f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(CinemaDark)
+                        .border(1.dp, CinemaGold.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+                        .padding(20.dp)
+                ) {
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.Dns,
+                                contentDescription = null,
+                                tint = CinemaGold,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = "حالة المشغل المدمج والترجمة و HDR",
+                                color = TextWhite,
+                                fontSize = 17.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+
+                        Text(
+                            text = "محرك التشغيل: ${if (isUsingNativePlayer) "المشغل المدمج الأصلي (Media3 ExoPlayer)" else "مشغل الويب TV المدمج"}",
+                            color = CinemaGold,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "السيرفر: ${currentServer.name}",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "الترجمة العربية الإجبارية: $subtitleStatusLabel (${subtitleCues.size} سطر)",
+                            color = CinemaCyan,
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            text = "معالجة ألوان GPU: ${hdrPreset.titleAr}",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = shownUrl,
+                            color = TextGray,
+                            fontSize = 11.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CinemaSurface)
+                                .padding(8.dp)
+                                .fillMaxWidth()
+                        )
+
+                        Spacer(modifier = Modifier.height(14.dp))
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("Stream URL", shownUrl))
+                                    Toast.makeText(context, "تم نسخ الرابط", Toast.LENGTH_SHORT).show()
+                                },
+                                colors = ButtonDefaults.buttonColors(containerColor = CinemaSurfaceVariant),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("نسخ الرابط", fontSize = 12.sp)
+                            }
+
+                            Button(
+                                onClick = { showExtractorInfo = false },
+                                colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("إغلاق", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            exoPlayerInstance?.release()
+            exoPlayerInstance = null
+            webViewInstance?.destroy()
+            webViewInstance = null
+        }
+    }
+}
+
+private fun formatDurationMs(ms: Long): String {
+    if (ms <= 0L) return "00:00"
+    val totalSeconds = ms / 1000L
+    val hours = totalSeconds / 3600L
+    val minutes = (totalSeconds % 3600L) / 60L
+    val seconds = totalSeconds % 60L
+    return if (hours > 0) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}

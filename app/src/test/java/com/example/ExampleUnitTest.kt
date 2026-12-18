@@ -1,0 +1,188 @@
+package com.example
+
+import androidx.media3.common.MimeTypes
+import com.example.data.extractor.NativeStreamSniffer
+import com.example.data.extractor.StreamExtractor
+import com.example.data.subtitles.SubtitleManager
+import com.example.data.subtitles.SubtitleParser
+import com.example.ui.video.HdrColorPreset
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.ByteArrayOutputStream
+import java.nio.charset.Charset
+import java.util.zip.GZIPOutputStream
+
+class ExampleUnitTest {
+    @Test
+    fun testServerLinksGeneration() {
+        val tmdbId = 1515392
+        val links = StreamExtractor.generateAllServerLinks(
+            tmdbId = tmdbId,
+            title = "Test Movie",
+            isTv = false
+        )
+
+        assertEquals(13, links.size)
+        assertFalse(links.any {
+            it.embedUrl.contains("vidstuck") ||
+                it.embedUrl.contains("vixcloud") ||
+                it.embedUrl.contains("vidplayz") ||
+                it.embedUrl.contains("vidsrc")
+        })
+
+        assertEquals("vidfast", links[0].serverId)
+        assertEquals("vidzee", links[1].serverId)
+
+        val vidfast = links.find { it.serverName.contains("VidFast", ignoreCase = true) }
+        assertTrue(vidfast != null)
+        assertEquals("https://player.vidfast.vc/movie/$tmdbId", vidfast?.embedUrl)
+
+        val xpass = links.find { it.serverId == "xpass" }
+        assertTrue(xpass != null)
+        assertEquals("https://play.xpass.top/e/movie/$tmdbId", xpass?.embedUrl)
+
+        val cinezo = links.find { it.serverId == "cinezo" }
+        assertTrue(cinezo != null)
+        assertEquals("https://player.cinezo.live/embed/movie/$tmdbId", cinezo?.embedUrl)
+    }
+
+    @Test
+    fun testTvShowsServerLinksGeneration() {
+        val tmdbId = 94605
+        val season = 2
+        val episode = 5
+        val links = StreamExtractor.generateAllServerLinks(
+            tmdbId = tmdbId,
+            title = "Arcane",
+            isTv = true,
+            season = season,
+            episode = episode
+        )
+
+        assertEquals(13, links.size)
+
+        val vidfast = links.find { it.serverName.contains("VidFast", ignoreCase = true) }
+        assertEquals("https://player.vidfast.vc/tv/$tmdbId/$season/$episode", vidfast?.embedUrl)
+
+        val xpass = links.find { it.serverId == "xpass" }
+        assertEquals("https://play.xpass.top/e/tv/$tmdbId/$season/$episode", xpass?.embedUrl)
+    }
+
+    @Test
+    fun testFavoriteServerOrderingAndExtraction() {
+        val preferred = com.example.data.model.StreamServer.resolvePreferredServer("vidzee")
+        assertEquals("vidzee", preferred.id)
+
+        val ordered = com.example.data.model.StreamServer.orderedWithFavorite("vidrock_to")
+        assertEquals(13, ordered.size)
+        assertEquals("vidrock_to", ordered.first().id)
+
+        val extractedMovie = StreamExtractor.generateAllServerLinks(
+            tmdbId = 1515392,
+            title = "Movie",
+            isTv = false,
+            favoriteServerId = "vidfast"
+        )
+        assertEquals("vidfast", extractedMovie.first().serverId)
+        assertTrue(extractedMovie.first().serverName.contains("VidFast", ignoreCase = true))
+
+        val fallback = com.example.data.model.StreamServer.resolvePreferredServer("non_existent_id")
+        assertEquals(com.example.data.model.StreamServer.DEFAULT_SERVER.id, fallback.id)
+    }
+
+    @Test
+    fun testSubtitleParserAndSerialization() {
+        val sampleSrt = """
+            1
+            00:00:01,500 --> 00:00:04,000
+            <i>مرحباً بكم في سينما تي في</i>
+
+            2
+            00:00:05,200 --> 00:00:08,500
+            الترجمة العربية الإجبارية مفعلة
+        """.trimIndent()
+
+        val cues = SubtitleParser.parseSrtOrVtt(sampleSrt)
+        assertEquals(2, cues.size)
+        assertEquals("مرحباً بكم في سينما تي في", cues[0].text)
+        assertEquals(1500L, cues[0].startMs)
+        assertEquals(4000L, cues[0].endMs)
+
+        val activeAt2s = SubtitleParser.findActiveCue(cues, 2500L)
+        assertNotNull(activeAt2s)
+        assertEquals(1, activeAt2s?.index)
+
+        val activeAt4500ms = SubtitleParser.findActiveCue(cues, 4500L)
+        assertNull(activeAt4500ms)
+
+        val roundTrip = SubtitleParser.serializeToSrt(cues)
+        val reparsed = SubtitleParser.parseSrtOrVtt(roundTrip)
+        assertEquals(2, reparsed.size)
+        assertEquals(cues[1].text, reparsed[1].text)
+    }
+
+    @Test
+    fun testHdrColorPresetCycling() {
+        var current = HdrColorPreset.HDR_VIVID
+        assertTrue(current.saturation > 1.3f)
+        assertTrue(current.contrast > 1.15f)
+        HdrColorPreset.entries.forEach { preset ->
+            assertTrue("Preset ${preset.name} must not crush blacks", preset.brightnessOffset >= 0f)
+        }
+        current = current.next()
+        assertEquals(HdrColorPreset.DOLBY_BRIGHT, current)
+        // Cycle back to HDR_VIVID
+        repeat(HdrColorPreset.entries.size - 1) {
+            current = current.next()
+        }
+        assertEquals(HdrColorPreset.HDR_VIVID, current)
+    }
+
+    @Test
+    fun testNativeStreamSnifferDetection() {
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/master.m3u8?token=abc"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/video/movie.mp4"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/dash/manifest.mpd"))
+
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/segment_01.ts"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/assets/player.js?v=2"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://doubleclick.net/vast/video.mp4"))
+
+        assertEquals(
+            MimeTypes.APPLICATION_M3U8,
+            NativeStreamSniffer.detectMimeType("https://cdn.example.com/master.m3u8")
+        )
+        assertEquals(
+            MimeTypes.VIDEO_MP4,
+            NativeStreamSniffer.detectMimeType("https://cdn.example.com/film.mp4")
+        )
+        assertEquals(
+            MimeTypes.APPLICATION_MPD,
+            NativeStreamSniffer.detectMimeType("https://cdn.example.com/manifest.mpd")
+        )
+    }
+
+    @Test
+    fun testArabicSubtitleDecoding() {
+        val arabicSample = "1\n00:00:01,000 --> 00:00:04,000\nمرحبا بكم في الفيلم"
+        val cp1256Bytes = arabicSample.toByteArray(Charset.forName("windows-1256"))
+        val gzipped = ByteArrayOutputStream().use { baos ->
+            GZIPOutputStream(baos).use { gz -> gz.write(cp1256Bytes) }
+            baos.toByteArray()
+        }
+
+        val decodedGzipCp1256 = SubtitleManager.decodeSubtitleBytes(gzipped, "CP1256")
+        assertTrue(decodedGzipCp1256.contains("مرحبا بكم في الفيلم"))
+
+        val autoDecodedCp1256 = SubtitleManager.decodeSubtitleBytes(gzipped, null)
+        assertTrue(autoDecodedCp1256.contains("مرحبا بكم في الفيلم"))
+
+        val utf8Bytes = arabicSample.toByteArray(Charsets.UTF_8)
+        val decodedUtf8 = SubtitleManager.decodeSubtitleBytes(utf8Bytes, "UTF-8")
+        assertEquals(arabicSample, decodedUtf8)
+    }
+}

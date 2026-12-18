@@ -1,0 +1,6 @@
+{
+  "name": "Cinema TV",
+  "description": "تطبيق Android TV مميز لتصفح أحدث الأفلام والمسلسلات وسيرفرات البث ومشغل فيديو متقدم",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

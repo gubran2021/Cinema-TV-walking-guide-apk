@@ -1,0 +1,291 @@
+package com.example.ui.screens
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.data.model.MediaCategory
+import com.example.data.model.TmdbItem
+import com.example.data.repository.TmdbRepository
+import com.example.ui.components.FocusableCard
+import com.example.ui.theme.CinemaBlack
+import com.example.ui.theme.CinemaDark
+import com.example.ui.theme.CinemaGold
+import com.example.ui.theme.CinemaRed
+import com.example.ui.theme.CinemaSurface
+import com.example.ui.theme.CinemaSurfaceVariant
+import com.example.ui.theme.FocusBorderGlow
+import com.example.ui.theme.TextGray
+import com.example.ui.theme.TextWhite
+import kotlinx.coroutines.launch
+
+@Composable
+fun CategoryAllScreen(
+    category: MediaCategory,
+    title: String,
+    initialItems: List<TmdbItem>,
+    repository: TmdbRepository,
+    onItemClick: (TmdbItem) -> Unit,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    BackHandler { onBack() }
+
+    val coroutineScope = rememberCoroutineScope()
+    val gridState = rememberLazyGridState()
+
+    var itemsList by remember(category, initialItems) {
+        mutableStateOf(initialItems.distinctBy { it.id })
+    }
+    var currentPage by remember(category) { mutableIntStateOf(if (initialItems.isNotEmpty()) 1 else 0) }
+    var isLoadingMore by remember(category) { mutableStateOf(false) }
+    var hasMorePages by remember(category) { mutableStateOf(true) }
+
+    suspend fun loadPage(page: Int) {
+        if (isLoadingMore || !hasMorePages) return
+        isLoadingMore = true
+        val result = repository.getCategoryItems(category, page)
+        val fetched = result.getOrDefault(emptyList())
+        if (fetched.isEmpty()) {
+            hasMorePages = false
+        } else {
+            itemsList = (itemsList + fetched).distinctBy { it.id }
+            currentPage = page
+        }
+        isLoadingMore = false
+    }
+
+    // Preload page 1 (if empty) and page 2 so the grid immediately has rich results
+    LaunchedEffect(category) {
+        if (itemsList.isEmpty()) {
+            loadPage(1)
+        }
+        if (hasMorePages && currentPage < 2) {
+            loadPage(2)
+        }
+    }
+
+    // Automatically load next page when nearing the bottom of the grid
+    val shouldLoadMore by remember {
+        derivedStateOf {
+            val layoutInfo = gridState.layoutInfo
+            val totalItems = layoutInfo.totalItemsCount
+            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            totalItems > 0 && lastVisible >= totalItems - 6
+        }
+    }
+
+    LaunchedEffect(shouldLoadMore) {
+        if (shouldLoadMore && !isLoadingMore && hasMorePages && currentPage < 10) {
+            loadPage(currentPage + 1)
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(CinemaBlack)
+            .statusBarsPadding()
+            .padding(horizontal = 24.dp)
+            .testTag("category_all_screen")
+    ) {
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // Header Bar
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(CinemaDark)
+                .border(1.dp, CinemaSurfaceVariant, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        ) {
+            var isBackFocused by remember { mutableStateOf(false) }
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier
+                    .onFocusChanged { isBackFocused = it.isFocused }
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(if (isBackFocused) CinemaGold else CinemaSurface)
+                    .border(
+                        width = if (isBackFocused) 2.dp else 0.dp,
+                        color = if (isBackFocused) FocusBorderGlow else Color.Transparent,
+                        shape = RoundedCornerShape(8.dp)
+                    )
+                    .testTag("category_all_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "رجوع",
+                    tint = if (isBackFocused) CinemaBlack else TextWhite
+                )
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Icon(
+                imageVector = if (category.isTv) Icons.Default.Tv else Icons.Default.Movie,
+                contentDescription = null,
+                tint = CinemaGold,
+                modifier = Modifier.size(22.dp)
+            )
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    color = TextWhite,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black
+                )
+                Text(
+                    text = if (category.isTv) "عرض كل المسلسلات في هذا القسم" else "عرض كل الأفلام في هذا القسم",
+                    color = TextGray,
+                    fontSize = 12.sp
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(CinemaSurfaceVariant)
+                    .padding(horizontal = 10.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = "${itemsList.size} عمل",
+                    color = CinemaGold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        if (itemsList.isEmpty() && isLoadingMore) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(color = CinemaGold)
+            }
+        } else {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = 135.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                contentPadding = PaddingValues(bottom = 36.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                items(itemsList, key = { it.id }) { item ->
+                    FocusableCard(
+                        item = item,
+                        onClick = { onItemClick(item) },
+                        width = 135,
+                        height = 210
+                    )
+                }
+
+                if (hasMorePages) {
+                    item(span = { GridItemSpan(maxLineSpan) }) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isLoadingMore) {
+                                CircularProgressIndicator(
+                                    color = CinemaGold,
+                                    modifier = Modifier.size(28.dp),
+                                    strokeWidth = 2.5.dp
+                                )
+                            } else {
+                                var isLoadMoreFocused by remember { mutableStateOf(false) }
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            loadPage(currentPage + 1)
+                                        }
+                                    },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = if (isLoadMoreFocused) CinemaGold else CinemaRed,
+                                        contentColor = if (isLoadMoreFocused) CinemaBlack else Color.White
+                                    ),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .onFocusChanged { isLoadMoreFocused = it.isFocused }
+                                        .border(
+                                            width = if (isLoadMoreFocused) 2.dp else 0.dp,
+                                            color = if (isLoadMoreFocused) FocusBorderGlow else Color.Transparent,
+                                            shape = RoundedCornerShape(8.dp)
+                                        )
+                                        .testTag("category_all_load_more")
+                                ) {
+                                    Text(
+                                        text = if (category.isTv) "عرض المزيد من المسلسلات" else "عرض المزيد من الأفلام",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

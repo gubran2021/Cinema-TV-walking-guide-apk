@@ -1,0 +1,29 @@
+<resources>
+    <string name="app_name">Cinema TV</string>
+    <string name="category_now_playing">يعرض حالياً</string>
+    <string name="category_popular_movies">أفلام شائعة</string>
+    <string name="category_exclusive_movies">أفلام حصرية</string>
+    <string name="category_netflix_movies">أفلام نتفليكس</string>
+    <string name="category_amazon_movies">أفلام أمازون</string>
+    <string name="category_airing_today_tv">مسلسلات تعرض اليوم</string>
+    <string name="category_new_series">مسلسلات جديدة</string>
+    <string name="category_popular_tv">مسلسلات شائعة</string>
+    <string name="category_top_rated_tv">مسلسلات الأعلى تقييماً</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_movies">أفلام</string>
+    <string name="nav_tv">مسلسلات</string>
+    <string name="nav_search">البحث</string>
+    <string name="nav_favorites">المفضلة</string>
+    <string name="nav_extractor">إعداد السيرفرات</string>
+    <string name="action_watch_now">مشاهدة الآن</string>
+    <string name="action_details">التفاصيل</string>
+    <string name="action_add_favorite">إضافة للمفضلة</string>
+    <string name="action_remove_favorite">إزالة من المفضلة</string>
+    <string name="action_seasons">الحلقات والمواسم</string>
+    <string name="action_change_server">تغيير السيرفر</string>
+    <string name="season_title">الموسم</string>
+    <string name="episode_title">الحلقة</string>
+    <string name="search_hint">ابحث عن أفلام، مسلسلات، ممثلين...</string>
+    <string name="no_results">لا توجد نتائج مطابقة</string>
+    <string name="empty_favorites">قائمتك المفضلة فارغة حالياً</string>
+</resources>
