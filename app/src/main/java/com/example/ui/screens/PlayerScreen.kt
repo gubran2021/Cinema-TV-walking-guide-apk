@@ -287,6 +287,9 @@ fun PlayerScreen(
     }
     var lastSavedPositionMs by remember { mutableLongStateOf(0L) }
 
+    // Automatic Server Failover State
+    var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
+
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
@@ -346,12 +349,30 @@ fun PlayerScreen(
         }
     }
 
-    // Keep background web player permanently hidden behind a solid black screen and keep retrying autoplay until stream is extracted
+    // Keep background web player permanently hidden behind a solid black screen, retry autoplay, and auto-switch server if current server doesn't start
     LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer) {
         if (!isUsingNativePlayer) {
+            var elapsedMs = 0L
             while (!isUsingNativePlayer && sniffedStream == null) {
                 delay(2_500L)
+                elapsedMs += 2_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
+                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 10_000L) {
+                        val total = orderedServers.size
+                        if (autoSwitchAttempts < total - 1) {
+                            autoSwitchAttempts += 1
+                            val nextIdx = (serverIndex + 1) % total
+                            val nextServer = orderedServers[nextIdx]
+                            serverIndex = nextIdx
+                            isLoading = true
+                            hasBridgeTime = false
+                            webFallbackRevealed = false
+                            triggerHudBanner("🔄 لم يعمل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
+                            break
+                        } else if (elapsedMs == 10_000L) {
+                            triggerHudBanner("⚠️ تعذر التشغيل على جميع السيرفرات، جرّب إعادة المحاولة")
+                        }
+                    }
                     webViewInstance?.evaluateJavascript(
                         """
                         (function() {
@@ -425,6 +446,7 @@ fun PlayerScreen(
                         val dur = player.duration.coerceAtLeast(0L)
                         nativeDurationMs = dur
                         isLoading = false
+                        autoSwitchAttempts = 0
                         if (!hasAppliedInitialSeek && initialPositionMs >= 3_000L) {
                             val canResume = dur <= 0L || initialPositionMs < (dur * 0.95f).toLong()
                             if (canResume) {
@@ -444,17 +466,27 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // Keep raw web page hidden behind a solid black screen on playback failure
+                    // Keep raw web page hidden behind a solid black screen and automatically advance to next server
                     isUsingNativePlayer = false
                     webFallbackRevealed = false
                     nativeIsBuffering = false
                     isLoading = true
                     sniffedStream = null
-                    webViewInstance?.evaluateJavascript(
-                        "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
-                        null
-                    )
-                    triggerHudBanner("⚠️ تعذر التشغيل المباشر على هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
+                    val total = orderedServers.size
+                    if (customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
+                        autoSwitchAttempts += 1
+                        val nextIdx = (serverIndex + 1) % total
+                        val nextServer = orderedServers[nextIdx]
+                        serverIndex = nextIdx
+                        hasBridgeTime = false
+                        triggerHudBanner("🔄 فشل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
+                    } else {
+                        webViewInstance?.evaluateJavascript(
+                            "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
+                            null
+                        )
+                        triggerHudBanner("⚠️ تعذر التشغيل المباشر على هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
+                    }
                 }
             })
 
@@ -508,6 +540,7 @@ fun PlayerScreen(
             onSaveProgress(season, episode, playbackPosMs, nativeDurationMs, currentServer.id)
         }
         serverIndex = (serverIndex + delta + total) % total
+        autoSwitchAttempts = 0
         val newServer = orderedServers[serverIndex]
         triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
         isLoading = true
@@ -1174,7 +1207,7 @@ fun PlayerScreen(
             )
         }
 
-        // ONLINE ARABIC SUBTITLES OVERLAY (Enlarged +1 step to 32sp, without black box)
+        // ONLINE ARABIC SUBTITLES OVERLAY (Enlarged +1 step to 34sp, without black box)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1193,23 +1226,23 @@ fun PlayerScreen(
                             text = activeSubtitleCue.text,
                             style = TextStyle(
                                 color = Color.Black,
-                                fontSize = 32.sp,
+                                fontSize = 34.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center,
                                 textDirection = TextDirection.Rtl,
-                                lineHeight = 42.sp,
-                                drawStyle = Stroke(width = 7.5f, join = StrokeJoin.Round)
+                                lineHeight = 44.sp,
+                                drawStyle = Stroke(width = 8f, join = StrokeJoin.Round)
                             )
                         )
                         Text(
                             text = activeSubtitleCue.text,
                             style = TextStyle(
                                 color = Color.White,
-                                fontSize = 32.sp,
+                                fontSize = 34.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center,
                                 textDirection = TextDirection.Rtl,
-                                lineHeight = 42.sp,
+                                lineHeight = 44.sp,
                                 shadow = Shadow(
                                     color = Color.Black,
                                     offset = Offset(2f, 3f),
