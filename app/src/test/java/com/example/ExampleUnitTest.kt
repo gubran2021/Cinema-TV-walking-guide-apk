@@ -34,8 +34,10 @@ class ExampleUnitTest {
                 it.embedUrl.contains("vidsrc")
         })
 
-        assertEquals("vidfast", links[0].serverId)
-        assertEquals("vidzee", links[1].serverId)
+        assertEquals("vidup", links[0].serverId)
+        assertEquals("vidly", links[1].serverId)
+        assertEquals("vidy", links[2].serverId)
+        assertEquals("vidqueen", links[5].serverId)
 
         val vidfast = links.find { it.serverName.contains("VidFast", ignoreCase = true) }
         assertTrue(vidfast != null)

@@ -41,6 +41,8 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
+import com.example.data.storage.HistoryItem
+import com.example.ui.components.ContinueWatchingRow
 import com.example.ui.components.HeroCarouselBanner
 import com.example.ui.components.MediaRow
 import com.example.ui.theme.AmazonBlue
@@ -62,6 +64,9 @@ fun HomeScreen(
     isFavorite: (Int) -> Boolean,
     onToggleFavorite: (TmdbItem) -> Unit,
     onSeeAllClick: (MediaCategory, String, List<TmdbItem>) -> Unit = { _, _, _ -> },
+    continueWatching: List<HistoryItem> = emptyList(),
+    onContinueWatchingClick: (HistoryItem) -> Unit = {},
+    onRemoveContinueWatching: (HistoryItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isLoading by remember { mutableStateOf(true) }
@@ -185,6 +190,7 @@ fun HomeScreen(
                 HomeRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "تقييمات نقدية وجماهيرية استثنائية", topRatedTv, Icons.Default.Star, CinemaGold)
             ).filter { it.items.isNotEmpty() }
 
+            val cwFocusRequester = remember { FocusRequester() }
             val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
             val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
 
@@ -198,6 +204,17 @@ fun HomeScreen(
                     HeroCarouselBanner(
                         items = heroItems,
                         onPlayClick = { selectedHero -> onPlayItem(selectedHero) },
+                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else seeAllRequesters.firstOrNull()
+                    )
+                }
+
+                // Netflix-style Continue Watching row
+                if (continueWatching.isNotEmpty()) {
+                    ContinueWatchingRow(
+                        items = continueWatching,
+                        onItemClick = onContinueWatchingClick,
+                        onRemoveClick = onRemoveContinueWatching,
+                        cardsFocusRequester = cwFocusRequester,
                         downFocusRequester = seeAllRequesters.firstOrNull()
                     )
                 }

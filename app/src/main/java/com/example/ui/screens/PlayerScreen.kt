@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -94,6 +95,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -127,6 +129,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
@@ -195,6 +198,25 @@ private class PlayerJsBridge(
 }
 
 @OptIn(UnstableApi::class)
+enum class VideoZoomMode(
+    val labelAr: String,
+    val badge: String,
+    val resizeMode: Int,
+    val scaleFactor: Float
+) {
+    FIT("عادي (ملائمة الشاشة)", "1.0x", AspectRatioFrameLayout.RESIZE_MODE_FIT, 1.0f),
+    ZOOM_FILL("ملء الشاشة (قص الحواف)", "ملء", AspectRatioFrameLayout.RESIZE_MODE_ZOOM, 1.0f),
+    ZOOM_125("تكبير 1.25x", "1.25x", AspectRatioFrameLayout.RESIZE_MODE_FIT, 1.25f),
+    ZOOM_150("تكبير 1.5x", "1.5x", AspectRatioFrameLayout.RESIZE_MODE_FIT, 1.5f),
+    STRETCH("تمدد كامل", "تمدد", AspectRatioFrameLayout.RESIZE_MODE_FILL, 1.0f);
+
+    fun next(): VideoZoomMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+@OptIn(UnstableApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PlayerScreen(
@@ -206,6 +228,8 @@ fun PlayerScreen(
     customStreamUrl: String? = null,
     favoriteServerId: String? = null,
     initialServerId: String? = null,
+    initialPositionMs: Long = 0L,
+    onSaveProgress: (season: Int, episode: Int, positionMs: Long, durationMs: Long, serverId: String?) -> Unit = { _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -253,6 +277,15 @@ fun PlayerScreen(
 
     // GPU HDR Color Enhancement State (Default: Facial & Character Clarity)
     var hdrPreset by remember { mutableStateOf(HdrColorPreset.FACE_CLARITY) }
+
+    // Video Zoom Mode State
+    var zoomMode by remember { mutableStateOf(VideoZoomMode.FIT) }
+
+    // Continue Watching Resume & Save State
+    var hasAppliedInitialSeek by remember(tmdbId, initialSeason, initialEpisode, initialPositionMs) {
+        mutableStateOf(false)
+    }
+    var lastSavedPositionMs by remember { mutableLongStateOf(0L) }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -389,8 +422,18 @@ fun PlayerScreen(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     nativeIsBuffering = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_READY) {
-                        nativeDurationMs = player.duration.coerceAtLeast(0L)
+                        val dur = player.duration.coerceAtLeast(0L)
+                        nativeDurationMs = dur
                         isLoading = false
+                        if (!hasAppliedInitialSeek && initialPositionMs >= 3_000L) {
+                            val canResume = dur <= 0L || initialPositionMs < (dur * 0.95f).toLong()
+                            if (canResume) {
+                                player.seekTo(initialPositionMs)
+                                playbackPosMs = initialPositionMs
+                                triggerHudBanner("▶️ متابعة المشاهدة من ${formatDurationMs(initialPositionMs)}")
+                            }
+                            hasAppliedInitialSeek = true
+                        }
                         player.playWhenReady = true
                         player.play()
                     }
@@ -426,23 +469,44 @@ fun PlayerScreen(
         }
     }
 
-    // Poll exact playback time from ExoPlayer for frame-accurate Arabic Subtitles & Seekbar
-    LaunchedEffect(isUsingNativePlayer, exoPlayerInstance) {
+    // Poll exact playback time from ExoPlayer for frame-accurate Arabic Subtitles, Seekbar & Auto-Save Progress
+    LaunchedEffect(isUsingNativePlayer, exoPlayerInstance, season, episode, currentServer.id) {
         while (isUsingNativePlayer && exoPlayerInstance != null) {
             val player = exoPlayerInstance
             if (player != null) {
-                playbackPosMs = player.currentPosition.coerceAtLeast(0L)
+                val pos = player.currentPosition.coerceAtLeast(0L)
+                playbackPosMs = pos
                 if (player.duration > 0) {
                     nativeDurationMs = player.duration
                 }
                 hasBridgeTime = true
+                if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 5_000L) {
+                    lastSavedPositionMs = pos
+                    onSaveProgress(season, episode, pos, nativeDurationMs, currentServer.id)
+                }
             }
             delay(200)
         }
     }
 
+    fun applyZoomToPlayerView(pv: PlayerView, mode: VideoZoomMode) {
+        pv.resizeMode = mode.resizeMode
+        val surface = pv.videoSurfaceView ?: pv
+        surface.scaleX = mode.scaleFactor
+        surface.scaleY = mode.scaleFactor
+    }
+
+    fun cycleVideoZoom() {
+        zoomMode = zoomMode.next()
+        nativePlayerView?.let { applyZoomToPlayerView(it, zoomMode) }
+        triggerHudBanner("🔍 زوم الفيديو: ${zoomMode.labelAr}")
+    }
+
     fun switchServer(delta: Int) {
         val total = orderedServers.size
+        if (tmdbId > 0 && playbackPosMs >= 3_000L) {
+            onSaveProgress(season, episode, playbackPosMs, nativeDurationMs, currentServer.id)
+        }
         serverIndex = (serverIndex + delta + total) % total
         val newServer = orderedServers[serverIndex]
         triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
@@ -1066,6 +1130,7 @@ fun PlayerScreen(
             AndroidView(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .testTag("native_exoplayer_view"),
                 factory = { ctx ->
                     val tempParent = android.widget.FrameLayout(ctx)
@@ -1082,7 +1147,8 @@ fun PlayerScreen(
                         isFocusableInTouchMode = false
                         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         HdrColorEngine.applyToView(videoSurfaceView ?: this, hdrPreset)
-                        tag = hdrPreset
+                        applyZoomToPlayerView(this, zoomMode)
+                        tag = hdrPreset to zoomMode
                         nativePlayerView = this
                     }
                 },
@@ -1090,9 +1156,11 @@ fun PlayerScreen(
                     if (pv.player !== exoPlayerInstance) {
                         pv.player = exoPlayerInstance
                     }
-                    if (pv.tag != hdrPreset) {
+                    val currentTag = hdrPreset to zoomMode
+                    if (pv.tag != currentTag) {
                         HdrColorEngine.applyToView(pv.videoSurfaceView ?: pv, hdrPreset)
-                        pv.tag = hdrPreset
+                        applyZoomToPlayerView(pv, zoomMode)
+                        pv.tag = currentTag
                     }
                 }
             )
@@ -1106,7 +1174,7 @@ fun PlayerScreen(
             )
         }
 
-        // ONLINE ARABIC SUBTITLES OVERLAY (Enlarged 3 steps to 30sp, without black box)
+        // ONLINE ARABIC SUBTITLES OVERLAY (Enlarged +1 step to 32sp, without black box)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1125,23 +1193,23 @@ fun PlayerScreen(
                             text = activeSubtitleCue.text,
                             style = TextStyle(
                                 color = Color.Black,
-                                fontSize = 30.sp,
+                                fontSize = 32.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center,
                                 textDirection = TextDirection.Rtl,
-                                lineHeight = 40.sp,
-                                drawStyle = Stroke(width = 7f, join = StrokeJoin.Round)
+                                lineHeight = 42.sp,
+                                drawStyle = Stroke(width = 7.5f, join = StrokeJoin.Round)
                             )
                         )
                         Text(
                             text = activeSubtitleCue.text,
                             style = TextStyle(
                                 color = Color.White,
-                                fontSize = 30.sp,
+                                fontSize = 32.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 textAlign = TextAlign.Center,
                                 textDirection = TextDirection.Rtl,
-                                lineHeight = 40.sp,
+                                lineHeight = 42.sp,
                                 shadow = Shadow(
                                     color = Color.Black,
                                     offset = Offset(2f, 3f),
@@ -1403,6 +1471,26 @@ fun PlayerScreen(
                     }
 
 
+
+                    var isZoomFocused by remember { mutableStateOf(false) }
+                    Button(
+                        onClick = { cycleVideoZoom() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isZoomFocused) CinemaGold else CinemaSurfaceVariant,
+                            contentColor = if (isZoomFocused) CinemaBlack else CinemaCyan
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .onFocusChanged { isZoomFocused = it.isFocused }
+                            .border(1.5.dp, if (isZoomFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                            .testTag("btn_video_zoom")
+                    ) {
+                        Icon(Icons.Default.ZoomIn, contentDescription = "زوم الفيديو", modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("زوم ${zoomMode.badge}", fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
 
                     var isHdrFocused by remember { mutableStateOf(false) }
                     Button(
@@ -1920,6 +2008,11 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            val finalPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
+            val finalDur = exoPlayerInstance?.duration?.coerceAtLeast(0L) ?: nativeDurationMs
+            if (tmdbId > 0 && finalPos >= 3_000L) {
+                onSaveProgress(season, episode, finalPos, finalDur, currentServer.id)
+            }
             runCatching { CookieManager.getInstance().flush() }
             exoPlayerInstance?.release()
             exoPlayerInstance = null

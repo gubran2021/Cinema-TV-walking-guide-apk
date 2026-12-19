@@ -49,7 +49,10 @@ data class PlayerLaunchData(
     val season: Int = 1,
     val episode: Int = 1,
     val customUrl: String? = null,
-    val initialServerId: String? = null
+    val initialServerId: String? = null,
+    val posterPath: String? = null,
+    val backdropPath: String? = null,
+    val initialPositionMs: Long = 0L
 )
 
 data class CategoryAllLaunchData(
@@ -77,6 +80,7 @@ fun CinemaApp() {
     val repository = remember { TmdbRepository() }
     val storage = remember { FavoritesStorage(context) }
     val favorites by storage.favorites.collectAsState()
+    val history by storage.history.collectAsState()
     val favoriteServerId by storage.favoriteServerId.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.HOME) }
@@ -96,6 +100,21 @@ fun CinemaApp() {
             customStreamUrl = data.customUrl,
             favoriteServerId = favoriteServerId,
             initialServerId = data.initialServerId,
+            initialPositionMs = data.initialPositionMs,
+            onSaveProgress = { season, episode, positionMs, durationMs, serverId ->
+                storage.updateWatchProgress(
+                    tmdbId = data.tmdbId,
+                    title = data.title,
+                    isTv = data.isTv,
+                    season = season,
+                    episode = episode,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    posterPath = data.posterPath,
+                    backdropPath = data.backdropPath,
+                    serverId = serverId
+                )
+            },
             onBack = { playerData = null }
         )
         return
@@ -116,14 +135,18 @@ fun CinemaApp() {
             onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) },
             onBack = { selectedItemForDetails = null },
             onPlay = { season, episode, serverId ->
-                storage.addToHistory(item, season, episode)
+                val resumePos = storage.getSavedPosition(item.id, item.isTvShow, season, episode)
+                storage.addToHistory(item, season, episode, serverId)
                 playerData = PlayerLaunchData(
                     tmdbId = item.id,
                     title = item.displayTitle,
                     isTv = item.isTvShow,
                     season = season,
                     episode = episode,
-                    initialServerId = serverId
+                    initialServerId = serverId,
+                    posterPath = item.posterPath,
+                    backdropPath = item.backdropPath,
+                    initialPositionMs = resumePos
                 )
             },
             onToggleFavorite = {
@@ -187,11 +210,15 @@ fun CinemaApp() {
                         repository = repository,
                         onItemClick = { item -> selectedItemForDetails = item },
                         onPlayItem = { item ->
+                            val resumePos = storage.getSavedPosition(item.id, item.isTvShow, 1, 1)
                             storage.addToHistory(item, 1, 1)
                             playerData = PlayerLaunchData(
                                 tmdbId = item.id,
                                 title = item.displayTitle,
-                                isTv = item.isTvShow
+                                isTv = item.isTvShow,
+                                posterPath = item.posterPath,
+                                backdropPath = item.backdropPath,
+                                initialPositionMs = resumePos
                             )
                         },
                         onServerClick = { item -> selectedItemForDetails = item },
@@ -199,6 +226,24 @@ fun CinemaApp() {
                         onToggleFavorite = { item -> storage.toggleFavorite(item) },
                         onSeeAllClick = { category, title, items ->
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
+                        },
+                        continueWatching = history,
+                        onContinueWatchingClick = { h ->
+                            val resumePos = storage.getSavedPosition(h.id, h.isTv, h.season, h.episode)
+                            playerData = PlayerLaunchData(
+                                tmdbId = h.id,
+                                title = h.title,
+                                isTv = h.isTv,
+                                season = h.season,
+                                episode = h.episode,
+                                initialServerId = h.serverId,
+                                posterPath = h.posterPath,
+                                backdropPath = h.backdropPath,
+                                initialPositionMs = resumePos
+                            )
+                        },
+                        onRemoveContinueWatching = { h ->
+                            storage.removeFromHistory(h.id)
                         }
                     )
 
@@ -206,11 +251,15 @@ fun CinemaApp() {
                         repository = repository,
                         onItemClick = { item -> selectedItemForDetails = item },
                         onPlayItem = { item ->
+                            val resumePos = storage.getSavedPosition(item.id, false, 1, 1)
                             storage.addToHistory(item, 1, 1)
                             playerData = PlayerLaunchData(
                                 tmdbId = item.id,
                                 title = item.displayTitle,
-                                isTv = false
+                                isTv = false,
+                                posterPath = item.posterPath,
+                                backdropPath = item.backdropPath,
+                                initialPositionMs = resumePos
                             )
                         },
                         onServerClick = { item -> selectedItemForDetails = item },
@@ -225,11 +274,15 @@ fun CinemaApp() {
                         repository = repository,
                         onItemClick = { item -> selectedItemForDetails = item },
                         onPlayItem = { item ->
+                            val resumePos = storage.getSavedPosition(item.id, true, 1, 1)
                             storage.addToHistory(item, 1, 1)
                             playerData = PlayerLaunchData(
                                 tmdbId = item.id,
                                 title = item.displayTitle,
-                                isTv = true
+                                isTv = true,
+                                posterPath = item.posterPath,
+                                backdropPath = item.backdropPath,
+                                initialPositionMs = resumePos
                             )
                         },
                         onServerClick = { item -> selectedItemForDetails = item },
