@@ -313,17 +313,33 @@ fun PlayerScreen(
         }
     }
 
-    // Keep first web player completely hidden while sniffing; reveal only if direct stream isn't exposed in 10s
+    // Keep background web player permanently hidden behind a solid black screen and keep retrying autoplay until stream is extracted
     LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer) {
-        if (preferBuiltInPlayer && !isUsingNativePlayer) {
-            delay(10_000L)
-            if (!isUsingNativePlayer && sniffedStream == null) {
-                webFallbackRevealed = true
-                isLoading = false
-                webViewInstance?.evaluateJavascript(
-                    "document.querySelectorAll('video').forEach(v => { v.muted = false; v.play().catch(function(){}); });",
-                    null
-                )
+        if (!isUsingNativePlayer) {
+            while (!isUsingNativePlayer && sniffedStream == null) {
+                delay(2_500L)
+                if (!isUsingNativePlayer && sniffedStream == null) {
+                    webViewInstance?.evaluateJavascript(
+                        """
+                        (function() {
+                            if (window.__cinemaNativeActive) return;
+                            document.querySelectorAll('video').forEach(function(v) {
+                                v.autoplay = true;
+                                v.playsInline = true;
+                                v.muted = true;
+                                v.style.setProperty('opacity', '0', 'important');
+                                v.style.setProperty('visibility', 'hidden', 'important');
+                                v.style.setProperty('background', '#000', 'important');
+                                if (v.paused) { v.play().catch(function(){}); }
+                            });
+                            if (typeof window.__cinemaForceAutoPlay === 'function') {
+                                window.__cinemaForceAutoPlay();
+                            }
+                        })();
+                        """.trimIndent(),
+                        null
+                    )
+                }
             }
         }
     }
@@ -336,9 +352,9 @@ fun PlayerScreen(
             webFallbackRevealed = false
             nativeIsBuffering = true
 
-            // Silence background WebView once stream is handed off to Native Built-in Player
+            // Silence background WebView and stop autoplay loop once stream is handed off to Native Built-in Player
             webViewInstance?.evaluateJavascript(
-                "document.querySelectorAll('video').forEach(v => { v.pause(); v.muted = true; });",
+                "window.__cinemaNativeActive = true; document.querySelectorAll('video').forEach(function(v) { v.autoplay = false; v.pause(); v.muted = true; v.style.setProperty('opacity','0','important'); v.style.setProperty('visibility','hidden','important'); });",
                 null
             )
 
@@ -375,6 +391,8 @@ fun PlayerScreen(
                     if (playbackState == Player.STATE_READY) {
                         nativeDurationMs = player.duration.coerceAtLeast(0L)
                         isLoading = false
+                        player.playWhenReady = true
+                        player.play()
                     }
                 }
 
@@ -383,16 +401,17 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // Graceful fallback to Integrated Web TV Mode if stream rejects native ExoPlayer
+                    // Keep raw web page hidden behind a solid black screen on playback failure
                     isUsingNativePlayer = false
-                    webFallbackRevealed = true
+                    webFallbackRevealed = false
                     nativeIsBuffering = false
-                    isLoading = false
+                    isLoading = true
+                    sniffedStream = null
                     webViewInstance?.evaluateJavascript(
-                        "document.querySelectorAll('video').forEach(v => { v.muted = false; v.play().catch(function(){}); });",
+                        "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
                         null
                     )
-                    triggerHudBanner("⚠️ تعذر التشغيل المباشر، تم التحويل لمشغل الويب TV")
+                    triggerHudBanner("⚠️ تعذر التشغيل المباشر على هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
                 }
             })
 
@@ -402,14 +421,8 @@ fun PlayerScreen(
             exoPlayerInstance = player
             nativePlayerView?.player = player
         } else if (!preferBuiltInPlayer) {
-            exoPlayerInstance?.pause()
-            isUsingNativePlayer = false
-            webFallbackRevealed = true
-            isLoading = false
-            webViewInstance?.evaluateJavascript(
-                "document.querySelectorAll('video').forEach(v => { v.muted = false; v.play().catch(function(){}); });",
-                null
-            )
+            preferBuiltInPlayer = true
+            webFallbackRevealed = false
         }
     }
 
@@ -772,13 +785,15 @@ fun PlayerScreen(
         val containerWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
         val containerHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden while extracting stream for built-in ExoPlayer)
+        // 1. INTEGRATED WEB VIEW ENGINE (always hidden behind solid black screen while forcing autoplay & extracting stream for built-in ExoPlayer)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
-                .alpha(if (!isUsingNativePlayer && (!preferBuiltInPlayer || webFallbackRevealed)) 1f else 0f),
+                .background(Color.Black)
+                .alpha(0f),
             factory = { ctx ->
                 WebView(ctx).apply {
+                    setBackgroundColor(android.graphics.Color.BLACK)
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -885,18 +900,18 @@ fun PlayerScreen(
                                         window.alert = function() {};
                                         window.confirm = function() { return true; };
 
-                                        if (${webModeTv}) {
-                                            var tvStyle = document.getElementById('cinema-web-tv-mode');
-                                            if (!tvStyle) {
-                                                tvStyle = document.createElement('style');
-                                                tvStyle.id = 'cinema-web-tv-mode';
-                                                (document.head || document.documentElement).appendChild(tvStyle);
-                                            }
-                                            tvStyle.textContent =
-                                                'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#000 !important; }' +
-                                                'video { width:100vw !important; height:100vh !important; object-fit:contain !important; }' +
-                                                'iframe { width:100% !important; height:100% !important; border:0 !important; }';
+                                        window.__cinemaNativeActive = false;
+
+                                        var blackStyle = document.getElementById('cinema-black-hide-style');
+                                        if (!blackStyle) {
+                                            blackStyle = document.createElement('style');
+                                            blackStyle.id = 'cinema-black-hide-style';
+                                            (document.head || document.documentElement).appendChild(blackStyle);
                                         }
+                                        blackStyle.textContent =
+                                            'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#000000 !important; color:#000000 !important; }' +
+                                            'video { opacity:0 !important; visibility:hidden !important; background:#000000 !important; width:100vw !important; height:100vh !important; object-fit:contain !important; }' +
+                                            'iframe { background:#000000 !important; border:0 !important; }';
 
                                         const badSelectors = [
                                             'iframe[src*="doubleclick"]',
@@ -930,25 +945,57 @@ fun PlayerScreen(
                                             }, 350);
                                         }
 
-                                        function playStream() {
-                                            const v = document.querySelector('video');
-                                            if (v) {
-                                                v.muted = $shouldMuteWeb;
-                                                v.play().catch(function() {});
-                                            }
+                                        function forceAutoPlayAll() {
+                                            if (window.__cinemaNativeActive) return;
+                                            document.querySelectorAll('video').forEach(function(v) {
+                                                try {
+                                                    v.setAttribute('autoplay', 'autoplay');
+                                                    v.setAttribute('playsinline', '');
+                                                    v.setAttribute('muted', '');
+                                                    v.autoplay = true;
+                                                    v.playsInline = true;
+                                                    v.muted = true;
+                                                    v.style.setProperty('opacity', '0', 'important');
+                                                    v.style.setProperty('visibility', 'hidden', 'important');
+                                                    v.style.setProperty('background', '#000000', 'important');
+                                                    if (v.paused) {
+                                                        var p = v.play();
+                                                        if (p && typeof p.catch === 'function') p.catch(function(){});
+                                                    }
+                                                } catch (_) {}
+                                            });
                                             const playButtons = [
                                                 '.play-btn', '.jw-display-icon-container',
                                                 '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
-                                                'button.vjs-big-play-button', '#play-button'
+                                                'button.vjs-big-play-button', '#play-button',
+                                                '.plyr__control--overlaid', '[data-plyr="play"]'
                                             ];
-                                            playButtons.forEach(btnSel => {
-                                                const b = document.querySelector(btnSel);
-                                                if (b) b.click();
+                                            playButtons.forEach(function(btnSel) {
+                                                document.querySelectorAll(btnSel).forEach(function(b) {
+                                                    try { b.click(); } catch (_) {}
+                                                });
                                             });
                                         }
-                                        playStream();
-                                        setTimeout(playStream, 1200);
-                                        setTimeout(playStream, 2500);
+                                        window.__cinemaForceAutoPlay = forceAutoPlayAll;
+
+                                        forceAutoPlayAll();
+                                        setTimeout(forceAutoPlayAll, 800);
+                                        setTimeout(forceAutoPlayAll, 1800);
+                                        setTimeout(forceAutoPlayAll, 3200);
+
+                                        if (!window.__cinemaAutoPlayLoop) {
+                                            window.__cinemaAutoPlayLoop = setInterval(forceAutoPlayAll, 1500);
+                                        }
+
+                                        if (!window.__cinemaVideoObserver && window.MutationObserver && document.documentElement) {
+                                            window.__cinemaVideoObserver = new MutationObserver(function() {
+                                                forceAutoPlayAll();
+                                            });
+                                            window.__cinemaVideoObserver.observe(document.documentElement, {
+                                                childList: true,
+                                                subtree: true
+                                            });
+                                        }
                                     })();
                                     """.trimIndent(),
                                     null
@@ -1197,12 +1244,12 @@ fun PlayerScreen(
             }
         }
 
-        // Loading / Buffering Overlay
-        if (isLoading || (isUsingNativePlayer && nativeIsBuffering)) {
+        // Solid Black Cover & Loading / Buffering Overlay
+        if (!isUsingNativePlayer || isLoading || nativeIsBuffering) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.65f)),
+                    .background(if (!isUsingNativePlayer) Color.Black else Color.Black.copy(alpha = 0.85f)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
