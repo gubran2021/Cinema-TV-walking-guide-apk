@@ -159,7 +159,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 private const val WEB_TV_USER_AGENT =
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 SmartTV/1.0"
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 private const val STANDARD_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -796,6 +796,9 @@ fun PlayerScreen(
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
+                        @Suppress("DEPRECATION")
+                        databaseEnabled = true
+                        cacheMode = WebSettings.LOAD_DEFAULT
                         loadWithOverviewMode = true
                         useWideViewPort = true
                         layoutAlgorithm = WebSettings.LayoutAlgorithm.TEXT_AUTOSIZING
@@ -878,6 +881,7 @@ fun PlayerScreen(
                             if (!preferBuiltInPlayer || webFallbackRevealed) {
                                 isLoading = false
                             }
+                            runCatching { CookieManager.getInstance().flush() }
                             val shouldMuteWeb = preferBuiltInPlayer && !webFallbackRevealed
                             view?.let { wv ->
                                 HdrColorEngine.applyToWebView(wv, hdrPreset)
@@ -902,8 +906,11 @@ fun PlayerScreen(
                                         }
 
                                         const badSelectors = [
-                                            'iframe[src*="ad"]', 'div[id*="ad"]', 'div[class*="banner"]',
-                                            'div[class*="pop"]', 'div[class*="overlay"]:not([class*="player"])'
+                                            'iframe[src*="doubleclick"]',
+                                            'iframe[src*="googlesyndication"]',
+                                            'iframe[src*="adservice"]',
+                                            'iframe[src*="popads"]',
+                                            'iframe[src*="adsterra"]'
                                         ];
                                         badSelectors.forEach(sel => {
                                             document.querySelectorAll(sel).forEach(el => el.remove());
@@ -985,7 +992,8 @@ fun PlayerScreen(
                                 "vidlink", "vidfast", "vidrock",
                                 "vidzee", "xpass", "vidy", "vidup",
                                 "vidqueen", "vidly", "movenerds", "cineruv", "hexa", "cinezo",
-                                "cloudflare", "hls", "m3u8", "mp4",
+                                "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
+                                "hls", "m3u8", "mp4",
                                 "stream", "cdn", "themoviedb", "tmdb", "embed", "google"
                             )
                             val isAllowed = allowedPatterns.any { host.contains(it) } ||
@@ -1876,6 +1884,7 @@ fun PlayerScreen(
 
     DisposableEffect(Unit) {
         onDispose {
+            runCatching { CookieManager.getInstance().flush() }
             exoPlayerInstance?.release()
             exoPlayerInstance = null
             webViewInstance?.destroy()
