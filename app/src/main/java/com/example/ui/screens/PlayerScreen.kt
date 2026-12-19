@@ -448,20 +448,13 @@ fun PlayerScreen(
     }
 
     fun toggleBuiltInVsWebMode() {
+        preferBuiltInPlayer = true
         if (sniffedStream != null) {
-            preferBuiltInPlayer = !preferBuiltInPlayer
-            if (!preferBuiltInPlayer) webFallbackRevealed = true
-            triggerHudBanner(
-                if (preferBuiltInPlayer) "🎬 المشغل المدمج الأصلي مفعل"
-                else "📺 وضع مشغل الويب TV مفعل"
-            )
+            webFallbackRevealed = false
+            triggerHudBanner("🎬 المشغل المدمج مفعل")
         } else {
-            webModeTv = !webModeTv
-            webViewInstance?.let { wv ->
-                wv.settings.userAgentString = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
-                wv.reload()
-            }
-            triggerHudBanner(if (webModeTv) "📺 تم تفعيل وضع Web Mode TV" else "🌐 تم التبديل للوضع القياسي")
+            webViewInstance?.reload()
+            triggerHudBanner("🎬 المشغل المدمج مفعل")
         }
     }
 
@@ -1304,36 +1297,32 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Built-in Native Player / Web TV Mode Toggle Button
+                    // Built-in Player Button
                     var isModeFocused by remember { mutableStateOf(false) }
                     OutlinedButton(
                         onClick = { toggleBuiltInVsWebMode() },
                         shape = RoundedCornerShape(8.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (isModeFocused) CinemaGold else if (isUsingNativePlayer) CinemaGold.copy(alpha = 0.16f) else CinemaCyan.copy(alpha = 0.16f),
-                            contentColor = if (isModeFocused) CinemaBlack else if (isUsingNativePlayer) CinemaGold else CinemaCyan
+                            containerColor = if (isModeFocused) CinemaGold else CinemaGold.copy(alpha = 0.16f),
+                            contentColor = if (isModeFocused) CinemaBlack else CinemaGold
                         ),
                         modifier = Modifier
                             .onFocusChanged { isModeFocused = it.isFocused }
                             .border(
                                 1.5.dp,
-                                if (isModeFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.6f),
+                                if (isModeFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.6f),
                                 RoundedCornerShape(8.dp)
                             )
                             .testTag("btn_player_engine_mode")
                     ) {
                         Icon(
-                            imageVector = if (isUsingNativePlayer) Icons.Default.SmartDisplay else Icons.Default.Tv,
+                            imageVector = Icons.Default.SmartDisplay,
                             contentDescription = null,
                             modifier = Modifier.size(15.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = when {
-                                isUsingNativePlayer -> "المشغل المدمج"
-                                webModeTv -> "Web TV: مفعل"
-                                else -> "Web TV: عادي"
-                            },
+                            text = "المشغل المدمج",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
@@ -1814,7 +1803,7 @@ fun PlayerScreen(
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Text(
-                            text = "محرك التشغيل: ${if (isUsingNativePlayer) "المشغل المدمج الأصلي (Media3 ExoPlayer)" else "مشغل الويب TV المدمج"}",
+                            text = "محرك التشغيل: ${if (isUsingNativePlayer) "المشغل المدمج الأصلي (Media3 ExoPlayer)" else "المشغل المدمج"}",
                             color = CinemaGold,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
