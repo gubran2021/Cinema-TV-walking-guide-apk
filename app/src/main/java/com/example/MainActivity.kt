@@ -40,7 +40,6 @@ import com.example.ui.screens.MoviesScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.TvShowsScreen
-import com.example.ui.screens.YearsScreen
 import com.example.ui.state.CategoryAllState
 import com.example.ui.state.FavoritesScreenState
 import com.example.ui.state.GenresScreenState
@@ -48,7 +47,6 @@ import com.example.ui.state.HomeScreenState
 import com.example.ui.state.MoviesScreenState
 import com.example.ui.state.SearchScreenState
 import com.example.ui.state.TvShowsScreenState
-import com.example.ui.state.YearsScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.MyApplicationTheme
 
@@ -105,7 +103,6 @@ fun CinemaApp() {
     val tvShowsState = remember { TvShowsScreenState() }
     val favoritesState = remember { FavoritesScreenState() }
     val searchState = remember { SearchScreenState() }
-    val yearsState = remember { YearsScreenState() }
     val genresState = remember { GenresScreenState() }
 
     fun markActiveDestinationPendingRestore() {
@@ -113,10 +110,9 @@ fun CinemaApp() {
             AppDestination.HOME -> if (homeState.lastFocusTarget != null) homeState.pendingRestore = true
             AppDestination.MOVIES -> if (moviesState.lastFocusTarget != null) moviesState.pendingRestore = true
             AppDestination.TV_SHOWS -> if (tvShowsState.lastFocusTarget != null) tvShowsState.pendingRestore = true
+            AppDestination.GENRES -> if (genresState.lastFocusedItemId != null) genresState.pendingRestore = true
             AppDestination.FAVORITES -> if (favoritesState.lastFocusedItemId != null) favoritesState.pendingRestore = true
             AppDestination.SEARCH -> if (searchState.lastFocusedItemId != null) searchState.pendingRestore = true
-            AppDestination.YEARS -> if (yearsState.lastFocusedItemId != null) yearsState.pendingRestore = true
-            AppDestination.GENRES -> if (genresState.lastFocusedItemId != null) genresState.pendingRestore = true
             AppDestination.EXTRACTOR -> Unit
         }
     }
@@ -124,10 +120,9 @@ fun CinemaApp() {
     val isRestoringAnyFocus = homeState.pendingRestore ||
         moviesState.pendingRestore ||
         tvShowsState.pendingRestore ||
+        genresState.pendingRestore ||
         favoritesState.pendingRestore ||
-        searchState.pendingRestore ||
-        yearsState.pendingRestore ||
-        genresState.pendingRestore
+        searchState.pendingRestore
 
     // When in PlayerScreen
     if (playerData != null) {
@@ -256,7 +251,6 @@ fun CinemaApp() {
                     tvShowsState.pendingRestore = false
                     favoritesState.pendingRestore = false
                     searchState.pendingRestore = false
-                    yearsState.pendingRestore = false
                     genresState.pendingRestore = false
                     currentDestination = dest
                 }
@@ -365,22 +359,16 @@ fun CinemaApp() {
                         state = tvShowsState
                     )
 
-                    AppDestination.SEARCH -> SearchScreen(
-                        repository = repository,
-                        onItemClick = { item -> selectedItemForDetails = item },
-                        state = searchState
-                    )
-
-                    AppDestination.YEARS -> YearsScreen(
-                        repository = repository,
-                        onItemClick = { item -> selectedItemForDetails = item },
-                        state = yearsState
-                    )
-
                     AppDestination.GENRES -> GenresScreen(
                         repository = repository,
                         onItemClick = { item -> selectedItemForDetails = item },
                         state = genresState
+                    )
+
+                    AppDestination.SEARCH -> SearchScreen(
+                        repository = repository,
+                        onItemClick = { item -> selectedItemForDetails = item },
+                        state = searchState
                     )
 
                     AppDestination.FAVORITES -> FavoritesScreen(

@@ -2,7 +2,6 @@ package com.example.data.repository
 
 import com.example.data.api.TmdbApiService
 import com.example.data.api.TmdbClient
-import com.example.data.model.Genre
 import com.example.data.model.MediaCategory
 import com.example.data.model.MovieDetails
 import com.example.data.model.TmdbItem
@@ -124,30 +123,16 @@ class TmdbRepository(
         }
     }.getOrNull()
 
-    suspend fun getMovieGenres(): Result<List<Genre>> = runCatching {
-        withContext(Dispatchers.IO) {
-            api.getMovieGenres(language = "ar-SA").genres
-        }
-    }
-
-    suspend fun getTvGenres(): Result<List<Genre>> = runCatching {
-        withContext(Dispatchers.IO) {
-            api.getTvGenres(language = "ar-SA").genres
-        }
-    }
-
     suspend fun discoverMovies(
         page: Int = 1,
         genreId: Int? = null,
-        year: Int? = null,
         genresQuery: String? = null
     ): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.discoverMovies(
                 language = "ar-SA",
                 page = page,
-                withGenres = genresQuery ?: genreId?.toString(),
-                primaryReleaseYear = year
+                withGenres = genresQuery ?: genreId?.toString()
             )
             cleanResults(res.results, isTv = false)
         }
@@ -156,15 +141,13 @@ class TmdbRepository(
     suspend fun discoverTv(
         page: Int = 1,
         genreId: Int? = null,
-        year: Int? = null,
         genresQuery: String? = null
     ): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.discoverTv(
                 language = "ar-SA",
                 page = page,
-                withGenres = genresQuery ?: genreId?.toString(),
-                firstAirDateYear = year
+                withGenres = genresQuery ?: genreId?.toString()
             )
             cleanResults(res.results, isTv = true)
         }

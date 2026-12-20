@@ -60,11 +60,6 @@ data class Genre(
     @Json(name = "name") val name: String
 )
 
-@JsonClass(generateAdapter = true)
-data class GenreListResponse(
-    @Json(name = "genres") val genres: List<Genre> = emptyList()
-)
-
 data class BrowseGenre(
     val movieGenreId: Int,
     val slug: String,

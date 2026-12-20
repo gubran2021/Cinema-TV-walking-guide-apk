@@ -17,7 +17,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Home
@@ -58,9 +57,8 @@ enum class AppDestination(val title: String, val icon: ImageVector) {
     HOME("الرئيسية", Icons.Default.Home),
     MOVIES("أفلام", Icons.Default.Movie),
     TV_SHOWS("مسلسلات", Icons.Default.Tv),
-    SEARCH("البحث", Icons.Default.Search),
-    YEARS("السنة", Icons.Default.CalendarMonth),
     GENRES("الفئات", Icons.Default.Category),
+    SEARCH("البحث", Icons.Default.Search),
     FAVORITES("المفضلة", Icons.Default.Bookmark),
     EXTRACTOR("إعداد السيرفرات", Icons.Default.Dns)
 }
@@ -93,17 +91,17 @@ fun TvTopBar(
                     )
                 )
             )
-            .padding(horizontal = 20.dp),
+            .padding(horizontal = 24.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         // App Brand Logo
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(end = 12.dp)
+            modifier = Modifier.padding(end = 24.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(36.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(CinemaRed),
                 contentAlignment = Alignment.Center
@@ -112,25 +110,25 @@ fun TvTopBar(
                     imageVector = Icons.Default.Tv,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(19.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.width(10.dp))
             Row {
                 Text(
                     text = "CINEMA",
                     color = TextWhite,
                     fontWeight = FontWeight.Black,
-                    fontSize = 16.sp,
-                    letterSpacing = 0.8.sp
+                    fontSize = 18.sp,
+                    letterSpacing = 1.sp
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "TV",
                     color = CinemaGold,
                     fontWeight = FontWeight.Black,
-                    fontSize = 16.sp,
-                    letterSpacing = 0.8.sp
+                    fontSize = 18.sp,
+                    letterSpacing = 1.sp
                 )
             }
         }
@@ -139,7 +137,7 @@ fun TvTopBar(
 
         // Navigation Tabs with D-Pad TV Focus
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.horizontalScroll(rememberScrollState())
         ) {
@@ -173,7 +171,7 @@ fun TvTopBar(
                         )
                         .onFocusChanged { isFocused = it.isFocused }
                         .clickable { onNavigate(dest) }
-                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
                         .testTag("nav_item_${dest.name.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -184,11 +182,11 @@ fun TvTopBar(
                             tint = if (isSelected || isFocused) TextWhite else TextGray,
                             modifier = Modifier.size(15.dp)
                         )
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Spacer(modifier = Modifier.width(5.dp))
                         Text(
                             text = dest.title,
                             color = if (isSelected || isFocused) TextWhite else TextGray,
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             maxLines = 1,
                             softWrap = false,
                             fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
