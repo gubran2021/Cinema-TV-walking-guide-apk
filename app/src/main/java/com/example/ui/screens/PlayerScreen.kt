@@ -178,7 +178,6 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 private const val WEB_TV_USER_AGENT =
@@ -396,12 +395,6 @@ fun PlayerScreen(
     var isAiSyncing by remember { mutableStateOf(false) }
     var hasAutoAlignedCurrentStream by remember(tmdbId, season, episode, activePlayerStreamUrl) {
         mutableStateOf(false)
-    }
-    var hasShownLiveAiErrorBanner by remember(tmdbId, season, episode, activePlayerStreamUrl) {
-        mutableStateOf(false)
-    }
-    val latestPlaybackPosAtomic = remember(tmdbId, season, episode) {
-        AtomicLong(initialPositionMs.coerceAtLeast(0L))
     }
     val playerCoroutineScope = rememberCoroutineScope()
 
@@ -894,11 +887,6 @@ fun PlayerScreen(
         embeddedCueRawText = null
     }
 
-    // Keep thread-safe atomic playback position updated on the main thread for Dispatchers.IO AI priority translation
-    LaunchedEffect(playbackPosMs) {
-        latestPlaybackPosAtomic.set(playbackPosMs.coerceAtLeast(0L))
-    }
-
     // Load Mandatory / Selected Arabic Subtitles automatically (prioritizing current spoken playback position)
     LaunchedEffect(tmdbId, isTv, season, episode, subtitleReloadTrigger, selectedSubtitleTrack) {
         if (tmdbId <= 0) {
@@ -910,7 +898,7 @@ fun PlayerScreen(
             subtitleCues = emptyList()
         }
         val positionProvider = {
-            latestPlaybackPosAtomic.get().coerceAtLeast(initialPositionMs)
+            (exoPlayerInstance?.currentPosition ?: playbackPosMs).coerceAtLeast(initialPositionMs)
         }
         val flow = if (selectedSubtitleTrack != null) {
             subtitleManager.loadSpecificSubtitleTrack(
@@ -980,16 +968,10 @@ fun PlayerScreen(
             if (!translated.isNullOrBlank()) {
                 liveAiArabicText = translated
                 liveAiError = null
-                hasShownLiveAiErrorBanner = false
                 subtitleStatusLabel = "ترجمة ذكية AI متزامنة مع الصوت"
             }
         } else {
-            val errMsg = result.exceptionOrNull()?.localizedMessage ?: "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
-            liveAiError = errMsg
-            if (!hasShownLiveAiErrorBanner) {
-                hasShownLiveAiErrorBanner = true
-                triggerHudBanner("⚠️ تعذرت الترجمة الفورية AI: $errMsg")
-            }
+            liveAiError = result.exceptionOrNull()?.localizedMessage ?: "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
         }
     }
 
@@ -1107,7 +1089,6 @@ fun PlayerScreen(
         when {
             selectedSubtitleTrack?.isEmbeddedStream == true ->
                 liveAiArabicText?.takeIf { it.isNotBlank() }
-                    ?: activeSubtitleCue?.text?.takeIf { it.isNotBlank() }
             hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleManager.containsArabicLetters(rawEmbedded) ->
                 rawEmbedded
             aiSmartSubtitlesEnabled && (selectedSubtitleTrack == null) && !liveAiArabicText.isNullOrBlank() ->
@@ -1118,78 +1099,40 @@ fun PlayerScreen(
 
     fun triggerSmartAiSubtitleSync() {
         val rawEmbedded = embeddedCueRawText
-        val wasDisabledOrMissing = !subtitlesEnabled ||
-            subtitleCues.isEmpty() ||
-            subtitleState is SubtitleLoadState.Unavailable ||
-            !liveAiError.isNullOrBlank()
-
-        // Always re-enable subtitles when user presses AI ذكية while nothing is showing
-        if (!subtitlesEnabled) {
-            subtitlesEnabled = true
-        }
-
-        if (hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && !subtitleManager.containsArabicLetters(rawEmbedded)) {
+        if (hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleCues.isNotEmpty() && !subtitleManager.containsArabicLetters(rawEmbedded)) {
             if (isAiSyncing) return
-            aiSmartSubtitlesEnabled = true
             isAiSyncing = true
-            liveAiError = null
-            hasShownLiveAiErrorBanner = false
-            triggerHudBanner("✨ جاري تشغيل ومزامنة الترجمة الذكية AI مع الصوت...")
+            triggerHudBanner("✨ جاري مزامنة الترجمة مع الكلام الفعلي بالذكاء الاصطناعي...")
             playerCoroutineScope.launch {
-                val liveResult = subtitleManager.translateLiveLineToArabic(rawEmbedded)
-                if (liveResult.isSuccess) {
-                    val translated = liveResult.getOrNull()
-                    if (!translated.isNullOrBlank()) {
-                        liveAiArabicText = translated
-                        subtitleStatusLabel = "ترجمة ذكية AI متزامنة مع الصوت"
-                    }
-                } else {
-                    val errMsg = liveResult.exceptionOrNull()?.localizedMessage
-                        ?: "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
-                    liveAiError = errMsg
-                    triggerHudBanner("⚠️ $errMsg")
-                }
-
-                if (subtitleCues.isNotEmpty()) {
-                    val aligned = subtitleManager.computeSmartSyncOffsetMs(
-                        spokenLine = rawEmbedded,
-                        spokenPositionMs = embeddedCuePositionMs,
-                        cues = subtitleCues,
-                        currentOffsetMs = subtitleOffsetMs
-                    )
-                    if (aligned != null) {
-                        subtitleOffsetMs = aligned
-                        triggerHudBanner("✅ تمت المزامنة الذكية مع الكلام (${formatOffsetSec(aligned)})")
-                    }
-                } else if (subtitleState is SubtitleLoadState.Unavailable) {
-                    subtitleReloadTrigger++
-                }
-                isAiSyncing = false
-            }
-            return
-        }
-
-        if (wasDisabledOrMissing || !aiSmartSubtitlesEnabled) {
-            aiSmartSubtitlesEnabled = true
-            liveAiError = null
-            hasShownLiveAiErrorBanner = false
-            if (subtitleCues.isEmpty() || subtitleState is SubtitleLoadState.Unavailable) {
-                if (selectedSubtitleTrack?.isEmbeddedStream == true) {
-                    selectedSubtitleTrack = null
-                }
-                subtitleReloadTrigger++
-                triggerHudBanner("✨ جاري تفعيل وجلب الترجمة الذكية AI...")
-            } else {
-                triggerHudBanner(
-                    if (hasEmbeddedSubtitles) "✨ الترجمة الذكية AI مفعّلة ومتزامنة مع الصوت"
-                    else "✨ الترجمة الذكية AI مفعّلة على الترجمة العربية الحالية"
+                val aligned = subtitleManager.computeSmartSyncOffsetMs(
+                    spokenLine = rawEmbedded,
+                    spokenPositionMs = embeddedCuePositionMs,
+                    cues = subtitleCues,
+                    currentOffsetMs = subtitleOffsetMs
                 )
+                isAiSyncing = false
+                if (aligned != null) {
+                    subtitleOffsetMs = aligned
+                    triggerHudBanner("✅ تمت المزامنة الذكية مع الكلام (${formatOffsetSec(aligned)})")
+                } else {
+                    aiSmartSubtitlesEnabled = true
+                    triggerHudBanner("✨ تم تفعيل الترجمة الذكية AI المباشرة على صوت الفيديو")
+                }
             }
         } else {
-            // Only switch off AI mode when subtitles are already visibly working
-            aiSmartSubtitlesEnabled = false
-            liveAiArabicText = null
-            triggerHudBanner("💬 تم التبديل إلى ملف الترجمة التقليدي")
+            aiSmartSubtitlesEnabled = !aiSmartSubtitlesEnabled
+            if (aiSmartSubtitlesEnabled) {
+                triggerHudBanner(
+                    if (hasEmbeddedSubtitles) "✨ الترجمة الذكية AI مفعّلة ومتزامنة مع الصوت"
+                    else "✨ تم تفعيل الترجمة الذكية AI — جاري ترتيب الأولوية لمشهدك الحالي"
+                )
+                if (!hasEmbeddedSubtitles && subtitleCues.isEmpty()) {
+                    subtitleReloadTrigger++
+                }
+            } else {
+                liveAiArabicText = null
+                triggerHudBanner("💬 تم التبديل إلى ملف الترجمة التقليدي")
+            }
         }
     }
 
@@ -1733,34 +1676,22 @@ fun PlayerScreen(
             }
         }
 
-        // Subtitle fetch/translation status indicator (also surfaces real errors when unavailable)
-        if (subtitlesEnabled && (
-                subtitleState is SubtitleLoadState.Loading ||
-                    subtitleState is SubtitleLoadState.Translating ||
-                    subtitleState is SubtitleLoadState.Unavailable
-                )
-        ) {
-            val isUnavailable = subtitleState is SubtitleLoadState.Unavailable
+        // Subtle online subtitle fetch/translation indicator only while loading (top-right NATIVE PLAYER & GPU HDR boxes hidden)
+        if (subtitleState is SubtitleLoadState.Loading || subtitleState is SubtitleLoadState.Translating) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 14.dp, end = 20.dp)
                     .clip(RoundedCornerShape(6.dp))
-                    .background(CinemaDark.copy(alpha = 0.88f))
-                    .border(
-                        1.dp,
-                        if (isUnavailable) CinemaRed.copy(alpha = 0.8f) else CinemaGold.copy(alpha = 0.6f),
-                        RoundedCornerShape(6.dp)
-                    )
+                    .background(CinemaDark.copy(alpha = 0.85f))
+                    .border(1.dp, CinemaGold.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 Text(
                     text = subtitleStatusLabel,
-                    color = if (isUnavailable) Color(0xFFFFB4AB) else TextWhite,
+                    color = TextWhite,
                     fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    fontWeight = FontWeight.Bold
                 )
             }
         }
