@@ -19,9 +19,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Category
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,13 +34,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.BrowseGenre
+import com.example.data.model.CURATED_BROWSE_GENRES
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.ui.components.BROWSE_COLUMN_COUNT
@@ -55,7 +53,6 @@ import com.example.ui.state.GenresScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaDark
 import com.example.ui.theme.CinemaGold
-import com.example.ui.theme.CinemaRed
 import com.example.ui.theme.CinemaSurfaceVariant
 import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
@@ -69,47 +66,36 @@ fun GenresScreen(
     modifier: Modifier = Modifier
 ) {
     val coroutineScope = rememberCoroutineScope()
-    var isLoadingGenres by remember { mutableStateOf(false) }
-    var genresError by remember { mutableStateOf<String?>(null) }
-    var genreReloadTrigger by remember { mutableIntStateOf(0) }
+    val genres = CURATED_BROWSE_GENRES
+    val selectedGenre = genres.firstOrNull { it.movieGenreId == state.selectedGenreId } ?: genres.first()
 
     var isLoading by remember { mutableStateOf(false) }
     var isLoadingMore by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var reloadTrigger by remember { mutableIntStateOf(0) }
 
-    val activeGenres = if (state.selectedIsTv) state.tvGenres else state.movieGenres
-    val selectedGenre = activeGenres.firstOrNull { it.id == state.selectedGenreId } ?: activeGenres.firstOrNull()
+    val filterKey = "${if (state.selectedIsTv) "tv" else "movie"}_${selectedGenre.movieGenreId}"
 
-    // Fetch live Arabic genre list from TMDB when Movies/Series type changes
-    LaunchedEffect(state.selectedIsTv, genreReloadTrigger) {
-        val cached = if (state.selectedIsTv) state.tvGenres else state.movieGenres
-        if (cached.isNotEmpty()) {
-            if (cached.none { it.id == state.selectedGenreId }) {
-                state.selectedGenreId = cached.first().id
-            }
-            return@LaunchedEffect
+    suspend fun fetchPageForGenre(genre: BrowseGenre, page: Int, isTv: Boolean): Result<List<TmdbItem>> {
+        if (!isTv) {
+            return repository.discoverMovies(page = page, genreId = genre.movieGenreId)
         }
-        isLoadingGenres = true
-        genresError = null
-        val res = if (state.selectedIsTv) repository.getTvGenres() else repository.getMovieGenres()
-        res.onSuccess { list ->
-            if (state.selectedIsTv) state.tvGenres = list else state.movieGenres = list
-            state.selectedGenreId = list.firstOrNull()?.id
-        }.onFailure { err ->
-            genresError = err.localizedMessage ?: "تعذر تحميل قائمة الفئات"
+        val query = if (state.useTvFallback && genre.tvFallbackGenres != null) {
+            genre.tvFallbackGenres
+        } else {
+            genre.tvGenreId.toString()
         }
-        isLoadingGenres = false
+        val primary = repository.discoverTv(page = page, genresQuery = query)
+        if (primary.isSuccess && primary.getOrDefault(emptyList()).isEmpty() &&
+            page == 1 && !state.useTvFallback && genre.tvFallbackGenres != null
+        ) {
+            state.useTvFallback = true
+            return repository.discoverTv(page = page, genresQuery = genre.tvFallbackGenres)
+        }
+        return primary
     }
 
-    val activeGenreId = selectedGenre?.id
-    val filterKey = if (activeGenreId != null) {
-        "${if (state.selectedIsTv) "tv" else "movie"}_$activeGenreId"
-    } else {
-        ""
-    }
-
-    suspend fun loadPagesUntil(genreId: Int, targetTotalAligned: Int, isInitial: Boolean, maxPagesToFetch: Int = 4) {
+    suspend fun loadPagesUntil(genre: BrowseGenre, targetTotalAligned: Int, isInitial: Boolean, maxPagesToFetch: Int = 4) {
         if (isLoadingMore || (!isInitial && !state.hasMorePages)) return
         if (isInitial) {
             isLoading = true
@@ -124,11 +110,7 @@ fun GenresScreen(
                 if (state.itemsList.isNotEmpty() && currentAligned >= targetTotalAligned) break
 
                 val nextPage = state.currentPage + 1
-                val result = if (state.selectedIsTv) {
-                    repository.discoverTv(page = nextPage, genreId = genreId)
-                } else {
-                    repository.discoverMovies(page = nextPage, genreId = genreId)
-                }
+                val result = fetchPageForGenre(genre, nextPage, state.selectedIsTv)
                 if (result.isFailure) {
                     if (state.itemsList.isEmpty()) {
                         errorMessage = result.exceptionOrNull()?.localizedMessage ?: "تعذر تحميل الأعمال، يرجى إعادة المحاولة"
@@ -153,17 +135,17 @@ fun GenresScreen(
     }
 
     LaunchedEffect(filterKey, reloadTrigger) {
-        if (activeGenreId == null || filterKey.isEmpty()) return@LaunchedEffect
         if (state.lastLoadedKey == filterKey && state.itemsList.isNotEmpty() && reloadTrigger == 0) {
             return@LaunchedEffect
         }
         state.itemsList = emptyList()
         state.currentPage = 0
         state.hasMorePages = true
+        state.useTvFallback = false
         state.lastFocusedItemId = null
         state.lastLoadedKey = filterKey
         state.gridState.scrollToItem(0)
-        loadPagesUntil(genreId = activeGenreId, targetTotalAligned = BROWSE_ITEMS_PER_BATCH, isInitial = true)
+        loadPagesUntil(genre = selectedGenre, targetTotalAligned = BROWSE_ITEMS_PER_BATCH, isInitial = true)
     }
 
     val displayedItems by remember(state.itemsList, state.hasMorePages) {
@@ -212,9 +194,11 @@ fun GenresScreen(
                         fontWeight = FontWeight.Black
                     )
                     Text(
-                        text = selectedGenre?.let {
-                            if (state.selectedIsTv) "مسلسلات ${it.name}" else "أفلام ${it.name}"
-                        } ?: if (state.selectedIsTv) "اختر فئة المسلسلات" else "اختر فئة الأفلام",
+                        text = if (state.selectedIsTv) {
+                            "مسلسلات ${selectedGenre.arabicName}"
+                        } else {
+                            "أفلام ${selectedGenre.arabicName}"
+                        },
                         color = TextGray,
                         fontSize = 12.sp
                     )
@@ -238,10 +222,7 @@ fun GenresScreen(
 
                 MediaTypeFilterToggle(
                     selectedIsTv = state.selectedIsTv,
-                    onSelect = { isTv ->
-                        state.selectedIsTv = isTv
-                        coroutineScope.launch { state.genresRowState.scrollToItem(0) }
-                    },
+                    onSelect = { isTv -> state.selectedIsTv = isTv },
                     testTagPrefix = "genres_type"
                 )
             }
@@ -249,51 +230,21 @@ fun GenresScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        // Horizontal Genres Selector Row
-        if (isLoadingGenres && activeGenres.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    color = CinemaGold,
-                    modifier = Modifier.size(24.dp),
-                    strokeWidth = 2.dp
-                )
-            }
-        } else if (genresError != null && activeGenres.isEmpty()) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center,
+        // Horizontal Curated Genres Selector Row (exact requested order from themoviedb.org)
+        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            LazyRow(
+                state = state.genresRowState,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(vertical = 2.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(text = genresError ?: "", color = CinemaRed, fontSize = 13.sp)
-                Spacer(modifier = Modifier.width(10.dp))
-                Button(
-                    onClick = { genreReloadTrigger++ },
-                    colors = ButtonDefaults.buttonColors(containerColor = CinemaRed)
-                ) {
-                    Text("إعادة المحاولة", color = Color.White, fontSize = 12.sp)
-                }
-            }
-        } else {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                LazyRow(
-                    state = state.genresRowState,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    items(activeGenres, key = { it.id }) { genre ->
-                        FilterOptionChip(
-                            label = genre.name,
-                            isSelected = activeGenreId == genre.id,
-                            onClick = { state.selectedGenreId = genre.id },
-                            testTag = "genre_chip_${genre.id}"
-                        )
-                    }
+                items(genres, key = { it.movieGenreId }) { genre ->
+                    FilterOptionChip(
+                        label = genre.arabicName,
+                        isSelected = selectedGenre.movieGenreId == genre.movieGenreId,
+                        onClick = { state.selectedGenreId = genre.movieGenreId },
+                        testTag = "genre_chip_${genre.movieGenreId}"
+                    )
                 }
             }
         }
@@ -303,12 +254,12 @@ fun GenresScreen(
         FilterResultsGrid(
             itemsList = state.itemsList,
             displayedItems = displayedItems,
-            isLoading = isLoading || (isLoadingGenres && activeGenres.isEmpty()),
+            isLoading = isLoading,
             isLoadingMore = isLoadingMore,
             hasMorePages = state.hasMorePages,
             isTv = state.selectedIsTv,
             errorMessage = errorMessage,
-            emptyTitle = "لا توجد أعمال في هذه الفئة حالياً",
+            emptyTitle = "لا توجد أعمال في فئة ${selectedGenre.arabicName} حالياً",
             emptySubtitle = "جرّب اختيار فئة أخرى أو التبديل بين الأفلام والمسلسلات",
             emptyIcon = Icons.Default.Category,
             gridState = state.gridState,
@@ -320,11 +271,10 @@ fun GenresScreen(
                 onItemClick(item)
             },
             onLoadMoreClick = {
-                val gId = activeGenreId ?: return@FilterResultsGrid
                 coroutineScope.launch {
                     val currentAligned = (state.itemsList.size / BROWSE_COLUMN_COUNT) * BROWSE_COLUMN_COUNT
                     loadPagesUntil(
-                        genreId = gId,
+                        genre = selectedGenre,
                         targetTotalAligned = currentAligned + BROWSE_ITEMS_PER_BATCH,
                         isInitial = false
                     )

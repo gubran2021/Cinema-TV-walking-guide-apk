@@ -139,13 +139,14 @@ class TmdbRepository(
     suspend fun discoverMovies(
         page: Int = 1,
         genreId: Int? = null,
-        year: Int? = null
+        year: Int? = null,
+        genresQuery: String? = null
     ): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.discoverMovies(
                 language = "ar-SA",
                 page = page,
-                withGenres = genreId?.toString(),
+                withGenres = genresQuery ?: genreId?.toString(),
                 primaryReleaseYear = year
             )
             cleanResults(res.results, isTv = false)
@@ -155,13 +156,14 @@ class TmdbRepository(
     suspend fun discoverTv(
         page: Int = 1,
         genreId: Int? = null,
-        year: Int? = null
+        year: Int? = null,
+        genresQuery: String? = null
     ): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.discoverTv(
                 language = "ar-SA",
                 page = page,
-                withGenres = genreId?.toString(),
+                withGenres = genresQuery ?: genreId?.toString(),
                 firstAirDateYear = year
             )
             cleanResults(res.results, isTv = true)
