@@ -14,7 +14,15 @@
       },
       "oauth_client": [
         {
-          "client_id": "833875459646-2egf5p7eh93m617kgvrbqec9adq7md0b.apps.googleusercontent.com",
+          "client_id": "833875459646-2kof24q8am13269h0coars0umsbk9nu9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.aistudio.cinematv.qvmkpx",
+            "certificate_hash": "d67f14abd6ac7396b5b8c237603dcebf14c1d2c9"
+          }
+        },
+        {
+          "client_id": "833875459646-4bq2ri307v4vg4gfh92iuvolge6vl3ov.apps.googleusercontent.com",
           "client_type": 3
         }
       ],
