@@ -357,7 +357,7 @@ fun PlayerScreen(
                 delay(2_500L)
                 elapsedMs += 2_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 10_000L) {
+                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 40_000L) {
                         val total = orderedServers.size
                         if (autoSwitchAttempts < total - 1) {
                             autoSwitchAttempts += 1
@@ -369,7 +369,7 @@ fun PlayerScreen(
                             webFallbackRevealed = false
                             triggerHudBanner("🔄 لم يعمل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
                             break
-                        } else if (elapsedMs == 10_000L) {
+                        } else if (elapsedMs == 40_000L) {
                             triggerHudBanner("⚠️ تعذر التشغيل على جميع السيرفرات، جرّب إعادة المحاولة")
                         }
                     }
