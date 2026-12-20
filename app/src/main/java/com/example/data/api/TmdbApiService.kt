@@ -124,22 +124,4 @@ interface TmdbApiService {
     suspend fun getTvExternalIds(
         @Path("tv_id") tvId: Int
     ): ExternalIdsResponse
-
-    // اكتشاف الأفلام حسب الفئة
-    @GET("discover/movie")
-    suspend fun discoverMovies(
-        @Query("language") language: String = "ar-SA",
-        @Query("page") page: Int = 1,
-        @Query("sort_by") sortBy: String = "popularity.desc",
-        @Query("with_genres") withGenres: String? = null
-    ): TmdbResponse
-
-    // اكتشاف المسلسلات حسب الفئة
-    @GET("discover/tv")
-    suspend fun discoverTv(
-        @Query("language") language: String = "ar-SA",
-        @Query("page") page: Int = 1,
-        @Query("sort_by") sortBy: String = "popularity.desc",
-        @Query("with_genres") withGenres: String? = null
-    ): TmdbResponse
 }

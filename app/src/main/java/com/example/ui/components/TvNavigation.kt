@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
@@ -13,11 +12,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
@@ -25,7 +23,6 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,7 +54,6 @@ enum class AppDestination(val title: String, val icon: ImageVector) {
     HOME("الرئيسية", Icons.Default.Home),
     MOVIES("أفلام", Icons.Default.Movie),
     TV_SHOWS("مسلسلات", Icons.Default.Tv),
-    GENRES("الفئات", Icons.Default.Category),
     SEARCH("البحث", Icons.Default.Search),
     FAVORITES("المفضلة", Icons.Default.Bookmark),
     EXTRACTOR("إعداد السيرفرات", Icons.Default.Dns)
@@ -137,9 +133,8 @@ fun TvTopBar(
 
         // Navigation Tabs with D-Pad TV Focus
         Row(
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.horizontalScroll(rememberScrollState())
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             AppDestination.entries.forEach { dest ->
                 val isSelected = currentDestination == dest
@@ -151,8 +146,7 @@ fun TvTopBar(
                             if (dest == AppDestination.HOME) Modifier.focusRequester(homeFocusRequester)
                             else Modifier
                         )
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(18.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(
                             when {
                                 isSelected -> CinemaRed
@@ -167,11 +161,11 @@ fun TvTopBar(
                                 isSelected -> CinemaGold
                                 else -> Color.Transparent
                             },
-                            shape = RoundedCornerShape(18.dp)
+                            shape = RoundedCornerShape(20.dp)
                         )
                         .onFocusChanged { isFocused = it.isFocused }
                         .clickable { onNavigate(dest) }
-                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                        .padding(horizontal = 14.dp, vertical = 8.dp)
                         .testTag("nav_item_${dest.name.lowercase()}"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -180,15 +174,13 @@ fun TvTopBar(
                             imageVector = dest.icon,
                             contentDescription = dest.title,
                             tint = if (isSelected || isFocused) TextWhite else TextGray,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = dest.title,
                             color = if (isSelected || isFocused) TextWhite else TextGray,
-                            fontSize = 12.5.sp,
-                            maxLines = 1,
-                            softWrap = false,
+                            fontSize = 13.sp,
                             fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
                         )
                     }
