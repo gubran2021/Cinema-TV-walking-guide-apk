@@ -90,6 +90,40 @@ class TmdbRepository(
         }
     }
 
+    suspend fun discoverMovies(
+        page: Int = 1,
+        genreId: Int? = null,
+        genresQuery: String? = null
+    ): Result<List<TmdbItem>> = runCatching {
+        withContext(Dispatchers.IO) {
+            val query = genresQuery ?: genreId?.toString() ?: ""
+            val res = api.discoverMovies(
+                language = "en-US",
+                page = page,
+                sortBy = "popularity.desc",
+                withGenres = query
+            )
+            cleanResults(res.results, isTv = false)
+        }
+    }
+
+    suspend fun discoverTv(
+        page: Int = 1,
+        genreId: Int? = null,
+        genresQuery: String? = null
+    ): Result<List<TmdbItem>> = runCatching {
+        withContext(Dispatchers.IO) {
+            val query = genresQuery ?: genreId?.toString() ?: ""
+            val res = api.discoverTv(
+                language = "en-US",
+                page = page,
+                sortBy = "popularity.desc",
+                withGenres = query
+            )
+            cleanResults(res.results, isTv = true)
+        }
+    }
+
     suspend fun searchMulti(query: String, page: Int = 1): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.searchMulti(query = query, language = "ar-SA", page = page)

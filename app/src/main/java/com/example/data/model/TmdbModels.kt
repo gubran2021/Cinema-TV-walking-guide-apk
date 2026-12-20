@@ -60,6 +60,38 @@ data class Genre(
     @Json(name = "name") val name: String
 )
 
+data class BrowseGenre(
+    val movieGenreId: Int,
+    val slug: String,
+    val displayName: String,
+    val tvGenreId: Int = movieGenreId,
+    val tvFallbackGenres: String? = null
+) {
+    val movieUrl: String
+        get() = "https://www.themoviedb.org/genre/$movieGenreId-$slug/movie"
+
+    val tvUrl: String
+        get() = "https://www.themoviedb.org/genre/$tvGenreId-$slug/tv"
+}
+
+val CURATED_BROWSE_GENRES: List<BrowseGenre> = listOf(
+    BrowseGenre(878, "science-fiction", "Science Fiction", tvGenreId = 10765),
+    BrowseGenre(28, "action", "Action", tvGenreId = 10759),
+    BrowseGenre(80, "crime", "Crime"),
+    BrowseGenre(9648, "mystery", "Mystery"),
+    BrowseGenre(53, "thriller", "Thriller", tvFallbackGenres = "9648|80"),
+    BrowseGenre(35, "comedy", "Comedy"),
+    BrowseGenre(16, "animation", "Animation"),
+    BrowseGenre(12, "adventure", "Adventure", tvGenreId = 10759),
+    BrowseGenre(14, "fantasy", "Fantasy", tvGenreId = 10765),
+    BrowseGenre(27, "horror", "Horror", tvFallbackGenres = "9648|10765"),
+    BrowseGenre(10751, "family", "Family"),
+    BrowseGenre(18, "drama", "Drama"),
+    BrowseGenre(10752, "war", "War", tvGenreId = 10768),
+    BrowseGenre(36, "history", "History", tvFallbackGenres = "10768|18"),
+    BrowseGenre(99, "documentary", "Documentary")
+)
+
 @JsonClass(generateAdapter = true)
 data class MovieDetails(
     @Json(name = "id") val id: Int,

@@ -33,6 +33,7 @@ import com.example.ui.components.TvTopBar
 import com.example.ui.screens.CategoryAllScreen
 import com.example.ui.screens.ExtractorScreen
 import com.example.ui.screens.FavoritesScreen
+import com.example.ui.screens.GenresScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MediaDetailsScreen
 import com.example.ui.screens.MoviesScreen
@@ -41,6 +42,7 @@ import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.TvShowsScreen
 import com.example.ui.state.CategoryAllState
 import com.example.ui.state.FavoritesScreenState
+import com.example.ui.state.GenresScreenState
 import com.example.ui.state.HomeScreenState
 import com.example.ui.state.MoviesScreenState
 import com.example.ui.state.SearchScreenState
@@ -92,6 +94,7 @@ fun CinemaApp() {
 
     var currentDestination by remember { mutableStateOf(AppDestination.HOME) }
     var selectedCategoryForAll by remember { mutableStateOf<CategoryAllLaunchData?>(null) }
+    var selectedGenreForBrowse by remember { mutableStateOf<GenresScreenState?>(null) }
     var selectedItemForDetails by remember { mutableStateOf<TmdbItem?>(null) }
     var playerData by remember { mutableStateOf<PlayerLaunchData?>(null) }
 
@@ -148,7 +151,7 @@ fun CinemaApp() {
             },
             onBack = {
                 playerData = null
-                if (selectedItemForDetails == null && selectedCategoryForAll == null) {
+                if (selectedItemForDetails == null && selectedCategoryForAll == null && selectedGenreForBrowse == null) {
                     markActiveDestinationPendingRestore()
                 }
             }
@@ -162,12 +165,19 @@ fun CinemaApp() {
         val closeDetails = {
             selectedItemForDetails = null
             val catData = selectedCategoryForAll
-            if (catData != null) {
-                if (catData.state.lastFocusedItemId != null) {
-                    catData.state.pendingRestore = true
+            val genreState = selectedGenreForBrowse
+            when {
+                genreState != null -> {
+                    if (genreState.lastFocusedItemId != null) {
+                        genreState.pendingRestore = true
+                    }
                 }
-            } else {
-                markActiveDestinationPendingRestore()
+                catData != null -> {
+                    if (catData.state.lastFocusedItemId != null) {
+                        catData.state.pendingRestore = true
+                    }
+                }
+                else -> markActiveDestinationPendingRestore()
             }
         }
         BackHandler {
@@ -224,6 +234,21 @@ fun CinemaApp() {
         return
     }
 
+    // When browsing Movies / TV Shows for a curated genre
+    if (selectedGenreForBrowse != null) {
+        val genreState = selectedGenreForBrowse!!
+        GenresScreen(
+            repository = repository,
+            state = genreState,
+            onItemClick = { item -> selectedItemForDetails = item },
+            onBack = {
+                selectedGenreForBrowse = null
+                markActiveDestinationPendingRestore()
+            }
+        )
+        return
+    }
+
     // BackHandler for secondary tabs -> return to HOME
     if (currentDestination != AppDestination.HOME) {
         BackHandler {
@@ -241,6 +266,7 @@ fun CinemaApp() {
                 autoFocusHome = !isRestoringAnyFocus,
                 onNavigate = { dest ->
                     selectedCategoryForAll = null
+                    selectedGenreForBrowse = null
                     homeState.pendingRestore = false
                     moviesState.pendingRestore = false
                     tvShowsState.pendingRestore = false
@@ -283,6 +309,12 @@ fun CinemaApp() {
                         onToggleFavorite = { item -> storage.toggleFavorite(item) },
                         onSeeAllClick = { category, title, items ->
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
+                        },
+                        onGenreClick = { genre ->
+                            selectedGenreForBrowse = GenresScreenState(
+                                initialGenreId = genre.movieGenreId,
+                                initialIsTv = false
+                            )
                         },
                         continueWatching = history,
                         onContinueWatchingClick = { h ->
