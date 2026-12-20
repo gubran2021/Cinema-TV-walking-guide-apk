@@ -33,6 +33,7 @@ import com.example.ui.components.TvTopBar
 import com.example.ui.screens.CategoryAllScreen
 import com.example.ui.screens.ExtractorScreen
 import com.example.ui.screens.FavoritesScreen
+import com.example.ui.screens.GenresScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.MediaDetailsScreen
 import com.example.ui.screens.MoviesScreen
@@ -41,6 +42,7 @@ import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.TvShowsScreen
 import com.example.ui.state.CategoryAllState
 import com.example.ui.state.FavoritesScreenState
+import com.example.ui.state.GenresScreenState
 import com.example.ui.state.HomeScreenState
 import com.example.ui.state.MoviesScreenState
 import com.example.ui.state.SearchScreenState
@@ -101,12 +103,14 @@ fun CinemaApp() {
     val tvShowsState = remember { TvShowsScreenState() }
     val favoritesState = remember { FavoritesScreenState() }
     val searchState = remember { SearchScreenState() }
+    val genresState = remember { GenresScreenState() }
 
     fun markActiveDestinationPendingRestore() {
         when (currentDestination) {
             AppDestination.HOME -> if (homeState.lastFocusTarget != null) homeState.pendingRestore = true
             AppDestination.MOVIES -> if (moviesState.lastFocusTarget != null) moviesState.pendingRestore = true
             AppDestination.TV_SHOWS -> if (tvShowsState.lastFocusTarget != null) tvShowsState.pendingRestore = true
+            AppDestination.GENRES -> if (genresState.lastFocusedItemId != null) genresState.pendingRestore = true
             AppDestination.FAVORITES -> if (favoritesState.lastFocusedItemId != null) favoritesState.pendingRestore = true
             AppDestination.SEARCH -> if (searchState.lastFocusedItemId != null) searchState.pendingRestore = true
             AppDestination.EXTRACTOR -> Unit
@@ -116,6 +120,7 @@ fun CinemaApp() {
     val isRestoringAnyFocus = homeState.pendingRestore ||
         moviesState.pendingRestore ||
         tvShowsState.pendingRestore ||
+        genresState.pendingRestore ||
         favoritesState.pendingRestore ||
         searchState.pendingRestore
 
@@ -246,6 +251,7 @@ fun CinemaApp() {
                     tvShowsState.pendingRestore = false
                     favoritesState.pendingRestore = false
                     searchState.pendingRestore = false
+                    genresState.pendingRestore = false
                     currentDestination = dest
                 }
             )
@@ -351,6 +357,12 @@ fun CinemaApp() {
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
                         },
                         state = tvShowsState
+                    )
+
+                    AppDestination.GENRES -> GenresScreen(
+                        repository = repository,
+                        onItemClick = { item -> selectedItemForDetails = item },
+                        state = genresState
                     )
 
                     AppDestination.SEARCH -> SearchScreen(

@@ -123,6 +123,36 @@ class TmdbRepository(
         }
     }.getOrNull()
 
+    suspend fun discoverMovies(
+        page: Int = 1,
+        genreId: Int? = null,
+        genresQuery: String? = null
+    ): Result<List<TmdbItem>> = runCatching {
+        withContext(Dispatchers.IO) {
+            val res = api.discoverMovies(
+                language = "en-US",
+                page = page,
+                withGenres = genresQuery ?: genreId?.toString()
+            )
+            cleanResults(res.results, isTv = false)
+        }
+    }
+
+    suspend fun discoverTv(
+        page: Int = 1,
+        genreId: Int? = null,
+        genresQuery: String? = null
+    ): Result<List<TmdbItem>> = runCatching {
+        withContext(Dispatchers.IO) {
+            val res = api.discoverTv(
+                language = "en-US",
+                page = page,
+                withGenres = genresQuery ?: genreId?.toString()
+            )
+            cleanResults(res.results, isTv = true)
+        }
+    }
+
     private fun cleanResults(items: List<TmdbItem>, isTv: Boolean): List<TmdbItem> {
         return items
             .filter { it.posterPath != null || it.backdropPath != null }

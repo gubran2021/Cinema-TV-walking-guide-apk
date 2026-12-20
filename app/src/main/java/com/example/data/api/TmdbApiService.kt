@@ -124,4 +124,22 @@ interface TmdbApiService {
     suspend fun getTvExternalIds(
         @Path("tv_id") tvId: Int
     ): ExternalIdsResponse
+
+    // Discover movies by genre (matching themoviedb.org/genre/.../movie)
+    @GET("discover/movie")
+    suspend fun discoverMovies(
+        @Query("language") language: String = "en-US",
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_genres") withGenres: String? = null
+    ): TmdbResponse
+
+    // Discover TV shows by genre (matching themoviedb.org/genre/.../tv)
+    @GET("discover/tv")
+    suspend fun discoverTv(
+        @Query("language") language: String = "en-US",
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_genres") withGenres: String? = null
+    ): TmdbResponse
 }

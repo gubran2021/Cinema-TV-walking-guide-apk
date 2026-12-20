@@ -86,6 +86,7 @@ fun CategoryAllScreen(
     val coroutineScope = rememberCoroutineScope()
     val gridState = state.gridState
     var isLoadingMore by remember(category) { mutableStateOf(false) }
+    var loadMoreError by remember(category) { mutableStateOf<String?>(null) }
     val restoreFocusRequester = remember(state.lastFocusedItemId) { FocusRequester() }
 
     val columnCount = 6
@@ -95,6 +96,7 @@ fun CategoryAllScreen(
     suspend fun loadPagesUntil(targetTotalAligned: Int, maxPagesToFetch: Int = 4) {
         if (isLoadingMore || !state.hasMorePages) return
         isLoadingMore = true
+        loadMoreError = null
         try {
             var pagesFetched = 0
             while (state.hasMorePages && pagesFetched < maxPagesToFetch) {
@@ -102,6 +104,10 @@ fun CategoryAllScreen(
                 if (state.itemsList.isNotEmpty() && currentAligned >= targetTotalAligned) break
                 val nextPage = state.currentPage + 1
                 val result = repository.getCategoryItems(category, nextPage)
+                if (result.isFailure) {
+                    loadMoreError = "تعذر تحميل المزيد، اضغط لإعادة المحاولة"
+                    break
+                }
                 val fetched = result.getOrDefault(emptyList())
                 if (fetched.isEmpty()) {
                     state.hasMorePages = false
@@ -153,23 +159,6 @@ fun CategoryAllScreen(
                 runCatching { restoreFocusRequester.requestFocus() }
                 state.pendingRestore = false
             }
-        }
-    }
-
-    // Automatically load 6 more full rows when nearing the bottom of the grid
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val layoutInfo = gridState.layoutInfo
-            val totalItems = layoutInfo.totalItemsCount
-            val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            totalItems > 0 && lastVisible >= totalItems - columnCount
-        }
-    }
-
-    LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && !isLoadingMore && state.hasMorePages && state.currentPage < 10) {
-            val currentAligned = (state.itemsList.size / columnCount) * columnCount
-            loadPagesUntil(targetTotalAligned = currentAligned + itemsPerBatch)
         }
     }
 
@@ -271,8 +260,8 @@ fun CategoryAllScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                val activeCols = if (maxWidth >= 720.dp) columnCount else 3
-                val spacingDp = 14.dp
+                val activeCols = if (maxWidth >= 560.dp) columnCount else 3
+                val spacingDp = if (maxWidth >= 720.dp) 14.dp else 10.dp
                 val totalSpacing = spacingDp * (activeCols - 1)
                 val cardWidthDp = ((maxWidth - totalSpacing) / activeCols).coerceAtLeast(80.dp)
                 val cardWidthInt = cardWidthDp.value.toInt()
@@ -305,18 +294,37 @@ fun CategoryAllScreen(
 
                     if (state.hasMorePages) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
-                            Box(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 12.dp),
-                                contentAlignment = Alignment.Center
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (isLoadingMore) {
-                                    CircularProgressIndicator(
-                                        color = CinemaGold,
-                                        modifier = Modifier.size(28.dp),
-                                        strokeWidth = 2.5.dp
+                                if (loadMoreError != null && !isLoadingMore) {
+                                    Text(
+                                        text = loadMoreError ?: "",
+                                        color = CinemaRed,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+                                if (isLoadingMore) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = CinemaGold,
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.5.dp
+                                        )
+                                        Text(
+                                            text = "جاري تحميل المزيد...",
+                                            color = TextGray,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 } else {
                                     var isLoadMoreFocused by remember { mutableStateOf(false) }
                                     Button(

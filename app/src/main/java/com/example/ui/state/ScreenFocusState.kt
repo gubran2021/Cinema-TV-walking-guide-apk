@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.data.model.CURATED_BROWSE_GENRES
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 
@@ -110,4 +111,19 @@ class SearchScreenState {
     val gridState = LazyGridState()
     var lastFocusedItemId by mutableStateOf<Int?>(null)
     var pendingRestore by mutableStateOf(false)
+}
+
+@Stable
+class GenresScreenState {
+    var selectedIsTv by mutableStateOf(false)
+    var selectedGenreId by mutableIntStateOf(CURATED_BROWSE_GENRES.first().movieGenreId)
+    var useTvFallback by mutableStateOf(false)
+    var itemsList by mutableStateOf<List<TmdbItem>>(emptyList())
+    var currentPage by mutableIntStateOf(0)
+    var hasMorePages by mutableStateOf(true)
+    val gridState = LazyGridState()
+    val genresRowState = LazyListState()
+    var lastFocusedItemId by mutableStateOf<Int?>(null)
+    var pendingRestore by mutableStateOf(false)
+    var lastLoadedKey by mutableStateOf("")
 }
