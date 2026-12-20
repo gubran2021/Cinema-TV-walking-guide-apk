@@ -88,31 +88,43 @@ fun CategoryAllScreen(
     var isLoadingMore by remember(category) { mutableStateOf(false) }
     val restoreFocusRequester = remember(state.lastFocusedItemId) { FocusRequester() }
 
-    suspend fun loadPage(page: Int) {
+    val columnCount = 6
+    val rowsPerBatch = 6
+    val itemsPerBatch = columnCount * rowsPerBatch // 36 items = 6 full rows of 6
+
+    suspend fun loadPagesUntil(targetTotalAligned: Int, maxPagesToFetch: Int = 4) {
         if (isLoadingMore || !state.hasMorePages) return
         isLoadingMore = true
-        val result = repository.getCategoryItems(category, page)
-        val fetched = result.getOrDefault(emptyList())
-        if (fetched.isEmpty()) {
-            state.hasMorePages = false
-        } else {
-            state.itemsList = (state.itemsList + fetched).distinctBy { it.id }
-            state.currentPage = page
+        try {
+            var pagesFetched = 0
+            while (state.hasMorePages && pagesFetched < maxPagesToFetch) {
+                val currentAligned = (state.itemsList.size / columnCount) * columnCount
+                if (state.itemsList.isNotEmpty() && currentAligned >= targetTotalAligned) break
+                val nextPage = state.currentPage + 1
+                val result = repository.getCategoryItems(category, nextPage)
+                val fetched = result.getOrDefault(emptyList())
+                if (fetched.isEmpty()) {
+                    state.hasMorePages = false
+                    break
+                }
+                val prevSize = state.itemsList.size
+                state.itemsList = (state.itemsList + fetched).distinctBy { it.id }
+                state.currentPage = nextPage
+                pagesFetched++
+                if (state.itemsList.size == prevSize && pagesFetched >= 2) break
+            }
+        } finally {
+            isLoadingMore = false
         }
-        isLoadingMore = false
     }
 
-    // Preload page 1 (if empty) and page 2 so the grid immediately has rich results
+    // Preload enough pages to immediately display 6 full rows (36 items)
     LaunchedEffect(category) {
-        if (state.itemsList.isEmpty()) {
-            loadPage(1)
-        }
-        if (state.hasMorePages && state.currentPage < 2) {
-            loadPage(2)
+        val currentAligned = (state.itemsList.size / columnCount) * columnCount
+        if (state.itemsList.isEmpty() || (state.hasMorePages && currentAligned < itemsPerBatch)) {
+            loadPagesUntil(targetTotalAligned = itemsPerBatch)
         }
     }
-
-    val columnCount = 6
 
     // Keep full rows of 6 before the "عرض المزيد" button while more pages are available
     val displayedItems by remember(state.itemsList, state.hasMorePages) {
@@ -144,19 +156,20 @@ fun CategoryAllScreen(
         }
     }
 
-    // Automatically load next page when nearing the bottom of the grid
+    // Automatically load 6 more full rows when nearing the bottom of the grid
     val shouldLoadMore by remember {
         derivedStateOf {
             val layoutInfo = gridState.layoutInfo
             val totalItems = layoutInfo.totalItemsCount
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            totalItems > 0 && lastVisible >= totalItems - 6
+            totalItems > 0 && lastVisible >= totalItems - columnCount
         }
     }
 
     LaunchedEffect(shouldLoadMore) {
         if (shouldLoadMore && !isLoadingMore && state.hasMorePages && state.currentPage < 10) {
-            loadPage(state.currentPage + 1)
+            val currentAligned = (state.itemsList.size / columnCount) * columnCount
+            loadPagesUntil(targetTotalAligned = currentAligned + itemsPerBatch)
         }
     }
 
@@ -309,7 +322,8 @@ fun CategoryAllScreen(
                                     Button(
                                         onClick = {
                                             coroutineScope.launch {
-                                                loadPage(state.currentPage + 1)
+                                                val currentAligned = (state.itemsList.size / columnCount) * columnCount
+                                                loadPagesUntil(targetTotalAligned = currentAligned + itemsPerBatch)
                                             }
                                         },
                                         colors = ButtonDefaults.buttonColors(
