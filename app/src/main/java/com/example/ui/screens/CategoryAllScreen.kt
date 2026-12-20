@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -111,11 +112,25 @@ fun CategoryAllScreen(
         }
     }
 
+    val columnCount = 6
+
+    // Keep full rows of 6 before the "عرض المزيد" button while more pages are available
+    val displayedItems by remember(state.itemsList, state.hasMorePages) {
+        derivedStateOf {
+            if (state.hasMorePages && state.itemsList.size >= columnCount) {
+                val alignedCount = (state.itemsList.size / columnCount) * columnCount
+                state.itemsList.take(alignedCount)
+            } else {
+                state.itemsList
+            }
+        }
+    }
+
     // Restore focus directly to the movie/series card the user previously entered
-    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, state.itemsList) {
+    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, displayedItems) {
         val targetId = state.lastFocusedItemId
         if (state.pendingRestore && targetId != null) {
-            val targetIdx = state.itemsList.indexOfFirst { it.id == targetId }
+            val targetIdx = displayedItems.indexOfFirst { it.id == targetId }
             if (targetIdx >= 0) {
                 val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
                 if (!isVisible) {
@@ -218,7 +233,7 @@ fun CategoryAllScreen(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "${state.itemsList.size} عمل",
+                    text = "${displayedItems.size} عمل",
                     color = CinemaGold,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -238,74 +253,85 @@ fun CategoryAllScreen(
                 CircularProgressIndicator(color = CinemaGold)
             }
         } else {
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(minSize = 135.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 36.dp),
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(state.itemsList, key = { it.id }) { item ->
-                    FocusableCard(
-                        item = item,
-                        onClick = {
-                            state.lastFocusedItemId = item.id
-                            onItemClick(item)
-                        },
-                        modifier = if (state.lastFocusedItemId == item.id) {
-                            Modifier.focusRequester(restoreFocusRequester)
-                        } else {
-                            Modifier
-                        },
-                        width = 135,
-                        height = 210
-                    )
-                }
+                val activeCols = if (maxWidth >= 720.dp) columnCount else 3
+                val spacingDp = 14.dp
+                val totalSpacing = spacingDp * (activeCols - 1)
+                val cardWidthDp = ((maxWidth - totalSpacing) / activeCols).coerceAtLeast(80.dp)
+                val cardWidthInt = cardWidthDp.value.toInt()
+                val cardHeightInt = (cardWidthDp.value * 1.5f).toInt()
 
-                if (state.hasMorePages) {
-                    item(span = { GridItemSpan(maxLineSpan) }) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isLoadingMore) {
-                                CircularProgressIndicator(
-                                    color = CinemaGold,
-                                    modifier = Modifier.size(28.dp),
-                                    strokeWidth = 2.5.dp
-                                )
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(activeCols),
+                    horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                    verticalArrangement = Arrangement.spacedBy(spacingDp),
+                    contentPadding = PaddingValues(bottom = 36.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    items(displayedItems, key = { it.id }) { item ->
+                        FocusableCard(
+                            item = item,
+                            onClick = {
+                                state.lastFocusedItemId = item.id
+                                onItemClick(item)
+                            },
+                            modifier = if (state.lastFocusedItemId == item.id) {
+                                Modifier.focusRequester(restoreFocusRequester)
                             } else {
-                                var isLoadMoreFocused by remember { mutableStateOf(false) }
-                                Button(
-                                    onClick = {
-                                        coroutineScope.launch {
-                                            loadPage(state.currentPage + 1)
-                                        }
-                                    },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = if (isLoadMoreFocused) CinemaGold else CinemaRed,
-                                        contentColor = if (isLoadMoreFocused) CinemaBlack else Color.White
-                                    ),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .onFocusChanged { isLoadMoreFocused = it.isFocused }
-                                        .border(
-                                            width = if (isLoadMoreFocused) 2.dp else 0.dp,
-                                            color = if (isLoadMoreFocused) FocusBorderGlow else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
-                                        )
-                                        .testTag("category_all_load_more")
-                                ) {
-                                    Text(
-                                        text = if (category.isTv) "عرض المزيد من المسلسلات" else "عرض المزيد من الأفلام",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
+                                Modifier
+                            },
+                            width = cardWidthInt,
+                            height = cardHeightInt
+                        )
+                    }
+
+                    if (state.hasMorePages) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 12.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = CinemaGold,
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 2.5.dp
                                     )
+                                } else {
+                                    var isLoadMoreFocused by remember { mutableStateOf(false) }
+                                    Button(
+                                        onClick = {
+                                            coroutineScope.launch {
+                                                loadPage(state.currentPage + 1)
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isLoadMoreFocused) CinemaGold else CinemaRed,
+                                            contentColor = if (isLoadMoreFocused) CinemaBlack else Color.White
+                                        ),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .onFocusChanged { isLoadMoreFocused = it.isFocused }
+                                            .border(
+                                                width = if (isLoadMoreFocused) 2.dp else 0.dp,
+                                                color = if (isLoadMoreFocused) FocusBorderGlow else Color.Transparent,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .testTag("category_all_load_more")
+                                    ) {
+                                        Text(
+                                            text = if (category.isTv) "عرض المزيد من المسلسلات" else "عرض المزيد من الأفلام",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }

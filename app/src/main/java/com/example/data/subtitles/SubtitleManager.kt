@@ -4,7 +4,6 @@ import android.content.Context
 import android.util.Log
 import com.example.data.repository.TmdbRepository
 import com.google.firebase.Firebase
-import com.google.firebase.FirebaseApp
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.QuotaExceededException
@@ -227,20 +226,6 @@ class SubtitleManager(
         return cues.any { containsArabicLetters(it.text) }
     }
 
-    private fun ensureFirebaseInitialized(): Result<Unit> {
-        return runCatching {
-            if (FirebaseApp.getApps(context).isEmpty()) {
-                val app = FirebaseApp.initializeApp(context)
-                if (app == null) {
-                    throw IllegalStateException(MISSING_FIREBASE_CONFIG_AR)
-                }
-            }
-        }.recoverCatching { err ->
-            Log.e(TAG, "FirebaseApp is not initialized: ${err.message}", err)
-            throw IllegalStateException(MISSING_FIREBASE_CONFIG_AR, err)
-        }
-    }
-
     private fun isTransientAiFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) {
             return true
@@ -291,13 +276,6 @@ class SubtitleManager(
             return@withContext Result.success(cached)
         }
 
-        val firebaseCheck = ensureFirebaseInitialized()
-        if (firebaseCheck.isFailure) {
-            return@withContext Result.failure(
-                firebaseCheck.exceptionOrNull() ?: IllegalStateException(MISSING_FIREBASE_CONFIG_AR)
-            )
-        }
-
         try {
             val translated = withTimeout(LIVE_LINE_TIMEOUT_MS) {
                 val buffer = StringBuilder()
@@ -322,7 +300,7 @@ class SubtitleManager(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Live AI subtitle translation failed: ${e.message}", e)
-            Result.failure(toUserFriendlyAiError(e))
+            Result.failure(e)
         }
     }
 
@@ -345,7 +323,6 @@ class SubtitleManager(
             abs(it.startMs - estimatedCuePosMs) <= searchWindowMs
         }.take(35)
         if (candidates.isEmpty()) return@withContext null
-        if (ensureFirebaseInitialized().isFailure) return@withContext null
 
         try {
             val candidateArray = JSONArray()
@@ -455,16 +432,16 @@ class SubtitleManager(
 
         // 4. Query Stremio OpenSubtitles v3 addon (Arabic + English fallback)
         val stremioTracks = fetchStremioTracks(imdbId, isTv, season, episode)
-        val stremioArabicTracks = stremioTracks
+        val stremioArabic = stremioTracks
             .filter { track ->
                 val l = track.lang.lowercase(Locale.ROOT)
                 (l == "ara" || l == "ar" || l.contains("arab")) &&
-                    !track.fileName.lowercase(Locale.ROOT).endsWith(".sub") &&
-                    !track.url.lowercase(Locale.ROOT).endsWith(".sub")
+                    !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
             }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
+            .firstOrNull()
 
-        for (stremioArabic in stremioArabicTracks.take(3)) {
+        if (stremioArabic != null) {
             val rawText = downloadSubtitleText(stremioArabic.url, stremioArabic.encoding)
             if (!rawText.isNullOrBlank()) {
                 val cues = SubtitleParser.parseSrtOrVtt(rawText)
@@ -483,34 +460,25 @@ class SubtitleManager(
         }
 
         // 5. Fallback: pick cleanest English track & translate via Firebase AI Logic (starting at playback second!)
-        val candidateEnglishTracks = (
-            stremioTracks.filter { track ->
+        val englishTrack = stremioTracks
+            .filter { track ->
                 val l = track.lang.lowercase(Locale.ROOT)
                 (l == "eng" || l == "en" || l.contains("english")) &&
-                    !track.fileName.lowercase(Locale.ROOT).endsWith(".sub") &&
-                    !track.url.lowercase(Locale.ROOT).endsWith(".sub")
-            }.sortedByDescending { rankReleaseQuality(it.fileName) } +
-                fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
-                    .sortedByDescending { rankReleaseQuality(it.fileName) } +
-                stremioTracks.filter {
-                    !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") &&
-                        !it.url.lowercase(Locale.ROOT).endsWith(".sub")
-                }
-            ).distinctBy { it.url }
+                    !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
+            }
+            .sortedByDescending { rankReleaseQuality(it.fileName) }
+            .firstOrNull()
+            ?: stremioTracks.firstOrNull { !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") }
+            ?: fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
+                .sortedByDescending { rankReleaseQuality(it.fileName) }
+                .firstOrNull()
 
-        if (candidateEnglishTracks.isEmpty()) {
+        if (englishTrack == null) {
             emit(SubtitleLoadState.Unavailable("لا تتوفر ترجمة أونلاين لهذا العمل حالياً"))
             return@flow
         }
 
-        var englishText: String? = null
-        for (candidate in candidateEnglishTracks.take(3)) {
-            val downloaded = downloadSubtitleText(candidate.url, candidate.encoding)
-            if (!downloaded.isNullOrBlank() && SubtitleParser.parseSrtOrVtt(downloaded).isNotEmpty()) {
-                englishText = downloaded
-                break
-            }
-        }
+        val englishText = downloadSubtitleText(englishTrack.url, englishTrack.encoding)
         if (englishText.isNullOrBlank()) {
             emit(SubtitleLoadState.Unavailable("تعذر تحميل ملف الترجمة أونلاين"))
             return@flow
@@ -820,13 +788,6 @@ class SubtitleManager(
         }
         val prompt = "Translate these subtitle cues into natural Arabic matching the spoken dialogue:\n$inputJsonArray"
 
-        val firebaseCheck = ensureFirebaseInitialized()
-        if (firebaseCheck.isFailure) {
-            return Result.failure(
-                firebaseCheck.exceptionOrNull() ?: IllegalStateException(MISSING_FIREBASE_CONFIG_AR)
-            )
-        }
-
         return try {
             val jsonResponse = runWithFallback { model ->
                 val buffer = StringBuilder()
@@ -860,17 +821,7 @@ class SubtitleManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Batch AI subtitle translation failed: ${e.message}", e)
-            Result.failure(toUserFriendlyAiError(e))
-        }
-    }
-
-    private fun toUserFriendlyAiError(e: Exception): Exception {
-        val msg = e.message.orEmpty().lowercase(Locale.ROOT)
-        return if ("app check" in msg || "appcheck" in msg) {
-            IllegalStateException(INVALID_APP_CHECK_AR, e)
-        } else {
-            e
+            Result.failure(e)
         }
     }
 
@@ -991,14 +942,9 @@ class SubtitleManager(
         encodingHint: String? = null
     ): String? = withContext(Dispatchers.IO) {
         runCatching {
-            val userAgent = if (url.contains("opensubtitles.org", ignoreCase = true)) {
-                "TemporaryUserAgent"
-            } else {
-                "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            }
             val req = Request.Builder()
                 .url(url)
-                .header("User-Agent", userAgent)
+                .header("User-Agent", "TemporaryUserAgent")
                 .build()
             val rawBytes = httpClient.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) return@runCatching null
@@ -1022,13 +968,9 @@ class SubtitleManager(
         const val EMBEDDED_AI_TRACK_ID = "embedded_ai_live"
 
         private const val TAG = "SubtitleManager"
-        private const val MISSING_FIREBASE_CONFIG_AR =
-            "ملف إعداد Firebase (app/google-services.json) غير مضمّن في هذه النسخة — أعد المزامنة مع GitHub وبناء APK جديد"
-        private const val INVALID_APP_CHECK_AR =
-            "رمز Firebase App Check لهذا الجهاز غير مسجّل — افتح معلومات الفيديو لنسخ الرمز وإضافته في Firebase Console"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
-        private const val LIVE_LINE_TIMEOUT_MS = 12_000L
+        private const val LIVE_LINE_TIMEOUT_MS = 8_000L
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
         private val SDH_BRACKETS_REGEX = Regex("""\[[^\]]*]|\([^)]*\)""")

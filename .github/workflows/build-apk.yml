@@ -115,11 +115,11 @@ jobs:
         run: |
           echo "Checking GitHub CLI..."
           gh --version
-
+          
           RELEASE_TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
           RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
           ASSET_PATH="${{ steps.prepare_asset.outputs.asset_path }}"
-
+          
           if [ ! -f "$ASSET_PATH" ]; then
             echo "Error: Release asset not found at $ASSET_PATH"
             exit 1
@@ -137,7 +137,7 @@ jobs:
             echo "Error: Release asset filename is $ASSET_FILENAME, expected app-debug.apk."
             exit 1
           fi
-
+          
           NOTES=$(cat << 'EOF'
           This is an automatically generated debug APK.
           The APK was built by GitHub Actions.
@@ -149,7 +149,7 @@ jobs:
           APK is signed only with a temporary debug keystore.
           EOF
           )
-
+          
           echo "Creating release $RELEASE_TAG..."
           gh release create "$RELEASE_TAG" "$ASSET_PATH" \
             --title "$RELEASE_TITLE" \
@@ -165,7 +165,7 @@ jobs:
           RELEASE_TAG="debug-apk-build-${{ github.run_number }}-${{ github.run_attempt }}"
           RELEASE_TITLE="Debug APK Build #${{ github.run_number }}"
           RELEASE_STATUS="${{ steps.publish_release.outcome }}"
-
+          
           if [ "$RELEASE_STATUS" = "success" ]; then
             echo "=== Release Succeeded ==="
             gh release view "$RELEASE_TAG" || true
@@ -177,7 +177,7 @@ jobs:
             echo "APK Filename: app-debug.apk"
             echo "Direct APK URL: $DIRECT_URL"
             echo "The normal Actions artifact app-debug-apk remains available as a backup."
-
+            
             {
               echo "# DIRECT APK DOWNLOAD"
               echo ""
@@ -193,7 +193,7 @@ jobs:
           else
             echo "::warning::GitHub Release publishing failed or was skipped."
             if [ -f "app/build/outputs/apk/debug/app-debug.apk" ]; then
-              echo "The debug APK build succeeded and the Actions artifact app-debug-apk remains available."
+              echo "The debug APK build succeeded and the Actions artifact \`app-debug-apk\` remains available."
               {
                 echo "# APK Build Status"
                 echo ""
