@@ -61,6 +61,11 @@ data class Genre(
 )
 
 @JsonClass(generateAdapter = true)
+data class GenreListResponse(
+    @Json(name = "genres") val genres: List<Genre> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
 data class MovieDetails(
     @Json(name = "id") val id: Int,
     @Json(name = "title") val title: String? = null,

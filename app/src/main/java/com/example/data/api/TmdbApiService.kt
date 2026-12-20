@@ -1,6 +1,7 @@
 package com.example.data.api
 
 import com.example.data.model.ExternalIdsResponse
+import com.example.data.model.GenreListResponse
 import com.example.data.model.MovieDetails
 import com.example.data.model.TmdbResponse
 import com.example.data.model.TvDetails
@@ -124,4 +125,36 @@ interface TmdbApiService {
     suspend fun getTvExternalIds(
         @Path("tv_id") tvId: Int
     ): ExternalIdsResponse
+
+    // قائمة فئات الأفلام
+    @GET("genre/movie/list")
+    suspend fun getMovieGenres(
+        @Query("language") language: String = "ar-SA"
+    ): GenreListResponse
+
+    // قائمة فئات المسلسلات
+    @GET("genre/tv/list")
+    suspend fun getTvGenres(
+        @Query("language") language: String = "ar-SA"
+    ): GenreListResponse
+
+    // اكتشاف الأفلام حسب السنة أو الفئة
+    @GET("discover/movie")
+    suspend fun discoverMovies(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_genres") withGenres: String? = null,
+        @Query("primary_release_year") primaryReleaseYear: Int? = null
+    ): TmdbResponse
+
+    // اكتشاف المسلسلات حسب السنة أو الفئة
+    @GET("discover/tv")
+    suspend fun discoverTv(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_genres") withGenres: String? = null,
+        @Query("first_air_date_year") firstAirDateYear: Int? = null
+    ): TmdbResponse
 }
