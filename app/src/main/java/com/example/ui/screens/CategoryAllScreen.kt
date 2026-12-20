@@ -41,9 +41,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -54,6 +57,7 @@ import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.ui.components.FocusableCard
+import com.example.ui.state.CategoryAllState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaDark
 import com.example.ui.theme.CinemaGold
@@ -73,41 +77,55 @@ fun CategoryAllScreen(
     repository: TmdbRepository,
     onItemClick: (TmdbItem) -> Unit,
     onBack: () -> Unit,
+    state: CategoryAllState = remember(category, initialItems) { CategoryAllState(initialItems) },
     modifier: Modifier = Modifier
 ) {
     BackHandler { onBack() }
 
     val coroutineScope = rememberCoroutineScope()
-    val gridState = rememberLazyGridState()
-
-    var itemsList by remember(category, initialItems) {
-        mutableStateOf(initialItems.distinctBy { it.id })
-    }
-    var currentPage by remember(category) { mutableIntStateOf(if (initialItems.isNotEmpty()) 1 else 0) }
+    val gridState = state.gridState
     var isLoadingMore by remember(category) { mutableStateOf(false) }
-    var hasMorePages by remember(category) { mutableStateOf(true) }
+    val restoreFocusRequester = remember(state.lastFocusedItemId) { FocusRequester() }
 
     suspend fun loadPage(page: Int) {
-        if (isLoadingMore || !hasMorePages) return
+        if (isLoadingMore || !state.hasMorePages) return
         isLoadingMore = true
         val result = repository.getCategoryItems(category, page)
         val fetched = result.getOrDefault(emptyList())
         if (fetched.isEmpty()) {
-            hasMorePages = false
+            state.hasMorePages = false
         } else {
-            itemsList = (itemsList + fetched).distinctBy { it.id }
-            currentPage = page
+            state.itemsList = (state.itemsList + fetched).distinctBy { it.id }
+            state.currentPage = page
         }
         isLoadingMore = false
     }
 
     // Preload page 1 (if empty) and page 2 so the grid immediately has rich results
     LaunchedEffect(category) {
-        if (itemsList.isEmpty()) {
+        if (state.itemsList.isEmpty()) {
             loadPage(1)
         }
-        if (hasMorePages && currentPage < 2) {
+        if (state.hasMorePages && state.currentPage < 2) {
             loadPage(2)
+        }
+    }
+
+    // Restore focus directly to the movie/series card the user previously entered
+    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, state.itemsList) {
+        val targetId = state.lastFocusedItemId
+        if (state.pendingRestore && targetId != null) {
+            val targetIdx = state.itemsList.indexOfFirst { it.id == targetId }
+            if (targetIdx >= 0) {
+                val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!isVisible) {
+                    gridState.scrollToItem(targetIdx)
+                }
+                withFrameNanos {}
+                withFrameNanos {}
+                runCatching { restoreFocusRequester.requestFocus() }
+                state.pendingRestore = false
+            }
         }
     }
 
@@ -122,8 +140,8 @@ fun CategoryAllScreen(
     }
 
     LaunchedEffect(shouldLoadMore) {
-        if (shouldLoadMore && !isLoadingMore && hasMorePages && currentPage < 10) {
-            loadPage(currentPage + 1)
+        if (shouldLoadMore && !isLoadingMore && state.hasMorePages && state.currentPage < 10) {
+            loadPage(state.currentPage + 1)
         }
     }
 
@@ -200,7 +218,7 @@ fun CategoryAllScreen(
                     .padding(horizontal = 10.dp, vertical = 5.dp)
             ) {
                 Text(
-                    text = "${itemsList.size} عمل",
+                    text = "${state.itemsList.size} عمل",
                     color = CinemaGold,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold
@@ -210,7 +228,7 @@ fun CategoryAllScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        if (itemsList.isEmpty() && isLoadingMore) {
+        if (state.itemsList.isEmpty() && isLoadingMore) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -230,16 +248,24 @@ fun CategoryAllScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(itemsList, key = { it.id }) { item ->
+                items(state.itemsList, key = { it.id }) { item ->
                     FocusableCard(
                         item = item,
-                        onClick = { onItemClick(item) },
+                        onClick = {
+                            state.lastFocusedItemId = item.id
+                            onItemClick(item)
+                        },
+                        modifier = if (state.lastFocusedItemId == item.id) {
+                            Modifier.focusRequester(restoreFocusRequester)
+                        } else {
+                            Modifier
+                        },
                         width = 135,
                         height = 210
                     )
                 }
 
-                if (hasMorePages) {
+                if (state.hasMorePages) {
                     item(span = { GridItemSpan(maxLineSpan) }) {
                         Box(
                             modifier = Modifier
@@ -258,7 +284,7 @@ fun CategoryAllScreen(
                                 Button(
                                     onClick = {
                                         coroutineScope.launch {
-                                            loadPage(currentPage + 1)
+                                            loadPage(state.currentPage + 1)
                                         }
                                     },
                                     colors = ButtonDefaults.buttonColors(

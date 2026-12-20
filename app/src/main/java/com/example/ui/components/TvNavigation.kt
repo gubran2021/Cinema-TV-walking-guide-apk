@@ -63,12 +63,13 @@ enum class AppDestination(val title: String, val icon: ImageVector) {
 fun TvTopBar(
     currentDestination: AppDestination,
     onNavigate: (AppDestination) -> Unit,
+    autoFocusHome: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val homeFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        if (currentDestination == AppDestination.HOME) {
+        if (autoFocusHome && currentDestination == AppDestination.HOME) {
             runCatching { homeFocusRequester.requestFocus() }
         }
     }

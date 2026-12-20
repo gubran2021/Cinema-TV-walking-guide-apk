@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -25,10 +26,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,12 +69,39 @@ fun MediaRow(
     seeAllFocusRequester: FocusRequester = remember { FocusRequester() },
     cardsFocusRequester: FocusRequester = remember { FocusRequester() },
     upFromSeeAllFocusRequester: FocusRequester? = null,
-    downFromCardsFocusRequester: FocusRequester? = null
+    downFromCardsFocusRequester: FocusRequester? = null,
+    listState: LazyListState = rememberLazyListState(),
+    restoreFocusItemId: Int? = null,
+    restoreSeeAll: Boolean = false,
+    pendingRestore: Boolean = false,
+    onFocusRestored: () -> Unit = {}
 ) {
     if (items.isEmpty()) return
 
-    val listState = rememberLazyListState()
     val anchorCardIndex = listState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
+    val restoreCardRequester = remember(restoreFocusItemId) { FocusRequester() }
+
+    LaunchedEffect(pendingRestore, restoreFocusItemId, restoreSeeAll, items) {
+        if (!pendingRestore) return@LaunchedEffect
+        if (restoreSeeAll && onSeeAllClick != null) {
+            withFrameNanos {}
+            withFrameNanos {}
+            runCatching { seeAllFocusRequester.requestFocus() }
+            onFocusRestored()
+        } else if (restoreFocusItemId != null) {
+            val targetIdx = items.indexOfFirst { it.id == restoreFocusItemId }
+            if (targetIdx >= 0) {
+                val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!isVisible) {
+                    listState.scrollToItem(targetIdx)
+                }
+                withFrameNanos {}
+                withFrameNanos {}
+                runCatching { restoreCardRequester.requestFocus() }
+                onFocusRestored()
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -186,6 +216,13 @@ fun MediaRow(
                         .then(
                             if (index == anchorCardIndex) Modifier.focusRequester(cardsFocusRequester)
                             else Modifier
+                        )
+                        .then(
+                            if (restoreFocusItemId != null && item.id == restoreFocusItemId) {
+                                Modifier.focusRequester(restoreCardRequester)
+                            } else {
+                                Modifier
+                            }
                         )
                         .focusProperties {
                             if (onSeeAllClick != null) {

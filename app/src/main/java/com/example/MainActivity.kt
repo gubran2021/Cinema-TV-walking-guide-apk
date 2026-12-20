@@ -39,6 +39,12 @@ import com.example.ui.screens.MoviesScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.TvShowsScreen
+import com.example.ui.state.CategoryAllState
+import com.example.ui.state.FavoritesScreenState
+import com.example.ui.state.HomeScreenState
+import com.example.ui.state.MoviesScreenState
+import com.example.ui.state.SearchScreenState
+import com.example.ui.state.TvShowsScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.MyApplicationTheme
 
@@ -58,7 +64,8 @@ data class PlayerLaunchData(
 data class CategoryAllLaunchData(
     val category: MediaCategory,
     val title: String,
-    val initialItems: List<TmdbItem>
+    val initialItems: List<TmdbItem>,
+    val state: CategoryAllState = CategoryAllState(initialItems)
 )
 
 class MainActivity : ComponentActivity() {
@@ -88,6 +95,30 @@ fun CinemaApp() {
     var selectedItemForDetails by remember { mutableStateOf<TmdbItem?>(null) }
     var playerData by remember { mutableStateOf<PlayerLaunchData?>(null) }
 
+    // Preserved screen states & D-Pad focus memory across navigation
+    val homeState = remember { HomeScreenState() }
+    val moviesState = remember { MoviesScreenState() }
+    val tvShowsState = remember { TvShowsScreenState() }
+    val favoritesState = remember { FavoritesScreenState() }
+    val searchState = remember { SearchScreenState() }
+
+    fun markActiveDestinationPendingRestore() {
+        when (currentDestination) {
+            AppDestination.HOME -> if (homeState.lastFocusTarget != null) homeState.pendingRestore = true
+            AppDestination.MOVIES -> if (moviesState.lastFocusTarget != null) moviesState.pendingRestore = true
+            AppDestination.TV_SHOWS -> if (tvShowsState.lastFocusTarget != null) tvShowsState.pendingRestore = true
+            AppDestination.FAVORITES -> if (favoritesState.lastFocusedItemId != null) favoritesState.pendingRestore = true
+            AppDestination.SEARCH -> if (searchState.lastFocusedItemId != null) searchState.pendingRestore = true
+            AppDestination.EXTRACTOR -> Unit
+        }
+    }
+
+    val isRestoringAnyFocus = homeState.pendingRestore ||
+        moviesState.pendingRestore ||
+        tvShowsState.pendingRestore ||
+        favoritesState.pendingRestore ||
+        searchState.pendingRestore
+
     // When in PlayerScreen
     if (playerData != null) {
         val data = playerData!!
@@ -115,7 +146,12 @@ fun CinemaApp() {
                     serverId = serverId
                 )
             },
-            onBack = { playerData = null }
+            onBack = {
+                playerData = null
+                if (selectedItemForDetails == null && selectedCategoryForAll == null) {
+                    markActiveDestinationPendingRestore()
+                }
+            }
         )
         return
     }
@@ -123,8 +159,19 @@ fun CinemaApp() {
     // When in MediaDetailsScreen
     if (selectedItemForDetails != null) {
         val item = selectedItemForDetails!!
-        BackHandler {
+        val closeDetails = {
             selectedItemForDetails = null
+            val catData = selectedCategoryForAll
+            if (catData != null) {
+                if (catData.state.lastFocusedItemId != null) {
+                    catData.state.pendingRestore = true
+                }
+            } else {
+                markActiveDestinationPendingRestore()
+            }
+        }
+        BackHandler {
+            closeDetails()
         }
 
         MediaDetailsScreen(
@@ -133,7 +180,7 @@ fun CinemaApp() {
             repository = repository,
             favoriteServerId = favoriteServerId,
             onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) },
-            onBack = { selectedItemForDetails = null },
+            onBack = { closeDetails() },
             onPlay = { season, episode, serverId ->
                 val resumePos = storage.getSavedPosition(item.id, item.isTvShow, season, episode)
                 storage.addToHistory(item, season, episode, serverId)
@@ -167,8 +214,12 @@ fun CinemaApp() {
             title = catData.title,
             initialItems = catData.initialItems,
             repository = repository,
+            state = catData.state,
             onItemClick = { item -> selectedItemForDetails = item },
-            onBack = { selectedCategoryForAll = null }
+            onBack = {
+                selectedCategoryForAll = null
+                markActiveDestinationPendingRestore()
+            }
         )
         return
     }
@@ -187,8 +238,14 @@ fun CinemaApp() {
         topBar = {
             TvTopBar(
                 currentDestination = currentDestination,
+                autoFocusHome = !isRestoringAnyFocus,
                 onNavigate = { dest ->
                     selectedCategoryForAll = null
+                    homeState.pendingRestore = false
+                    moviesState.pendingRestore = false
+                    tvShowsState.pendingRestore = false
+                    favoritesState.pendingRestore = false
+                    searchState.pendingRestore = false
                     currentDestination = dest
                 }
             )
@@ -244,7 +301,8 @@ fun CinemaApp() {
                         },
                         onRemoveContinueWatching = { h ->
                             storage.removeFromHistory(h.id)
-                        }
+                        },
+                        state = homeState
                     )
 
                     AppDestination.MOVIES -> MoviesScreen(
@@ -267,7 +325,8 @@ fun CinemaApp() {
                         onToggleFavorite = { item -> storage.toggleFavorite(item) },
                         onSeeAllClick = { category, title, items ->
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
-                        }
+                        },
+                        state = moviesState
                     )
 
                     AppDestination.TV_SHOWS -> TvShowsScreen(
@@ -290,17 +349,20 @@ fun CinemaApp() {
                         onToggleFavorite = { item -> storage.toggleFavorite(item) },
                         onSeeAllClick = { category, title, items ->
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
-                        }
+                        },
+                        state = tvShowsState
                     )
 
                     AppDestination.SEARCH -> SearchScreen(
                         repository = repository,
-                        onItemClick = { item -> selectedItemForDetails = item }
+                        onItemClick = { item -> selectedItemForDetails = item },
+                        state = searchState
                     )
 
                     AppDestination.FAVORITES -> FavoritesScreen(
                         storage = storage,
-                        onItemClick = { item -> selectedItemForDetails = item }
+                        onItemClick = { item -> selectedItemForDetails = item },
+                        state = favoritesState
                     )
 
                     AppDestination.EXTRACTOR -> ExtractorScreen(
