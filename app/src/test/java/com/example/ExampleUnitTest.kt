@@ -34,8 +34,8 @@ class ExampleUnitTest {
                 it.embedUrl.contains("vidsrc")
         })
 
-        assertEquals("vidy", links[0].serverId)
-        assertEquals("vidup", links[1].serverId)
+        assertEquals("vidup", links[0].serverId)
+        assertEquals("vidy", links[1].serverId)
         assertEquals("vidly", links[2].serverId)
         assertEquals("vidqueen", links[5].serverId)
 

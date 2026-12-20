@@ -63,6 +63,28 @@ object NativeStreamSniffer {
         }
     }
 
+    /**
+     * Scores candidate stream URLs so master playlists and higher-resolution streams are preferred
+     * over lower-resolution variant playlists during stream extraction.
+     */
+    fun streamQualityScore(url: String): Int {
+        val lower = url.lowercase()
+        return when {
+            lower.contains("master.m3u8") || lower.contains("master.txt") || lower.contains(".mpd") -> 100
+            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 90
+            lower.contains("1440") || lower.contains("2k") -> 80
+            lower.contains("1080") || lower.contains("fhd") -> 75
+            lower.contains("720") || lower.contains("hd") -> 55
+            lower.contains("480") || lower.contains("sd") -> 30
+            lower.contains("360") -> 15
+            lower.contains("240") -> 10
+            lower.contains(".m3u8") || lower.contains("format=hls") -> 65
+            lower.contains(".mkv") -> 70
+            lower.contains(".mp4") -> 60
+            else -> 50
+        }
+    }
+
     fun buildSniffedStream(
         streamUrl: String,
         pageUrl: String,

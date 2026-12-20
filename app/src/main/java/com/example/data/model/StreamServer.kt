@@ -22,18 +22,18 @@ data class StreamServer(
     companion object {
         val ALL_SERVERS = listOf(
             StreamServer(
-                id = "vidy",
-                name = "Vidy Server (سيرفر 1)",
-                description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
-                movieUrlPattern = "https://www.vidy.st/movie/{id}",
-                tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
-            ),
-            StreamServer(
                 id = "vidup",
-                name = "VidUp Server (سيرفر 2)",
+                name = "VidUp Server (سيرفر 1)",
                 description = "سيرفر سريع استجابة عالية وبدون تقطيع",
                 movieUrlPattern = "https://vidup.to/movie/{id}",
                 tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "vidy",
+                name = "Vidy Server (سيرفر 2)",
+                description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
+                movieUrlPattern = "https://www.vidy.st/movie/{id}",
+                tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidly",

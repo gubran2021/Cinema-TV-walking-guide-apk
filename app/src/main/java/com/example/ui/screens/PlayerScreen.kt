@@ -122,13 +122,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -155,6 +162,7 @@ import com.example.ui.theme.TextWhite
 import com.example.ui.video.HdrColorEngine
 import com.example.ui.video.HdrColorPreset
 import kotlinx.coroutines.delay
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.Locale
@@ -268,6 +276,7 @@ fun PlayerScreen(
     var nativePlayerView by remember { mutableStateOf<PlayerView?>(null) }
     var nativeDurationMs by remember { mutableLongStateOf(0L) }
     var nativeIsBuffering by remember { mutableStateOf(false) }
+    var activeVideoResolution by remember { mutableStateOf<String?>(null) }
 
     // Web Mode TV & Virtual Remote Pointer State
     var webModeTv by remember { mutableStateOf(true) }
@@ -311,6 +320,7 @@ fun PlayerScreen(
     var interactionTick by remember { mutableIntStateOf(0) }
 
     val playerFocusRequester = remember { FocusRequester() }
+    val seekbarFocusRequester = remember { FocusRequester() }
     val controlsEntryFocusRequester = remember { FocusRequester() }
 
     fun triggerHudBanner(message: String) {
@@ -335,6 +345,7 @@ fun PlayerScreen(
         nativeDurationMs = 0L
         playbackPosMs = 0L
         hasBridgeTime = false
+        activeVideoResolution = null
         isLoading = true
 
         if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
@@ -423,15 +434,63 @@ fun PlayerScreen(
                 }
             }
             val okHttp = OkHttpClient.Builder()
-                .connectTimeout(20, TimeUnit.SECONDS)
-                .readTimeout(25, TimeUnit.SECONDS)
+                .connectTimeout(25, TimeUnit.SECONDS)
+                .readTimeout(35, TimeUnit.SECONDS)
+                .retryOnConnectionFailure(true)
                 .followRedirects(true)
+                .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
                 .build()
             val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
                 .setDefaultRequestProperties(headers)
 
-            val player = ExoPlayer.Builder(context)
+            // Pro HW+ decoding with automatic fallback (MX Player / VLC style)
+            val renderersFactory = DefaultRenderersFactory(context)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+                .setEnableDecoderFallback(true)
+
+            // Force highest supported video resolution & bitrate without artificial cap
+            val trackSelector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory()).apply {
+                setParameters(
+                    buildUponParameters()
+                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                        .setMaxVideoBitrate(Int.MAX_VALUE)
+                        .setForceHighestSupportedBitrate(true)
+                        .setExceedVideoConstraintsIfNecessary(true)
+                        .setExceedRendererCapabilitiesIfNecessary(true)
+                        .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                        .setAllowVideoNonSeamlessAdaptiveness(true)
+                        .setAllowAudioMixedMimeTypeAdaptiveness(true)
+                        .setAllowAudioMixedChannelCountAdaptiveness(true)
+                        .setAllowAudioMixedSampleRateAdaptiveness(true)
+                        .setConstrainAudioChannelCountToDeviceCapabilities(true)
+                )
+            }
+
+            // Large high-bitrate streaming buffer + instant back-buffer rewind
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(
+                    /* minBufferMs = */ 20_000,
+                    /* maxBufferMs = */ 90_000,
+                    /* bufferForPlaybackMs = */ 2_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ 4_000
+                )
+                .setPrioritizeTimeOverSizeThresholds(true)
+                .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ true)
+                .build()
+
+            val audioAttributes = AudioAttributes.Builder()
+                .setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+                .build()
+
+            val player = ExoPlayer.Builder(context, renderersFactory)
+                .setTrackSelector(trackSelector)
+                .setLoadControl(loadControl)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setAudioAttributes(audioAttributes, true)
+                .setHandleAudioBecomingNoisy(true)
+                .setWakeMode(C.WAKE_MODE_NETWORK)
+                .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
                 .build()
 
             val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
@@ -440,6 +499,12 @@ fun PlayerScreen(
             }
 
             player.addListener(object : Player.Listener {
+                override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (videoSize.width > 0 && videoSize.height > 0) {
+                        activeVideoResolution = "${videoSize.width}×${videoSize.height}"
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     nativeIsBuffering = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_READY) {
@@ -719,10 +784,14 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, pointerMode) {
+    LaunchedEffect(showControls, pointerMode, isUsingNativePlayer) {
         if (showControls && !pointerMode) {
             delay(80)
-            runCatching { controlsEntryFocusRequester.requestFocus() }
+            if (isUsingNativePlayer) {
+                runCatching { seekbarFocusRequester.requestFocus() }
+            } else {
+                runCatching { controlsEntryFocusRequester.requestFocus() }
+            }
         } else {
             runCatching { playerFocusRequester.requestFocus() }
         }
@@ -963,19 +1032,29 @@ fun PlayerScreen(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs for Built-in ExoPlayer
-                            if (preferBuiltInPlayer && sniffedStream == null &&
-                                NativeStreamSniffer.isDirectMediaUrl(reqUrl)
-                            ) {
-                                val captured = NativeStreamSniffer.buildSniffedStream(
-                                    streamUrl = reqUrl,
-                                    pageUrl = activeUrl,
-                                    requestHeaders = request.requestHeaders,
-                                    userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
-                                )
-                                mainHandler.post {
-                                    if (sniffedStream == null) {
-                                        sniffedStream = captured
+                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs and prefer higher-quality / master playlists
+                            if (preferBuiltInPlayer && NativeStreamSniffer.isDirectMediaUrl(reqUrl)) {
+                                val current = sniffedStream
+                                val canUpgrade = current == null || (
+                                    playbackPosMs < 5_000L &&
+                                        NativeStreamSniffer.streamQualityScore(reqUrl) > NativeStreamSniffer.streamQualityScore(current.streamUrl)
+                                    )
+                                if (canUpgrade) {
+                                    val captured = NativeStreamSniffer.buildSniffedStream(
+                                        streamUrl = reqUrl,
+                                        pageUrl = activeUrl,
+                                        requestHeaders = request.requestHeaders,
+                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    )
+                                    mainHandler.post {
+                                        val latest = sniffedStream
+                                        if (latest == null || (
+                                            playbackPosMs < 5_000L &&
+                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
+                                            )
+                                        ) {
+                                            sniffedStream = captured
+                                        }
                                     }
                                 }
                             }
@@ -1641,22 +1720,67 @@ fun PlayerScreen(
                             )
 
                             val maxDur = nativeDurationMs.coerceAtLeast(1L)
-                            Slider(
-                                value = (playbackPosMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f),
-                                onValueChange = { fraction ->
-                                    val target = (fraction * maxDur).toLong()
-                                    exoPlayerInstance?.seekTo(target)
-                                    playbackPosMs = target
-                                },
-                                colors = SliderDefaults.colors(
-                                    thumbColor = CinemaGold,
-                                    activeTrackColor = CinemaRed,
-                                    inactiveTrackColor = CinemaSurfaceVariant
-                                ),
+                            var isSeekbarFocused by remember { mutableStateOf(false) }
+                            Box(
+                                contentAlignment = Alignment.Center,
                                 modifier = Modifier
                                     .weight(1f)
                                     .padding(horizontal = 8.dp)
-                            )
+                                    .focusRequester(seekbarFocusRequester)
+                                    .onFocusChanged { isSeekbarFocused = it.isFocused || it.hasFocus }
+                                    .onPreviewKeyEvent { keyEvent ->
+                                        if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                            when (keyEvent.nativeKeyEvent.keyCode) {
+                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                    seekNativeBy(10_000L)
+                                                    interactionTick++
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                    seekNativeBy(-10_000L)
+                                                    interactionTick++
+                                                    true
+                                                }
+                                                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                                    togglePlayPause()
+                                                    interactionTick++
+                                                    true
+                                                }
+                                                else -> false
+                                            }
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSeekbarFocused) CinemaGold.copy(alpha = 0.14f) else Color.Transparent
+                                    )
+                                    .border(
+                                        width = if (isSeekbarFocused) 2.dp else 0.dp,
+                                        color = if (isSeekbarFocused) FocusBorderGlow else Color.Transparent,
+                                        shape = RoundedCornerShape(10.dp)
+                                    )
+                                    .focusable()
+                                    .padding(horizontal = 6.dp)
+                                    .testTag("player_seekbar_line")
+                            ) {
+                                Slider(
+                                    value = (playbackPosMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f),
+                                    onValueChange = { fraction ->
+                                        val target = (fraction * maxDur).toLong()
+                                        exoPlayerInstance?.seekTo(target)
+                                        playbackPosMs = target
+                                        interactionTick++
+                                    },
+                                    colors = SliderDefaults.colors(
+                                        thumbColor = if (isSeekbarFocused) Color.White else CinemaGold,
+                                        activeTrackColor = if (isSeekbarFocused) CinemaGold else CinemaRed,
+                                        inactiveTrackColor = CinemaSurfaceVariant
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
 
                             Text(
                                 text = formatDurationMs(nativeDurationMs),
@@ -1991,6 +2115,14 @@ fun PlayerScreen(
                             color = TextWhite,
                             fontSize = 12.sp
                         )
+                        if (!activeVideoResolution.isNullOrBlank()) {
+                            Text(
+                                text = "الدقة الفعلية: $activeVideoResolution",
+                                color = CinemaGold,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
                             text = shownUrl,
