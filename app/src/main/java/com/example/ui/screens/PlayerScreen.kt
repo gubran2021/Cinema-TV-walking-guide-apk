@@ -148,8 +148,10 @@ import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.BuildConfig
 import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
+import com.example.getDebugAppCheckSecret
 import com.example.data.extractor.SniffedStream
 import com.example.data.model.StreamServer
 import com.example.data.subtitles.RemoteSubtitleTrack
@@ -2748,6 +2750,51 @@ fun PlayerScreen(
                                 .padding(8.dp)
                                 .fillMaxWidth()
                         )
+
+                        if (BuildConfig.DEBUG) {
+                            val debugAppCheckToken = remember(showExtractorInfo) {
+                                getDebugAppCheckSecret(context)
+                            }
+                            if (!debugAppCheckToken.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = "رمز Firebase App Check (أضفه في Firebase Console لتفعيل AI):",
+                                    color = CinemaGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CinemaSurface)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = debugAppCheckToken,
+                                        color = CinemaCyan,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("App Check Debug Token", debugAppCheckToken))
+                                            Toast.makeText(context, "تم نسخ رمز App Check", Toast.LENGTH_SHORT).show()
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CinemaSurfaceVariant),
+                                        modifier = Modifier.testTag("btn_copy_app_check_token")
+                                    ) {
+                                        Text("نسخ الرمز", fontSize = 11.sp)
+                                    }
+                                }
+                            }
+                        }
 
                         Spacer(modifier = Modifier.height(14.dp))
 

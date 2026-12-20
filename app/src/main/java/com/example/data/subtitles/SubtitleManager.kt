@@ -322,7 +322,7 @@ class SubtitleManager(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Live AI subtitle translation failed: ${e.message}", e)
-            Result.failure(e)
+            Result.failure(toUserFriendlyAiError(e))
         }
     }
 
@@ -860,7 +860,17 @@ class SubtitleManager(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Result.failure(e)
+            Log.e(TAG, "Batch AI subtitle translation failed: ${e.message}", e)
+            Result.failure(toUserFriendlyAiError(e))
+        }
+    }
+
+    private fun toUserFriendlyAiError(e: Exception): Exception {
+        val msg = e.message.orEmpty().lowercase(Locale.ROOT)
+        return if ("app check" in msg || "appcheck" in msg) {
+            IllegalStateException(INVALID_APP_CHECK_AR, e)
+        } else {
+            e
         }
     }
 
@@ -1014,6 +1024,8 @@ class SubtitleManager(
         private const val TAG = "SubtitleManager"
         private const val MISSING_FIREBASE_CONFIG_AR =
             "ملف إعداد Firebase (app/google-services.json) غير مضمّن في هذه النسخة — أعد المزامنة مع GitHub وبناء APK جديد"
+        private const val INVALID_APP_CHECK_AR =
+            "رمز Firebase App Check لهذا الجهاز غير مسجّل — افتح معلومات الفيديو لنسخ الرمز وإضافته في Firebase Console"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val LIVE_LINE_TIMEOUT_MS = 12_000L
