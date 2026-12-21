@@ -39,14 +39,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.model.BrowseGenre
-import com.example.data.model.CURATED_BROWSE_GENRES
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.data.storage.HistoryItem
 import com.example.ui.components.ContinueWatchingRow
-import com.example.ui.components.GenresStrip
 import com.example.ui.components.HeroCarouselBanner
 import com.example.ui.components.MediaRow
 import com.example.ui.state.FocusTarget
@@ -59,7 +56,6 @@ import com.example.ui.theme.CinemaRed
 import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 
 @Composable
@@ -71,7 +67,6 @@ fun HomeScreen(
     isFavorite: (Int) -> Boolean,
     onToggleFavorite: (TmdbItem) -> Unit,
     onSeeAllClick: (MediaCategory, String, List<TmdbItem>) -> Unit = { _, _, _ -> },
-    onGenreClick: (BrowseGenre) -> Unit = {},
     continueWatching: List<HistoryItem> = emptyList(),
     onContinueWatchingClick: (HistoryItem) -> Unit = {},
     onRemoveContinueWatching: (HistoryItem) -> Unit = {},
@@ -150,64 +145,6 @@ fun HomeScreen(
         }
     }
 
-    // Populate unique real TMDB movie backdrops for every genre card in the strip
-    LaunchedEffect(state.hasLoadedOnce, state.nowPlayingMovies, state.popularMovies, state.exclusiveMovies) {
-        if (!state.hasLoadedOnce) return@LaunchedEffect
-        val existing = state.genreBackdrops
-        if (existing.size >= CURATED_BROWSE_GENRES.size) return@LaunchedEffect
-
-        val localPool = (state.nowPlayingMovies + state.popularMovies + state.exclusiveMovies +
-            state.netflixMovies + state.amazonMovies)
-            .distinctBy { it.id }
-            .filter { !it.backdropPath.isNullOrBlank() }
-
-        val updated = existing.toMutableMap()
-        val usedUrls = updated.values.toMutableSet()
-
-        // Step 1: Fill immediately from already-loaded local movie lists
-        CURATED_BROWSE_GENRES.forEach { genre ->
-            if (!updated.containsKey(genre.movieGenreId)) {
-                val match = localPool.firstOrNull { item ->
-                    item.genreIds?.contains(genre.movieGenreId) == true &&
-                        item.backdropUrl != null &&
-                        item.backdropUrl !in usedUrls
-                } ?: localPool.firstOrNull { item ->
-                    item.genreIds?.contains(genre.movieGenreId) == true && item.backdropUrl != null
-                }
-                val url = match?.backdropUrl
-                if (url != null) {
-                    updated[genre.movieGenreId] = url
-                    usedUrls.add(url)
-                }
-            }
-        }
-        state.genreBackdrops = updated.toMap()
-
-        // Step 2: Fetch TMDB discover/movie backdrops for any genre still missing
-        val missingGenres = CURATED_BROWSE_GENRES.filter { !updated.containsKey(it.movieGenreId) }
-        if (missingGenres.isNotEmpty()) {
-            val fetched = coroutineScope {
-                missingGenres.map { genre ->
-                    async {
-                        val res = repository.discoverMovies(page = 1, genreId = genre.movieGenreId)
-                        genre.movieGenreId to res.getOrDefault(emptyList())
-                            .filter { !it.backdropPath.isNullOrBlank() }
-                    }
-                }.awaitAll()
-            }
-            val merged = updated.toMutableMap()
-            fetched.forEach { (genreId, candidates) ->
-                val url = candidates.firstOrNull { it.backdropUrl != null && it.backdropUrl !in usedUrls }?.backdropUrl
-                    ?: candidates.firstOrNull { it.backdropUrl != null }?.backdropUrl
-                if (url != null) {
-                    merged[genreId] = url
-                    usedUrls.add(url)
-                }
-            }
-            state.genreBackdrops = merged.toMap()
-        }
-    }
-
     val scrollState = state.scrollState
 
     Box(
@@ -252,7 +189,6 @@ fun HomeScreen(
 
             val heroFocusRequester = remember { FocusRequester() }
             val cwFocusRequester = remember { FocusRequester() }
-            val genresStripFocusRequester = remember { FocusRequester() }
             val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
             val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
 
@@ -282,7 +218,7 @@ fun HomeScreen(
                             state.lastFocusTarget = FocusTarget.Hero
                             onPlayItem(selectedHero)
                         },
-                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else genresStripFocusRequester
+                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else seeAllRequesters.firstOrNull()
                     )
                 }
 
@@ -297,30 +233,13 @@ fun HomeScreen(
                         },
                         onRemoveClick = onRemoveContinueWatching,
                         cardsFocusRequester = cwFocusRequester,
-                        downFocusRequester = genresStripFocusRequester,
+                        downFocusRequester = seeAllRequesters.firstOrNull(),
                         listState = state.cwListState,
                         restoreFocusItemId = cwTargetId,
                         pendingRestore = state.pendingRestore && cwTargetId != null,
                         onFocusRestored = { state.pendingRestore = false }
                     )
                 }
-
-                // Full-width slim horizontal Genres strip with real TMDB movie backdrops
-                val genreTargetId = (target as? FocusTarget.GenreBanner)?.genreId
-                GenresStrip(
-                    backdrops = state.genreBackdrops,
-                    onGenreClick = { genre ->
-                        state.lastFocusTarget = FocusTarget.GenreBanner(genre.movieGenreId)
-                        onGenreClick(genre)
-                    },
-                    cardsFocusRequester = genresStripFocusRequester,
-                    upFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else if (heroItems.isNotEmpty()) heroFocusRequester else null,
-                    downFocusRequester = seeAllRequesters.firstOrNull(),
-                    listState = state.genresStripState,
-                    restoreFocusGenreId = genreTargetId,
-                    pendingRestore = state.pendingRestore && genreTargetId != null,
-                    onFocusRestored = { state.pendingRestore = false }
-                )
 
                 activeRows.forEachIndexed { index, row ->
                     val rowCardTargetId = (target as? FocusTarget.RowCard)
@@ -342,7 +261,7 @@ fun HomeScreen(
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromSeeAllFocusRequester = if (index > 0) cardsRequesters[index - 1] else genresStripFocusRequester,
+                        upFromSeeAllFocusRequester = if (index > 0) cardsRequesters[index - 1] else null,
                         downFromCardsFocusRequester = if (index < activeRows.lastIndex) seeAllRequesters[index + 1] else null,
                         listState = state.rowListState(row.category),
                         restoreFocusItemId = rowCardTargetId,

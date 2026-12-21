@@ -21,10 +21,10 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.FilterAltOff
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
@@ -34,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -52,11 +53,14 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.model.CategoryFilters
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
+import com.example.ui.components.CategoryFilterBar
 import com.example.ui.components.FocusableCard
 import com.example.ui.state.CategoryAllState
 import com.example.ui.theme.CinemaBlack
@@ -68,6 +72,8 @@ import com.example.ui.theme.CinemaSurfaceVariant
 import com.example.ui.theme.FocusBorderGlow
 import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @Composable
@@ -87,48 +93,166 @@ fun CategoryAllScreen(
     val gridState = state.gridState
     var isLoadingMore by remember(category) { mutableStateOf(false) }
     var loadMoreError by remember(category) { mutableStateOf<String?>(null) }
+    var requestToken by remember(category) { mutableIntStateOf(0) }
+    var activeLoadJob by remember(category) { mutableStateOf<Job?>(null) }
     val restoreFocusRequester = remember(state.lastFocusedItemId) { FocusRequester() }
 
     val columnCount = 6
     val rowsPerBatch = 6
     val itemsPerBatch = columnCount * rowsPerBatch // 36 items = 6 full rows of 6
+    val activeFilterKey = state.filters.filterKey(category)
 
-    suspend fun loadPagesUntil(targetTotalAligned: Int, maxPagesToFetch: Int = 4) {
-        if (isLoadingMore || !state.hasMorePages) return
+    fun startLoad(
+        targetTotalAligned: Int,
+        maxPagesToFetch: Int = 4,
+        expectedFilters: CategoryFilters = state.filters,
+        expectedKey: String = activeFilterKey,
+        cancelExisting: Boolean = false
+    ) {
+        if (cancelExisting) {
+            activeLoadJob?.cancel()
+            activeLoadJob = null
+            isLoadingMore = false
+        } else if (activeLoadJob?.isActive == true) {
+            return
+        }
+        if (!state.hasMorePages) return
+
+        val myToken = ++requestToken
         isLoadingMore = true
         loadMoreError = null
-        try {
-            var pagesFetched = 0
-            while (state.hasMorePages && pagesFetched < maxPagesToFetch) {
-                val currentAligned = (state.itemsList.size / columnCount) * columnCount
-                if (state.itemsList.isNotEmpty() && currentAligned >= targetTotalAligned) break
-                val nextPage = state.currentPage + 1
-                val result = repository.getCategoryItems(category, nextPage)
-                if (result.isFailure) {
-                    loadMoreError = "تعذر تحميل المزيد، اضغط لإعادة المحاولة"
-                    break
+
+        activeLoadJob = coroutineScope.launch {
+            try {
+                var pagesFetched = 0
+                while (state.hasMorePages && pagesFetched < maxPagesToFetch) {
+                    if (myToken != requestToken) return@launch
+                    val currentAligned = (state.itemsList.size / columnCount) * columnCount
+                    if (state.itemsList.isNotEmpty() && currentAligned >= targetTotalAligned) break
+
+                    val nextPage = state.currentPage + 1
+                    var result = repository.getFilteredCategoryItems(
+                        category = category,
+                        filters = expectedFilters,
+                        page = nextPage,
+                        useTvGenreFallback = state.useTvGenreFallback
+                    )
+                    if (myToken != requestToken) return@launch
+
+                    // Automatic fallback for TV genres (e.g., Horror/Thriller/History) when primary ID is empty
+                    if (category.isTv && nextPage == 1 && !state.useTvGenreFallback &&
+                        result.isSuccess && result.getOrDefault(emptyList()).isEmpty() &&
+                        !expectedFilters.genre?.tvFallbackGenres.isNullOrBlank()
+                    ) {
+                        state.useTvGenreFallback = true
+                        result = repository.getFilteredCategoryItems(
+                            category = category,
+                            filters = expectedFilters,
+                            page = 1,
+                            useTvGenreFallback = true
+                        )
+                        if (myToken != requestToken) return@launch
+                    }
+
+                    if (result.isFailure) {
+                        loadMoreError = "تعذر تحميل النتائج، اضغط لإعادة المحاولة"
+                        break
+                    }
+                    val fetched = result.getOrDefault(emptyList())
+                    if (fetched.isEmpty()) {
+                        state.hasMorePages = false
+                        break
+                    }
+                    val prevSize = state.itemsList.size
+                    state.itemsList = (state.itemsList + fetched).distinctBy { it.id }
+                    state.currentPage = nextPage
+                    pagesFetched++
+                    if (state.itemsList.size == prevSize && pagesFetched >= 2) break
                 }
-                val fetched = result.getOrDefault(emptyList())
-                if (fetched.isEmpty()) {
-                    state.hasMorePages = false
-                    break
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                if (myToken == requestToken) {
+                    loadMoreError = "تعذر تحميل النتائج، اضغط لإعادة المحاولة"
                 }
-                val prevSize = state.itemsList.size
-                state.itemsList = (state.itemsList + fetched).distinctBy { it.id }
-                state.currentPage = nextPage
-                pagesFetched++
-                if (state.itemsList.size == prevSize && pagesFetched >= 2) break
+            } finally {
+                if (myToken == requestToken) {
+                    state.lastLoadedFilterKey = expectedKey
+                    isLoadingMore = false
+                    activeLoadJob = null
+                }
             }
-        } finally {
-            isLoadingMore = false
         }
     }
 
-    // Preload enough pages to immediately display 6 full rows (36 items)
-    LaunchedEffect(category) {
-        val currentAligned = (state.itemsList.size / columnCount) * columnCount
-        if (state.itemsList.isEmpty() || (state.hasMorePages && currentAligned < itemsPerBatch)) {
-            loadPagesUntil(targetTotalAligned = itemsPerBatch)
+    DisposableEffect(category) {
+        onDispose {
+            activeLoadJob?.cancel()
+        }
+    }
+
+    // Load initial items or reload whenever Genre / Year / Country filters change
+    LaunchedEffect(category, activeFilterKey) {
+        val isFirstForThisKey = state.lastLoadedFilterKey != activeFilterKey
+        if (isFirstForThisKey) {
+            activeLoadJob?.cancel()
+            activeLoadJob = null
+            requestToken++
+            loadMoreError = null
+            state.useTvGenreFallback = false
+
+            if (!state.filters.hasAnyFilter && state.lastLoadedFilterKey.isNotEmpty() && state.defaultItems.isNotEmpty()) {
+                // Restoring unfiltered view -> reuse cached initial items immediately
+                state.itemsList = state.defaultItems
+                state.currentPage = 1
+                state.hasMorePages = true
+                state.lastFocusedItemId = null
+                state.lastLoadedFilterKey = activeFilterKey
+                gridState.scrollToItem(0)
+                val aligned = (state.itemsList.size / columnCount) * columnCount
+                if (aligned < itemsPerBatch) {
+                    startLoad(
+                        targetTotalAligned = itemsPerBatch,
+                        expectedFilters = state.filters,
+                        expectedKey = activeFilterKey,
+                        cancelExisting = true
+                    )
+                }
+            } else if (!state.filters.hasAnyFilter && state.lastLoadedFilterKey.isEmpty() && state.itemsList.isNotEmpty()) {
+                // First open with unfiltered initial items passed from Home/Movies/TV
+                state.lastLoadedFilterKey = activeFilterKey
+                val aligned = (state.itemsList.size / columnCount) * columnCount
+                if (state.hasMorePages && aligned < itemsPerBatch) {
+                    startLoad(
+                        targetTotalAligned = itemsPerBatch,
+                        expectedFilters = state.filters,
+                        expectedKey = activeFilterKey,
+                        cancelExisting = true
+                    )
+                }
+            } else {
+                // Filters changed -> fetch filtered results from page 1
+                state.itemsList = emptyList()
+                state.currentPage = 0
+                state.hasMorePages = true
+                state.lastFocusedItemId = null
+                gridState.scrollToItem(0)
+                startLoad(
+                    targetTotalAligned = itemsPerBatch,
+                    expectedFilters = state.filters,
+                    expectedKey = activeFilterKey,
+                    cancelExisting = true
+                )
+            }
+        } else {
+            val currentAligned = (state.itemsList.size / columnCount) * columnCount
+            if (state.itemsList.isEmpty() || (state.hasMorePages && currentAligned < itemsPerBatch && loadMoreError == null)) {
+                startLoad(
+                    targetTotalAligned = itemsPerBatch,
+                    expectedFilters = state.filters,
+                    expectedKey = activeFilterKey
+                )
+            }
         }
     }
 
@@ -160,6 +284,18 @@ fun CategoryAllScreen(
                 state.pendingRestore = false
             }
         }
+    }
+
+    val isInitialLoading = loadMoreError == null &&
+        (isLoadingMore || state.lastLoadedFilterKey != activeFilterKey) &&
+        state.itemsList.isEmpty()
+
+    val activeFilterSummary = remember(state.filters) {
+        listOfNotNull(
+            state.filters.genre?.label,
+            state.filters.year?.label,
+            state.filters.country?.label
+        ).joinToString(" • ")
     }
 
     Column(
@@ -219,14 +355,26 @@ fun CategoryAllScreen(
                     text = title,
                     color = TextWhite,
                     fontSize = 18.sp,
-                    fontWeight = FontWeight.Black
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (category.isTv) "عرض كل المسلسلات في هذا القسم" else "عرض كل الأفلام في هذا القسم",
-                    color = TextGray,
-                    fontSize = 12.sp
+                    text = if (activeFilterSummary.isNotBlank()) {
+                        "تصفية: $activeFilterSummary"
+                    } else if (category.isTv) {
+                        "عرض كل المسلسلات في هذا القسم"
+                    } else {
+                        "عرض كل الأفلام في هذا القسم"
+                    },
+                    color = if (activeFilterSummary.isNotBlank()) CinemaGold else TextGray,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
+
+            Spacer(modifier = Modifier.width(8.dp))
 
             Box(
                 modifier = Modifier
@@ -243,16 +391,101 @@ fun CategoryAllScreen(
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
+        Spacer(modifier = Modifier.height(10.dp))
 
-        if (state.itemsList.isEmpty() && isLoadingMore) {
+        // Filter Bar: Genres / Year / Country
+        CategoryFilterBar(
+            filters = state.filters,
+            onFiltersChanged = { newFilters ->
+                state.filters = newFilters
+            }
+        )
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        if (isInitialLoading) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(color = CinemaGold)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = CinemaGold)
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (state.filters.hasAnyFilter) "جاري البحث حسب الفلاتر..." else "جاري تحميل الأعمال...",
+                        color = TextGray,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        } else if (displayedItems.isEmpty() && loadMoreError != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = loadMoreError ?: "تعذر تحميل النتائج",
+                        color = CinemaRed,
+                        fontSize = 14.sp
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Button(
+                        onClick = {
+                            state.hasMorePages = true
+                            startLoad(
+                                targetTotalAligned = itemsPerBatch,
+                                expectedFilters = state.filters,
+                                expectedKey = activeFilterKey,
+                                cancelExisting = true
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
+                        modifier = Modifier.testTag("category_all_retry_button")
+                    ) {
+                        Text("إعادة المحاولة")
+                    }
+                }
+            }
+        } else if (displayedItems.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.FilterAltOff,
+                        contentDescription = null,
+                        tint = TextGray,
+                        modifier = Modifier.size(48.dp)
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (state.filters.hasAnyFilter) {
+                            "لا توجد نتائج مطابقة للفلاتر المحددة"
+                        } else {
+                            "لا توجد أعمال متاحة حالياً"
+                        },
+                        color = TextGray,
+                        fontSize = 14.sp
+                    )
+                    if (state.filters.hasAnyFilter) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = { state.filters = CategoryFilters() },
+                            colors = ButtonDefaults.buttonColors(containerColor = CinemaGold, contentColor = CinemaBlack),
+                            modifier = Modifier.testTag("category_empty_clear_filters")
+                        ) {
+                            Text("مسح الفلاتر", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         } else {
             BoxWithConstraints(
@@ -329,10 +562,12 @@ fun CategoryAllScreen(
                                     var isLoadMoreFocused by remember { mutableStateOf(false) }
                                     Button(
                                         onClick = {
-                                            coroutineScope.launch {
-                                                val currentAligned = (state.itemsList.size / columnCount) * columnCount
-                                                loadPagesUntil(targetTotalAligned = currentAligned + itemsPerBatch)
-                                            }
+                                            val currentAligned = (state.itemsList.size / columnCount) * columnCount
+                                            startLoad(
+                                                targetTotalAligned = currentAligned + itemsPerBatch,
+                                                expectedFilters = state.filters,
+                                                expectedKey = activeFilterKey
+                                            )
                                         },
                                         colors = ButtonDefaults.buttonColors(
                                             containerColor = if (isLoadMoreFocused) CinemaGold else CinemaRed,

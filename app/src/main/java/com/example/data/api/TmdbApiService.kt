@@ -83,6 +83,40 @@ interface TmdbApiService {
         @Query("page") page: Int = 1
     ): TmdbResponse
 
+    // تصفية الأفلام (الفئة، السنة، البلد)
+    @GET("discover/movie")
+    suspend fun discoverMovies(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_genres") withGenres: String? = null,
+        @Query("primary_release_year") primaryReleaseYear: Int? = null,
+        @Query("primary_release_date.gte") primaryReleaseDateGte: String? = null,
+        @Query("primary_release_date.lte") primaryReleaseDateLte: String? = null,
+        @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("with_watch_providers") withWatchProviders: String? = null,
+        @Query("watch_region") watchRegion: String? = null,
+        @Query("with_watch_monetization_types") withWatchMonetizationTypes: String? = null,
+        @Query("with_release_type") withReleaseType: String? = null,
+        @Query("vote_count.gte") voteCountGte: Int? = null
+    ): TmdbResponse
+
+    // تصفية المسلسلات (الفئة، السنة، البلد)
+    @GET("discover/tv")
+    suspend fun discoverTv(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("sort_by") sortBy: String = "popularity.desc",
+        @Query("with_genres") withGenres: String? = null,
+        @Query("first_air_date_year") firstAirDateYear: Int? = null,
+        @Query("first_air_date.gte") firstAirDateGte: String? = null,
+        @Query("first_air_date.lte") firstAirDateLte: String? = null,
+        @Query("air_date.gte") airDateGte: String? = null,
+        @Query("air_date.lte") airDateLte: String? = null,
+        @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("vote_count.gte") voteCountGte: Int? = null
+    ): TmdbResponse
+
     // البحث المتعدد
     @GET("search/multi")
     suspend fun searchMulti(
@@ -124,22 +158,4 @@ interface TmdbApiService {
     suspend fun getTvExternalIds(
         @Path("tv_id") tvId: Int
     ): ExternalIdsResponse
-
-    // اكتشاف الأفلام حسب الفئة (themoviedb.org/genre/.../movie)
-    @GET("discover/movie")
-    suspend fun discoverMovies(
-        @Query("language") language: String = "en-US",
-        @Query("page") page: Int = 1,
-        @Query("sort_by") sortBy: String = "popularity.desc",
-        @Query("with_genres") withGenres: String
-    ): TmdbResponse
-
-    // اكتشاف المسلسلات حسب الفئة (themoviedb.org/genre/.../tv)
-    @GET("discover/tv")
-    suspend fun discoverTv(
-        @Query("language") language: String = "en-US",
-        @Query("page") page: Int = 1,
-        @Query("sort_by") sortBy: String = "popularity.desc",
-        @Query("with_genres") withGenres: String
-    ): TmdbResponse
 }

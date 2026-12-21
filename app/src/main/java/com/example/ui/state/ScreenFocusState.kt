@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import com.example.data.model.CategoryFilters
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 
@@ -17,7 +18,6 @@ sealed interface FocusTarget {
     data class ContinueWatching(val itemId: Int) : FocusTarget
     data class RowCard(val category: MediaCategory, val itemId: Int) : FocusTarget
     data class SeeAll(val category: MediaCategory) : FocusTarget
-    data class GenreBanner(val genreId: Int) : FocusTarget
 }
 
 @Stable
@@ -33,11 +33,8 @@ class HomeScreenState {
     var popularTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var topRatedTv by mutableStateOf<List<TmdbItem>>(emptyList())
 
-    var genreBackdrops by mutableStateOf<Map<Int, String>>(emptyMap())
-
     val scrollState = ScrollState(0)
     val cwListState = LazyListState()
-    val genresStripState = LazyListState()
     private val rowListStates = mutableMapOf<MediaCategory, LazyListState>()
 
     var lastHeroPage by mutableIntStateOf(0)
@@ -89,9 +86,13 @@ class TvShowsScreenState {
 class CategoryAllState(
     initialItems: List<TmdbItem>
 ) {
-    var itemsList by mutableStateOf(initialItems.distinctBy { it.id })
-    var currentPage by mutableIntStateOf(if (initialItems.isNotEmpty()) 1 else 0)
+    val defaultItems: List<TmdbItem> = initialItems.distinctBy { it.id }
+    var itemsList by mutableStateOf(defaultItems)
+    var currentPage by mutableIntStateOf(if (defaultItems.isNotEmpty()) 1 else 0)
     var hasMorePages by mutableStateOf(true)
+    var filters by mutableStateOf(CategoryFilters())
+    var lastLoadedFilterKey by mutableStateOf("")
+    var useTvGenreFallback by mutableStateOf(false)
     val gridState = LazyGridState()
     var lastFocusedItemId by mutableStateOf<Int?>(null)
     var pendingRestore by mutableStateOf(false)
@@ -112,24 +113,6 @@ class SearchScreenState {
     var searchQuery by mutableStateOf("")
     var searchResults by mutableStateOf<List<TmdbItem>>(emptyList())
     val gridState = LazyGridState()
-    var lastFocusedItemId by mutableStateOf<Int?>(null)
-    var pendingRestore by mutableStateOf(false)
-}
-
-@Stable
-class GenresScreenState(
-    initialGenreId: Int,
-    initialIsTv: Boolean = false
-) {
-    var selectedIsTv by mutableStateOf(initialIsTv)
-    var selectedGenreId by mutableIntStateOf(initialGenreId)
-    var useTvFallback by mutableStateOf(false)
-    var itemsList by mutableStateOf<List<TmdbItem>>(emptyList())
-    var currentPage by mutableIntStateOf(0)
-    var hasMorePages by mutableStateOf(true)
-    var lastLoadedKey by mutableStateOf<String?>(null)
-    val gridState = LazyGridState()
-    val genresRowState = LazyListState()
     var lastFocusedItemId by mutableStateOf<Int?>(null)
     var pendingRestore by mutableStateOf(false)
 }
