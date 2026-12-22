@@ -29,11 +29,13 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -57,6 +59,7 @@ import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -197,6 +200,7 @@ fun HomeScreen(
             ).filter { it.items.isNotEmpty() }
 
             val heroFocusRequester = remember { FocusRequester() }
+            val scope = rememberCoroutineScope()
             val cwFocusRequester = remember { FocusRequester() }
             val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
             val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
@@ -289,6 +293,11 @@ fun HomeScreen(
                             .fillMaxWidth()
                             .height(340.dp)
                             .align(Alignment.TopCenter)
+                            .onFocusChanged {
+                                if (it.hasFocus) {
+                                    scope.launch { scrollState.animateScrollTo(0) }
+                                }
+                            }
                     )
                 }
             }
