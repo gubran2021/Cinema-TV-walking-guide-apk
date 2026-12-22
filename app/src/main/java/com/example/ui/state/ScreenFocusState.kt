@@ -23,6 +23,7 @@ sealed interface FocusTarget {
 @Stable
 class HomeScreenState {
     var hasLoadedOnce by mutableStateOf(false)
+    var latestAnimeMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var newOnStreamingMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var nowPlayingMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var popularMovies by mutableStateOf<List<TmdbItem>>(emptyList())
@@ -73,6 +74,7 @@ class MoviesScreenState {
 @Stable
 class TvShowsScreenState {
     var hasLoadedOnce by mutableStateOf(false)
+    var latestAnimeTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var newOnStreamingTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var newOnStreamingPage by mutableIntStateOf(0)
     var hasMoreNewOnStreaming by mutableStateOf(true)

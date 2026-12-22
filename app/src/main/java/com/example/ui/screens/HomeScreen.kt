@@ -87,6 +87,7 @@ fun HomeScreen(
         errorMessage = null
         try {
             coroutineScope {
+                val dLatestAnime = async { repository.getLatestAnimeMovies() }
                 val dNewStreaming = async { repository.getNewOnStreamingMovies() }
                 val dNowPlaying = async { repository.getNowPlayingMovies() }
                 val dPopularM = async { repository.getPopularMovies() }
@@ -99,6 +100,7 @@ fun HomeScreen(
                 val dPopularTv = async { repository.getPopularTv() }
                 val dTopTv = async { repository.getTopRatedTv() }
 
+                val rLatestAnime = dLatestAnime.await()
                 val rNewStreaming = dNewStreaming.await()
                 val rNowPlaying = dNowPlaying.await()
                 val rPopularM = dPopularM.await()
@@ -111,6 +113,7 @@ fun HomeScreen(
                 val rPopularTv = dPopularTv.await()
                 val rTopTv = dTopTv.await()
 
+                state.latestAnimeMovies = rLatestAnime.getOrDefault(emptyList())
                 state.newOnStreamingMovies = rNewStreaming.getOrDefault(emptyList())
                 state.nowPlayingMovies = rNowPlaying.getOrDefault(emptyList())
                 state.popularMovies = rPopularM.getOrDefault(emptyList())
@@ -123,7 +126,7 @@ fun HomeScreen(
                 state.popularTv = rPopularTv.getOrDefault(emptyList())
                 state.topRatedTv = rTopTv.getOrDefault(emptyList())
 
-                val anyLoaded = state.newOnStreamingMovies.isNotEmpty() || state.nowPlayingMovies.isNotEmpty() ||
+                val anyLoaded = state.latestAnimeMovies.isNotEmpty() || state.newOnStreamingMovies.isNotEmpty() || state.nowPlayingMovies.isNotEmpty() ||
                     state.popularMovies.isNotEmpty() || state.exclusiveMovies.isNotEmpty() ||
                     state.netflixMovies.isNotEmpty() || state.amazonMovies.isNotEmpty() ||
                     state.newOnStreamingTv.isNotEmpty() || state.airingTodayTv.isNotEmpty() ||
@@ -133,7 +136,7 @@ fun HomeScreen(
                     state.hasLoadedOnce = true
                 } else {
                     val firstFailure = listOf(
-                        rNewStreaming, rNowPlaying, rPopularM, rExclusiveM, rNetflixM, rAmazonM,
+                        rLatestAnime, rNewStreaming, rNowPlaying, rPopularM, rExclusiveM, rNetflixM, rAmazonM,
                         rNewStreamingTv, rAiringTv, rNewTv, rPopularTv, rTopTv
                     ).firstNotNullOfOrNull { it.exceptionOrNull() }
                     errorMessage = firstFailure?.localizedMessage ?: "تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت وإعادة المحاولة"
@@ -189,6 +192,7 @@ fun HomeScreen(
                 HomeRowSpec(MediaCategory.EXCLUSIVE_MOVIES, "أفلام حصرية", "جديدة ومتاحة حصرياً على منصات البث", state.exclusiveMovies, Icons.Default.Stream, CinemaCyan),
                 HomeRowSpec(MediaCategory.NETFLIX_MOVIES, "أفلام نتفليكس", "أحدث إنتاجات ومكتبة Netflix المميزة", state.netflixMovies, Icons.Default.Movie, NetflixRed),
                 HomeRowSpec(MediaCategory.AMAZON_MOVIES, "أفلام أمازون", "أفضل إصدارات Amazon Prime Video", state.amazonMovies, Icons.Default.VideoLibrary, AmazonBlue),
+                HomeRowSpec(MediaCategory.LATEST_ANIME_MOVIES, "أفلام أنيمي", "أحدث أفلام الأنمي والإصدارات الجديدة", state.latestAnimeMovies, Icons.Default.NewReleases, CinemaGold),
                 HomeRowSpec(MediaCategory.NEW_ON_STREAMING_TV, "مسلسلات جديدة على منصات البث", "أحدث المسلسلات المتاحة للبث الرقمي", state.newOnStreamingTv, Icons.Default.NewReleases, CinemaCyan),
                 HomeRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تبث اليوم مباشرة", state.airingTodayTv, Icons.Default.LiveTv, CinemaGold),
                 HomeRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "أحدث المسلسلات التي بدأت حديثاً", state.newSeriesTv, Icons.Default.NewReleases, CinemaRed),

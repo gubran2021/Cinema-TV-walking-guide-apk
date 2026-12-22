@@ -66,25 +66,29 @@ fun TvShowsScreen(
         errorMessage = null
         try {
             coroutineScope {
+                val dLatestAnimeTv = async { repository.getLatestAnimeTv() }
                 val dNewStreaming = async { repository.getNewOnStreamingTv() }
                 val dAiringToday = async { repository.getAiringTodayTv() }
                 val dNewSeries = async { repository.getNewTvSeries() }
                 val dPopular = async { repository.getPopularTv() }
                 val dTopRated = async { repository.getTopRatedTv() }
 
+                val rLatestAnimeTv = dLatestAnimeTv.await()
                 val rNewStreaming = dNewStreaming.await()
                 val rAiringToday = dAiringToday.await()
                 val rNewSeries = dNewSeries.await()
                 val rPopular = dPopular.await()
                 val rTopRated = dTopRated.await()
 
+                state.latestAnimeTv = rLatestAnimeTv.getOrDefault(emptyList())
                 state.newOnStreamingTv = rNewStreaming.getOrDefault(emptyList())
                 state.airingTodayTv = rAiringToday.getOrDefault(emptyList())
                 state.newSeriesTv = rNewSeries.getOrDefault(emptyList())
                 state.popularTv = rPopular.getOrDefault(emptyList())
                 state.topRatedTv = rTopRated.getOrDefault(emptyList())
 
-                val anyLoaded = state.newOnStreamingTv.isNotEmpty() ||
+                val anyLoaded = state.latestAnimeTv.isNotEmpty() ||
+                    state.newOnStreamingTv.isNotEmpty() ||
                     state.airingTodayTv.isNotEmpty() ||
                     state.newSeriesTv.isNotEmpty() ||
                     state.popularTv.isNotEmpty() ||
@@ -94,7 +98,7 @@ fun TvShowsScreen(
                     state.hasLoadedOnce = true
                 } else {
                     val firstFailure = listOf(
-                        rNewStreaming, rAiringToday, rNewSeries, rPopular, rTopRated
+                        rLatestAnimeTv, rNewStreaming, rAiringToday, rNewSeries, rPopular, rTopRated
                     ).firstNotNullOfOrNull { it.exceptionOrNull() }
                     errorMessage = firstFailure?.localizedMessage ?: "تعذر تحميل قائمة المسلسلات، يرجى إعادة المحاولة"
                 }
@@ -142,6 +146,7 @@ fun TvShowsScreen(
             }
         } else {
             val activeRows = listOf(
+                TvRowSpec(MediaCategory.LATEST_ANIME_TV, "مسلسلات أنيمي", "آخر مسلسلات الأنمي والأعلى تقييماً", state.latestAnimeTv, Icons.Default.NewReleases, CinemaGold),
                 TvRowSpec(MediaCategory.NEW_ON_STREAMING_TV, "مسلسلات جديدة على منصات البث", "أحدث المسلسلات المتاحة للبث الرقمي", state.newOnStreamingTv, Icons.Default.NewReleases, CinemaCyan),
                 TvRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تبث اليوم مباشرة", state.airingTodayTv, Icons.Default.LiveTv, CinemaGold),
                 TvRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "أحدث المسلسلات التي بدأت حديثاً", state.newSeriesTv, Icons.Default.NewReleases, CinemaRed),
