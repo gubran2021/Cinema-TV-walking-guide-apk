@@ -1,8 +1,6 @@
 package com.example
 
-import android.app.Activity
 import android.os.Bundle
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -22,9 +20,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.MediaCategory
@@ -75,17 +71,6 @@ data class CategoryAllLaunchData(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            android.util.Log.e("CinemaApp", "Crash intercepted on thread ${thread.name}", throwable)
-            if (thread == android.os.Looper.getMainLooper().thread) {
-                defaultHandler?.uncaughtException(thread, throwable)
-            } else {
-                android.util.Log.w("CinemaApp", "Suppressed non-fatal background crash: ${throwable.message}")
-            }
-        }
-
         configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
@@ -239,30 +224,10 @@ fun CinemaApp() {
         return
     }
 
-    val homeCoroutineScope = rememberCoroutineScope()
-    var lastBackPressTime by remember { mutableStateOf(0L) }
-
     // BackHandler for secondary tabs -> return to HOME
     if (currentDestination != AppDestination.HOME) {
         BackHandler {
             currentDestination = AppDestination.HOME
-        }
-    } else {
-        // Prevent accidental sudden exit from Home screen
-        BackHandler {
-            if (homeState.scrollState.value > 150) {
-                homeCoroutineScope.launch {
-                    homeState.scrollState.animateScrollTo(0)
-                }
-            } else {
-                val now = System.currentTimeMillis()
-                if (now - lastBackPressTime < 2000L) {
-                    (context as? Activity)?.finish()
-                } else {
-                    lastBackPressTime = now
-                    Toast.makeText(context, "اضغط مرة أخرى للخروج من التطبيق", Toast.LENGTH_SHORT).show()
-                }
-            }
         }
     }
 

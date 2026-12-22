@@ -20,7 +20,6 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
-import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -192,10 +191,8 @@ private class PlayerJsBridge(
 ) {
     @JavascriptInterface
     fun reportPlayback(seconds: Double, playing: Boolean) {
-        runCatching {
-            if (seconds >= 0) {
-                onTimeUpdate((seconds * 1000.0).toLong(), playing)
-            }
+        if (seconds >= 0) {
+            onTimeUpdate((seconds * 1000.0).toLong(), playing)
         }
     }
 
@@ -453,11 +450,6 @@ fun PlayerScreen(
             )
         } else {
             sniffedStream = null
-            webViewInstance?.let { wv ->
-                lastLoadedWebUrl = activeUrl
-                val headers = mapOf("Referer" to activeUrl)
-                wv.loadUrl(activeUrl, headers)
-            }
         }
     }
 
@@ -1376,20 +1368,6 @@ fun PlayerScreen(
                     }
 
                     webViewClient = object : WebViewClient() {
-                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
-                            mainHandler.post {
-                                runCatching {
-                                    (view?.parent as? ViewGroup)?.removeView(view)
-                                    view?.destroy()
-                                }
-                                if (!isUsingNativePlayer) {
-                                    switchServer(1)
-                                    triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
-                                }
-                            }
-                            return true
-                        }
-
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             if (!isUsingNativePlayer) {
                                 isLoading = true
@@ -2759,17 +2737,9 @@ fun PlayerScreen(
                 onSaveProgress(season, episode, finalPos, finalDur, currentServer.id)
             }
             runCatching { CookieManager.getInstance().flush() }
-            runCatching {
-                exoPlayerInstance?.stop()
-                exoPlayerInstance?.release()
-            }
+            exoPlayerInstance?.release()
             exoPlayerInstance = null
-            runCatching {
-                val wv = webViewInstance
-                (wv?.parent as? ViewGroup)?.removeView(wv)
-                wv?.stopLoading()
-                wv?.destroy()
-            }
+            webViewInstance?.destroy()
             webViewInstance = null
         }
     }
