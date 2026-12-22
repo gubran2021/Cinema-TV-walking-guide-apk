@@ -23,15 +23,11 @@ sealed interface FocusTarget {
 @Stable
 class HomeScreenState {
     var hasLoadedOnce by mutableStateOf(false)
-    var latestAnimeMovies by mutableStateOf<List<TmdbItem>>(emptyList())
-    var newOnStreamingMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var nowPlayingMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var popularMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var exclusiveMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var netflixMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var amazonMovies by mutableStateOf<List<TmdbItem>>(emptyList())
-    var latestAnimeTv by mutableStateOf<List<TmdbItem>>(emptyList())
-    var newOnStreamingTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var airingTodayTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var newSeriesTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var popularTv by mutableStateOf<List<TmdbItem>>(emptyList())
@@ -55,14 +51,10 @@ class MoviesScreenState {
     var nowPlayingMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var popularMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var exclusiveMovies by mutableStateOf<List<TmdbItem>>(emptyList())
-    var newOnStreamingMovies by mutableStateOf<List<TmdbItem>>(emptyList())
-    var newOnStreamingPage by mutableIntStateOf(0)
-    var hasMoreNewOnStreaming by mutableStateOf(true)
     var netflixMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var amazonMovies by mutableStateOf<List<TmdbItem>>(emptyList())
 
     val scrollState = ScrollState(0)
-    val gridState = LazyGridState()
     private val rowListStates = mutableMapOf<MediaCategory, LazyListState>()
 
     var lastFocusTarget by mutableStateOf<FocusTarget?>(null)
@@ -75,17 +67,12 @@ class MoviesScreenState {
 @Stable
 class TvShowsScreenState {
     var hasLoadedOnce by mutableStateOf(false)
-    var latestAnimeTv by mutableStateOf<List<TmdbItem>>(emptyList())
-    var newOnStreamingTv by mutableStateOf<List<TmdbItem>>(emptyList())
-    var newOnStreamingPage by mutableIntStateOf(0)
-    var hasMoreNewOnStreaming by mutableStateOf(true)
     var airingTodayTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var newSeriesTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var popularTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var topRatedTv by mutableStateOf<List<TmdbItem>>(emptyList())
 
     val scrollState = ScrollState(0)
-    val gridState = LazyGridState()
     private val rowListStates = mutableMapOf<MediaCategory, LazyListState>()
 
     var lastFocusTarget by mutableStateOf<FocusTarget?>(null)

@@ -370,7 +370,6 @@ fun PlayerScreen(
 
     // Automatic Server Failover State
     var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
-    var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -681,13 +680,6 @@ fun PlayerScreen(
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     nativeIsBuffering = playbackState == Player.STATE_BUFFERING
-                    if (playbackState == Player.STATE_ENDED) {
-                        if (isTv && !hasTriggeredAutoNext) {
-                            hasTriggeredAutoNext = true
-                            episode += 1
-                            triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
-                        }
-                    }
                     if (playbackState == Player.STATE_READY) {
                         val dur = player.duration.coerceAtLeast(0L)
                         nativeDurationMs = dur
@@ -767,11 +759,6 @@ fun PlayerScreen(
                 if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 5_000L) {
                     lastSavedPositionMs = pos
                     onSaveProgress(season, episode, pos, nativeDurationMs, currentServer.id)
-                }
-                if (isTv && !hasTriggeredAutoNext && nativeDurationMs > 5000L && pos >= nativeDurationMs - 1500L) {
-                    hasTriggeredAutoNext = true
-                    episode += 1
-                    triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
                 }
             }
             delay(200)
