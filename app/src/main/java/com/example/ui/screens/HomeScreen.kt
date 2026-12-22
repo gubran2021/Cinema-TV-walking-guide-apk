@@ -29,13 +29,11 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -59,7 +57,6 @@ import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -200,7 +197,6 @@ fun HomeScreen(
             ).filter { it.items.isNotEmpty() }
 
             val heroFocusRequester = remember { FocusRequester() }
-            val scope = rememberCoroutineScope()
             val cwFocusRequester = remember { FocusRequester() }
             val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
             val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
@@ -215,69 +211,12 @@ fun HomeScreen(
                 }
             }
 
-            Box(
-                modifier = Modifier.fillMaxSize()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
             ) {
-                // Scrollable Rows Container placed below the pinned banner
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(scrollState)
-                        .padding(top = 340.dp)
-                ) {
-                    // Netflix-style Continue Watching row
-                    if (continueWatching.isNotEmpty()) {
-                        val cwTargetId = (target as? FocusTarget.ContinueWatching)?.itemId
-                        ContinueWatchingRow(
-                            items = continueWatching,
-                            onItemClick = { h ->
-                                state.lastFocusTarget = FocusTarget.ContinueWatching(h.id)
-                                onContinueWatchingClick(h)
-                            },
-                            onRemoveClick = onRemoveContinueWatching,
-                            cardsFocusRequester = cwFocusRequester,
-                            downFocusRequester = cardsRequesters.firstOrNull(),
-                            listState = state.cwListState,
-                            restoreFocusItemId = cwTargetId,
-                            pendingRestore = state.pendingRestore && cwTargetId != null,
-                            onFocusRestored = { state.pendingRestore = false }
-                        )
-                    }
-
-                    activeRows.forEachIndexed { index, row ->
-                        val rowCardTargetId = (target as? FocusTarget.RowCard)
-                            ?.takeIf { it.category == row.category }?.itemId
-                        val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
-                        MediaRow(
-                            title = row.title,
-                            subtitle = row.subtitle,
-                            items = row.items,
-                            onItemClick = { clickedItem ->
-                                state.lastFocusTarget = FocusTarget.RowCard(row.category, clickedItem.id)
-                                onItemClick(clickedItem)
-                            },
-                            icon = row.icon,
-                            iconTint = row.iconTint,
-                            onSeeAllClick = {
-                                state.lastFocusTarget = FocusTarget.SeeAll(row.category)
-                                onSeeAllClick(row.category, row.title, row.items)
-                            },
-                            seeAllFocusRequester = seeAllRequesters[index],
-                            cardsFocusRequester = cardsRequesters[index],
-                            upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else if (continueWatching.isNotEmpty()) cwFocusRequester else if (heroItems.isNotEmpty()) heroFocusRequester else null,
-                            downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
-                            listState = state.rowListState(row.category),
-                            restoreFocusItemId = rowCardTargetId,
-                            restoreSeeAll = rowSeeAllTarget,
-                            pendingRestore = state.pendingRestore && (rowCardTargetId != null || rowSeeAllTarget),
-                            onFocusRestored = { state.pendingRestore = false }
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(48.dp))
-                }
-
-                // Pinned Top Hero Carousel
+                // Top Hero Carousel (first 5 Now Playing movies, Watch Now only)
                 if (heroItems.isNotEmpty()) {
                     HeroCarouselBanner(
                         items = heroItems,
@@ -288,18 +227,60 @@ fun HomeScreen(
                             state.lastFocusTarget = FocusTarget.Hero
                             onPlayItem(selectedHero)
                         },
-                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(340.dp)
-                            .align(Alignment.TopCenter)
-                            .onFocusChanged {
-                                if (it.hasFocus) {
-                                    scope.launch { scrollState.animateScrollTo(0) }
-                                }
-                            }
+                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull()
                     )
                 }
+
+                // Netflix-style Continue Watching row
+                if (continueWatching.isNotEmpty()) {
+                    val cwTargetId = (target as? FocusTarget.ContinueWatching)?.itemId
+                    ContinueWatchingRow(
+                        items = continueWatching,
+                        onItemClick = { h ->
+                            state.lastFocusTarget = FocusTarget.ContinueWatching(h.id)
+                            onContinueWatchingClick(h)
+                        },
+                        onRemoveClick = onRemoveContinueWatching,
+                        cardsFocusRequester = cwFocusRequester,
+                        downFocusRequester = cardsRequesters.firstOrNull(),
+                        listState = state.cwListState,
+                        restoreFocusItemId = cwTargetId,
+                        pendingRestore = state.pendingRestore && cwTargetId != null,
+                        onFocusRestored = { state.pendingRestore = false }
+                    )
+                }
+
+                activeRows.forEachIndexed { index, row ->
+                    val rowCardTargetId = (target as? FocusTarget.RowCard)
+                        ?.takeIf { it.category == row.category }?.itemId
+                    val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
+                    MediaRow(
+                        title = row.title,
+                        subtitle = row.subtitle,
+                        items = row.items,
+                        onItemClick = { clickedItem ->
+                            state.lastFocusTarget = FocusTarget.RowCard(row.category, clickedItem.id)
+                            onItemClick(clickedItem)
+                        },
+                        icon = row.icon,
+                        iconTint = row.iconTint,
+                        onSeeAllClick = {
+                            state.lastFocusTarget = FocusTarget.SeeAll(row.category)
+                            onSeeAllClick(row.category, row.title, row.items)
+                        },
+                        seeAllFocusRequester = seeAllRequesters[index],
+                        cardsFocusRequester = cardsRequesters[index],
+                        upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else if (continueWatching.isNotEmpty()) cwFocusRequester else if (heroItems.isNotEmpty()) heroFocusRequester else null,
+                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
+                        listState = state.rowListState(row.category),
+                        restoreFocusItemId = rowCardTargetId,
+                        restoreSeeAll = rowSeeAllTarget,
+                        pendingRestore = state.pendingRestore && (rowCardTargetId != null || rowSeeAllTarget),
+                        onFocusRestored = { state.pendingRestore = false }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(48.dp))
             }
         }
     }
