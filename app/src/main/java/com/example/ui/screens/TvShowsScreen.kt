@@ -61,7 +61,7 @@ fun TvShowsScreen(
     var reloadTrigger by remember { mutableStateOf(0) }
 
     LaunchedEffect(reloadTrigger) {
-        if (state.hasLoadedOnce && reloadTrigger == 0) return@LaunchedEffect
+        if (state.hasLoadedOnce && reloadTrigger == 0 && state.latestAnimeTv.isNotEmpty()) return@LaunchedEffect
         isLoading = true
         errorMessage = null
         try {
@@ -146,12 +146,12 @@ fun TvShowsScreen(
             }
         } else {
             val activeRows = listOf(
-                TvRowSpec(MediaCategory.LATEST_ANIME_TV, "مسلسلات أنيمي", "آخر مسلسلات الأنمي والأعلى تقييماً", state.latestAnimeTv, Icons.Default.NewReleases, CinemaGold),
                 TvRowSpec(MediaCategory.NEW_ON_STREAMING_TV, "مسلسلات جديدة على منصات البث", "أحدث المسلسلات المتاحة للبث الرقمي", state.newOnStreamingTv, Icons.Default.NewReleases, CinemaCyan),
                 TvRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تبث اليوم مباشرة", state.airingTodayTv, Icons.Default.LiveTv, CinemaGold),
                 TvRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "أحدث المسلسلات التي بدأت حديثاً", state.newSeriesTv, Icons.Default.NewReleases, CinemaRed),
                 TvRowSpec(MediaCategory.POPULAR_TV, "مسلسلات شائعة", "المسلسلات الأكثر متابعة وتفاعلاً", state.popularTv, Icons.Default.Tv, CinemaCyan),
-                TvRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "تقييمات نقدية وجماهيرية استثنائية", state.topRatedTv, Icons.Default.Star, CinemaGold)
+                TvRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "تقييمات نقدية وجماهيرية استثنائية", state.topRatedTv, Icons.Default.Star, CinemaGold),
+                TvRowSpec(MediaCategory.LATEST_ANIME_TV, "مسلسلات أنيمي", "آخر مسلسلات الأنمي والأعلى تقييماً", state.latestAnimeTv, Icons.Default.NewReleases, CinemaGold)
             ).filter { it.items.isNotEmpty() }
 
             val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }

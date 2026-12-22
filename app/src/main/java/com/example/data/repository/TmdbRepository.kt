@@ -4,6 +4,7 @@ import com.example.data.api.TmdbApiService
 import com.example.data.api.TmdbClient
 import com.example.data.model.CategoryFilters
 import com.example.data.model.MediaCategory
+import com.example.data.model.MediaTypeFilter
 import com.example.data.model.MovieDetails
 import com.example.data.model.SortOptionId
 import com.example.data.model.TmdbItem
@@ -222,7 +223,7 @@ class TmdbRepository(
                     } else {
                         filters.genre?.tvGenreId?.toString()
                     }
-                    val withTvKeywordsParam = if (category == MediaCategory.LATEST_ANIME_TV) "210024" else null
+                    val withTvKeywordsParam = filters.effectiveKeyword(category)
                     val sortBy = when (sortId) {
                         SortOptionId.LATEST -> "first_air_date.desc"
                         SortOptionId.MOST_WATCHED -> "vote_count.desc"
@@ -230,10 +231,10 @@ class TmdbRepository(
                         SortOptionId.MOST_POPULAR -> "popularity.desc"
                         SortOptionId.TOP_RATED -> "vote_average.desc"
                         SortOptionId.NOW_PLAYING -> "popularity.desc"
-                        null -> when (category) {
-                            MediaCategory.LATEST_ANIME_TV -> "first_air_date.desc"
-                            MediaCategory.NEW_SERIES_TV -> "first_air_date.desc"
-                            MediaCategory.TOP_RATED_TV -> "vote_average.desc"
+                        null -> when {
+                            category == MediaCategory.LATEST_ANIME_TV || filters.mediaType == MediaTypeFilter.ANIME_TV -> "first_air_date.desc"
+                            category == MediaCategory.NEW_SERIES_TV -> "first_air_date.desc"
+                            category == MediaCategory.TOP_RATED_TV -> "vote_average.desc"
                             else -> "popularity.desc"
                         }
                     }
@@ -262,6 +263,7 @@ class TmdbRepository(
                     val voteCountGte = when {
                         sortId == SortOptionId.TOP_RATED -> if (hasNarrowingFilters) 20 else 200
                         sortId == null && category == MediaCategory.TOP_RATED_TV -> if (hasNarrowingFilters) 20 else 150
+                        withTvKeywordsParam != null -> 1
                         else -> null
                     }
 
@@ -326,7 +328,8 @@ class TmdbRepository(
                         category == MediaCategory.AMAZON_MOVIES ||
                         category == MediaCategory.EXCLUSIVE_MOVIES ||
                         category == MediaCategory.NEW_ON_STREAMING_MOVIES ||
-                        category == MediaCategory.LATEST_ANIME_MOVIES
+                        category == MediaCategory.LATEST_ANIME_MOVIES ||
+                        filters.mediaType == MediaTypeFilter.ANIME_MOVIES
 
                     if (sortId == SortOptionId.TRENDING && !hasNarrowingFilters && !isPlatformCategory) {
                         val res = api.getTrendingMovies(language = "ar-SA", page = page)
@@ -334,7 +337,7 @@ class TmdbRepository(
                     }
 
                     val withGenres = filters.genre?.movieGenreId?.toString()
-                    val withKeywordsParam = if (category == MediaCategory.LATEST_ANIME_MOVIES) "210024" else null
+                    val withKeywordsParam = filters.effectiveKeyword(category)
                     val providers = selectedNetwork?.watchProviderId ?: when (category) {
                         MediaCategory.NETFLIX_MOVIES -> "8"
                         MediaCategory.AMAZON_MOVIES -> "9|119"
@@ -357,10 +360,10 @@ class TmdbRepository(
                         SortOptionId.MOST_POPULAR -> "popularity.desc"
                         SortOptionId.TOP_RATED -> "vote_average.desc"
                         SortOptionId.NOW_PLAYING -> "popularity.desc"
-                        null -> when (category) {
-                            MediaCategory.LATEST_ANIME_MOVIES -> "primary_release_date.desc"
-                            MediaCategory.NEW_SERIES_TV -> "first_air_date.desc"
-                            MediaCategory.TOP_RATED_TV -> "vote_average.desc"
+                        null -> when {
+                            category == MediaCategory.LATEST_ANIME_MOVIES || filters.mediaType == MediaTypeFilter.ANIME_MOVIES -> "primary_release_date.desc"
+                            category == MediaCategory.NEW_SERIES_TV -> "first_air_date.desc"
+                            category == MediaCategory.TOP_RATED_TV -> "vote_average.desc"
                             else -> "popularity.desc"
                         }
                     }
@@ -392,6 +395,7 @@ class TmdbRepository(
                     val voteCountGte = when {
                         sortId == SortOptionId.TOP_RATED -> if (hasNarrowingFilters) 30 else 250
                         sortId == null && category == MediaCategory.TOP_RATED_TV -> if (hasNarrowingFilters) 30 else 200
+                        withKeywordsParam != null -> 1
                         else -> null
                     }
 

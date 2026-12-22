@@ -30,6 +30,7 @@ class HomeScreenState {
     var exclusiveMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var netflixMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var amazonMovies by mutableStateOf<List<TmdbItem>>(emptyList())
+    var latestAnimeTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var newOnStreamingTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var airingTodayTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var newSeriesTv by mutableStateOf<List<TmdbItem>>(emptyList())

@@ -146,13 +146,13 @@ fun CategoryFilterBar(
 
                 item(key = "media_type") {
                     val mediaTypeIcon = when (filters.mediaType) {
-                        MediaTypeFilter.MOVIES -> Icons.Default.Movie
-                        MediaTypeFilter.TV_SHOWS -> Icons.Default.Tv
+                        MediaTypeFilter.MOVIES, MediaTypeFilter.ANIME_MOVIES -> Icons.Default.Movie
+                        MediaTypeFilter.TV_SHOWS, MediaTypeFilter.ANIME_TV -> Icons.Default.Tv
                         null -> Icons.Default.VideoLibrary
                     }
                     FilterSelectorChip(
                         icon = mediaTypeIcon,
-                        title = "القسم",
+                        title = "الأقسام",
                         selectedLabel = filters.mediaType?.label,
                         onClick = { openDialog = ActiveFilterDialog.MEDIA_TYPE },
                         testTag = "filter_media_type_button",
@@ -262,13 +262,14 @@ fun CategoryFilterBar(
                 CategoryFilterOptions.mediaTypes.map { FilterOptionItem(it.id, it.label) }
             }
             FilterPickerDialog(
-                title = "اختر القسم",
+                title = "الأقسام",
                 icon = Icons.Default.VideoLibrary,
                 options = options,
                 selectedId = filters.mediaType?.id,
                 onSelect = { selectedId ->
                     val mediaType = CategoryFilterOptions.mediaTypes.firstOrNull { it.id == selectedId }
-                    val keptNetwork = if (mediaType == MediaTypeFilter.MOVIES &&
+                    val isMovieType = mediaType == MediaTypeFilter.MOVIES || mediaType == MediaTypeFilter.ANIME_MOVIES
+                    val keptNetwork = if (isMovieType &&
                         filters.network?.watchProviderId.isNullOrBlank()
                     ) {
                         null
