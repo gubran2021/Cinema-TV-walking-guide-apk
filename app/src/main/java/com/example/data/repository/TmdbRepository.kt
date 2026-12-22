@@ -40,6 +40,42 @@ class TmdbRepository(
         }
     }
 
+    suspend fun getNewOnStreamingMovies(page: Int = 1): Result<List<TmdbItem>> = runCatching {
+        withContext(Dispatchers.IO) {
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val now = Date()
+            val today = dateFormat.format(now)
+            val ninetyDaysAgo = dateFormat.format(Date(now.time - 90L * 24L * 60L * 60L * 1000L))
+            val res = api.getNewOnStreamingMovies(
+                language = "ar-SA",
+                page = page,
+                region = "US",
+                watchRegion = "US",
+                monetizationTypes = "flatrate|free|ads|rent|buy",
+                releaseType = "4",
+                releaseDateGte = ninetyDaysAgo,
+                releaseDateLte = today,
+                sortBy = "popularity.desc"
+            )
+            var items = cleanResults(res.results, isTv = false)
+            if (items.isEmpty() && page == 1) {
+                val fallback = api.getNewOnStreamingMovies(
+                    language = "ar-SA",
+                    page = page,
+                    region = "US",
+                    watchRegion = "US",
+                    monetizationTypes = "flatrate|free|ads|rent|buy",
+                    releaseType = null,
+                    releaseDateGte = ninetyDaysAgo,
+                    releaseDateLte = today,
+                    sortBy = "popularity.desc"
+                )
+                items = cleanResults(fallback.results, isTv = false)
+            }
+            items
+        }
+    }
+
     suspend fun getNetflixMovies(page: Int = 1): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.getNetflixMovies(language = "ar-SA", page = page)
@@ -82,15 +118,49 @@ class TmdbRepository(
         }
     }
 
+    suspend fun getNewOnStreamingTv(page: Int = 1): Result<List<TmdbItem>> = runCatching {
+        withContext(Dispatchers.IO) {
+            val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+            val now = Date()
+            val today = dateFormat.format(now)
+            val ninetyDaysAgo = dateFormat.format(Date(now.time - 90L * 24L * 60L * 60L * 1000L))
+            val res = api.getNewOnStreamingTv(
+                language = "ar-SA",
+                page = page,
+                watchRegion = "US",
+                monetizationTypes = "flatrate|free|ads|rent|buy",
+                airDateGte = ninetyDaysAgo,
+                airDateLte = today,
+                sortBy = "popularity.desc"
+            )
+            var items = cleanResults(res.results, isTv = true)
+            if (items.isEmpty() && page == 1) {
+                val fallback = api.getNewOnStreamingTv(
+                    language = "ar-SA",
+                    page = page,
+                    watchRegion = "US",
+                    monetizationTypes = null,
+                    airDateGte = ninetyDaysAgo,
+                    airDateLte = today,
+                    sortBy = "popularity.desc"
+                )
+                items = cleanResults(fallback.results, isTv = true)
+            }
+            items
+        }
+    }
+
     suspend fun getCategoryItems(category: MediaCategory, page: Int = 1): Result<List<TmdbItem>> {
         return when (category) {
             MediaCategory.NOW_PLAYING_MOVIES -> getNowPlayingMovies(page)
             MediaCategory.POPULAR_MOVIES -> getPopularMovies(page)
             MediaCategory.EXCLUSIVE_MOVIES -> getExclusiveStreamingMovies(page)
+            MediaCategory.NEW_ON_STREAMING_MOVIES -> getNewOnStreamingMovies(page)
             MediaCategory.NETFLIX_MOVIES -> getNetflixMovies(page)
             MediaCategory.AMAZON_MOVIES -> getAmazonPrimeMovies(page)
             MediaCategory.AIRING_TODAY_TV -> getAiringTodayTv(page)
             MediaCategory.NEW_SERIES_TV -> getNewTvSeries(page)
+            MediaCategory.NEW_ON_STREAMING_TV -> getNewOnStreamingTv(page)
             MediaCategory.POPULAR_TV -> getPopularTv(page)
             MediaCategory.TOP_RATED_TV -> getTopRatedTv(page)
         }
@@ -113,6 +183,7 @@ class TmdbRepository(
                 val fourteenDaysAgo = dateFormat.format(Date(now.time - 14L * 24L * 60L * 60L * 1000L))
                 val thirtyDaysAgo = dateFormat.format(Date(now.time - 30L * 24L * 60L * 60L * 1000L))
                 val sixtyDaysAgo = dateFormat.format(Date(now.time - 60L * 24L * 60L * 60L * 1000L))
+                val ninetyDaysAgo = dateFormat.format(Date(now.time - 90L * 24L * 60L * 60L * 1000L))
                 val sixMonthsAgo = dateFormat.format(Date(now.time - 180L * 24L * 60L * 60L * 1000L))
 
                 val year = filters.year
@@ -234,7 +305,8 @@ class TmdbRepository(
                 } else {
                     val isPlatformCategory = category == MediaCategory.NETFLIX_MOVIES ||
                         category == MediaCategory.AMAZON_MOVIES ||
-                        category == MediaCategory.EXCLUSIVE_MOVIES
+                        category == MediaCategory.EXCLUSIVE_MOVIES ||
+                        category == MediaCategory.NEW_ON_STREAMING_MOVIES
 
                     if (sortId == SortOptionId.TRENDING && !hasNarrowingFilters && !isPlatformCategory) {
                         val res = api.getTrendingMovies(language = "ar-SA", page = page)
@@ -249,11 +321,12 @@ class TmdbRepository(
                     }
                     val watchRegion = selectedNetwork?.watchRegion ?: when (category) {
                         MediaCategory.EXCLUSIVE_MOVIES,
+                        MediaCategory.NEW_ON_STREAMING_MOVIES,
                         MediaCategory.NETFLIX_MOVIES,
                         MediaCategory.AMAZON_MOVIES -> "US"
                         else -> null
                     }
-                    val monetizationTypes = if (selectedNetwork == null && category == MediaCategory.EXCLUSIVE_MOVIES) {
+                    val monetizationTypes = if (selectedNetwork == null && (category == MediaCategory.EXCLUSIVE_MOVIES || category == MediaCategory.NEW_ON_STREAMING_MOVIES)) {
                         "flatrate|free|ads|rent|buy"
                     } else null
                     val sortBy = when (sortId) {
@@ -269,9 +342,12 @@ class TmdbRepository(
                             else -> "popularity.desc"
                         }
                     }
+                    val isNewStreamingPreset = category == MediaCategory.NEW_ON_STREAMING_MOVIES &&
+                        sortId == null && year == null && selectedNetwork == null
                     val withReleaseType = when {
                         sortId == SortOptionId.NOW_PLAYING -> "2|3"
                         sortId == null && (category == MediaCategory.NOW_PLAYING_MOVIES || category == MediaCategory.AIRING_TODAY_TV) && year == null && selectedNetwork == null -> "2|3"
+                        isNewStreamingPreset -> "4"
                         else -> null
                     }
                     val releaseDateGte = when {
@@ -288,6 +364,9 @@ class TmdbRepository(
                         sortId == null && (category == MediaCategory.NOW_PLAYING_MOVIES || category == MediaCategory.AIRING_TODAY_TV || category == MediaCategory.NEW_SERIES_TV) && year == null && selectedNetwork == null -> today
                         else -> null
                     }
+                    val regionalReleaseRegion = if (isNewStreamingPreset) "US" else null
+                    val regionalReleaseDateGte = if (isNewStreamingPreset) ninetyDaysAgo else null
+                    val regionalReleaseDateLte = if (isNewStreamingPreset) today else null
                     val voteCountGte = when {
                         sortId == SortOptionId.TOP_RATED -> if (hasNarrowingFilters) 30 else 250
                         sortId == null && category == MediaCategory.TOP_RATED_TV -> if (hasNarrowingFilters) 30 else 200
@@ -315,6 +394,9 @@ class TmdbRepository(
                             watchRegion = activeRegion,
                             withWatchMonetizationTypes = monetizationTypes,
                             withReleaseType = withReleaseType,
+                            region = regionalReleaseRegion,
+                            releaseDateGte = regionalReleaseDateGte,
+                            releaseDateLte = regionalReleaseDateLte,
                             voteCountGte = voteCountGte
                         )
                         return cleanResults(res.results, isTv = false)

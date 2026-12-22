@@ -35,6 +35,20 @@ interface TmdbApiService {
         @Query("sort_by") sortBy: String = "popularity.desc"
     ): TmdbResponse
 
+    // جديد على منصات البث (new-on-streaming preset: digital release window + monetization)
+    @GET("discover/movie")
+    suspend fun getNewOnStreamingMovies(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("region") region: String = "US",
+        @Query("watch_region") watchRegion: String = "US",
+        @Query("with_watch_monetization_types") monetizationTypes: String = "flatrate|free|ads|rent|buy",
+        @Query("with_release_type") releaseType: String? = "4",
+        @Query("release_date.gte") releaseDateGte: String? = null,
+        @Query("release_date.lte") releaseDateLte: String? = null,
+        @Query("sort_by") sortBy: String = "popularity.desc"
+    ): TmdbResponse
+
     // 4. أفلام نتفليكس (watch provider 8)
     @GET("discover/movie")
     suspend fun getNetflixMovies(
@@ -83,6 +97,18 @@ interface TmdbApiService {
         @Query("page") page: Int = 1
     ): TmdbResponse
 
+    // مسلسلات جديدة على منصات البث (new-on-streaming preset)
+    @GET("discover/tv")
+    suspend fun getNewOnStreamingTv(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("watch_region") watchRegion: String = "US",
+        @Query("with_watch_monetization_types") monetizationTypes: String? = "flatrate|free|ads|rent|buy",
+        @Query("air_date.gte") airDateGte: String? = null,
+        @Query("air_date.lte") airDateLte: String? = null,
+        @Query("sort_by") sortBy: String = "popularity.desc"
+    ): TmdbResponse
+
     // تصفية الأفلام (الفئة، السنة، البلد، اللغة، الترتيب)
     @GET("discover/movie")
     suspend fun discoverMovies(
@@ -99,6 +125,9 @@ interface TmdbApiService {
         @Query("watch_region") watchRegion: String? = null,
         @Query("with_watch_monetization_types") withWatchMonetizationTypes: String? = null,
         @Query("with_release_type") withReleaseType: String? = null,
+        @Query("region") region: String? = null,
+        @Query("release_date.gte") releaseDateGte: String? = null,
+        @Query("release_date.lte") releaseDateLte: String? = null,
         @Query("vote_count.gte") voteCountGte: Int? = null
     ): TmdbResponse
 

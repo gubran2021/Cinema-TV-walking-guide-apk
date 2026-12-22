@@ -1,50 +1,64 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.LiveTv
-import androidx.compose.material.icons.filled.NewReleases
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.material.icons.filled.Tv
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
-import com.example.ui.components.HeroBanner
-import com.example.ui.components.MediaRow
+import com.example.ui.components.FocusableCard
 import com.example.ui.state.FocusTarget
 import com.example.ui.state.TvShowsScreenState
 import com.example.ui.theme.CinemaBlack
-import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import com.example.ui.theme.FocusBorderGlow
+import com.example.ui.theme.TextGray
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @Composable
 fun TvShowsScreen(
@@ -58,177 +72,263 @@ fun TvShowsScreen(
     state: TvShowsScreenState = remember { TvShowsScreenState() },
     modifier: Modifier = Modifier
 ) {
-    var isLoading by remember { mutableStateOf(!state.hasLoadedOnce) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var reloadTrigger by remember { mutableStateOf(0) }
+    val columnCount = 6
+    val rowsPerBatch = 6
+    val itemsPerBatch = columnCount * rowsPerBatch // 36 posters (6 rows x 6 posters)
 
-    LaunchedEffect(reloadTrigger) {
-        if (state.hasLoadedOnce && reloadTrigger == 0) return@LaunchedEffect
-        isLoading = true
-        errorMessage = null
-        try {
-            coroutineScope {
-                val d1 = async { repository.getAiringTodayTv() }
-                val d2 = async { repository.getNewTvSeries() }
-                val d3 = async { repository.getPopularTv() }
-                val d4 = async { repository.getTopRatedTv() }
+    val scope = rememberCoroutineScope()
+    var activeLoadJob by remember { mutableStateOf<Job?>(null) }
+    var isLoadingMore by remember { mutableStateOf(false) }
+    var loadError by remember { mutableStateOf<String?>(null) }
 
-                val r1 = d1.await()
-                val r2 = d2.await()
-                val r3 = d3.await()
-                val r4 = d4.await()
+    val restoreFocusRequester = remember { FocusRequester() }
+    val gridState = state.gridState
 
-                state.airingTodayTv = r1.getOrDefault(emptyList())
-                state.newSeriesTv = r2.getOrDefault(emptyList())
-                state.popularTv = r3.getOrDefault(emptyList())
-                state.topRatedTv = r4.getOrDefault(emptyList())
+    fun loadBatch(targetTotalAligned: Int, cancelExisting: Boolean = false) {
+        if (cancelExisting) {
+            activeLoadJob?.cancel()
+            activeLoadJob = null
+        } else if (activeLoadJob?.isActive == true) {
+            return
+        }
 
-                val anyLoaded = state.airingTodayTv.isNotEmpty() || state.newSeriesTv.isNotEmpty() ||
-                    state.popularTv.isNotEmpty() || state.topRatedTv.isNotEmpty()
-                if (anyLoaded) {
+        loadError = null
+        isLoadingMore = true
+        activeLoadJob = scope.launch {
+            try {
+                var pagesFetched = 0
+                while (state.hasMoreNewOnStreaming && pagesFetched < 6) {
+                    val alignedCount = (state.newOnStreamingTv.size / columnCount) * columnCount
+                    if (alignedCount >= targetTotalAligned) break
+
+                    val nextPage = state.newOnStreamingPage + 1
+                    val result = repository.getNewOnStreamingTv(page = nextPage)
+                    if (result.isFailure) {
+                        loadError = result.exceptionOrNull()?.localizedMessage
+                            ?: "تعذر تحميل قائمة المسلسلات، يرجى إعادة المحاولة"
+                        break
+                    }
+                    val fetched = result.getOrDefault(emptyList())
+                    if (fetched.isEmpty()) {
+                        state.hasMoreNewOnStreaming = false
+                        break
+                    }
+                    val prevSize = state.newOnStreamingTv.size
+                    state.newOnStreamingTv = (state.newOnStreamingTv + fetched).distinctBy { it.id }
+                    state.newOnStreamingPage = nextPage
                     state.hasLoadedOnce = true
-                } else {
-                    val firstFailure = listOf(r1, r2, r3, r4).firstNotNullOfOrNull { it.exceptionOrNull() }
-                    errorMessage = firstFailure?.localizedMessage ?: "تعذر تحميل قائمة المسلسلات، يرجى إعادة المحاولة"
+                    pagesFetched++
+                    if (state.newOnStreamingTv.size == prevSize && pagesFetched >= 2) break
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                loadError = e.localizedMessage ?: "حدث خطأ أثناء تحميل المسلسلات"
+            } finally {
+                isLoadingMore = false
+                activeLoadJob = null
             }
-        } catch (e: Exception) {
-            errorMessage = e.localizedMessage ?: "حدث خطأ أثناء تحميل المسلسلات"
-        } finally {
-            isLoading = false
         }
     }
 
-    val heroItem = state.popularTv.firstOrNull { it.backdropPath != null } ?: state.airingTodayTv.firstOrNull()
+    DisposableEffect(Unit) {
+        onDispose {
+            activeLoadJob?.cancel()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        val currentAligned = (state.newOnStreamingTv.size / columnCount) * columnCount
+        if (state.hasMoreNewOnStreaming && currentAligned < itemsPerBatch) {
+            loadBatch(targetTotalAligned = itemsPerBatch)
+        }
+    }
+
+    // Keep full aligned rows of 6 before the "عرض المزيد من المسلسلات" button while more pages exist
+    val displayedItems by remember(state.newOnStreamingTv, state.hasMoreNewOnStreaming) {
+        derivedStateOf {
+            if (state.hasMoreNewOnStreaming && state.newOnStreamingTv.size >= columnCount) {
+                val alignedCount = (state.newOnStreamingTv.size / columnCount) * columnCount
+                state.newOnStreamingTv.take(alignedCount)
+            } else {
+                state.newOnStreamingTv
+            }
+        }
+    }
+
+    val targetCardId = (state.lastFocusTarget as? FocusTarget.RowCard)
+        ?.takeIf { it.category == MediaCategory.NEW_ON_STREAMING_TV }
+        ?.itemId
+
+    LaunchedEffect(state.pendingRestore, targetCardId, displayedItems.isNotEmpty()) {
+        if (state.pendingRestore && targetCardId != null && displayedItems.isNotEmpty()) {
+            val targetIdx = displayedItems.indexOfFirst { it.id == targetCardId }
+            if (targetIdx >= 0) {
+                val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!isVisible) {
+                    gridState.scrollToItem(targetIdx)
+                }
+                withFrameNanos {}
+                withFrameNanos {}
+                runCatching { restoreFocusRequester.requestFocus() }
+                state.pendingRestore = false
+            }
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(CinemaBlack)
+            .padding(horizontal = 24.dp)
             .testTag("tv_shows_screen")
     ) {
-        if (isLoading && heroItem == null) {
+        if (isLoadingMore && displayedItems.isEmpty() && loadError == null) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = CinemaGold)
             }
-        } else if (errorMessage != null && heroItem == null) {
+        } else if (loadError != null && displayedItems.isEmpty()) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(text = errorMessage ?: "", color = CinemaRed, fontSize = 14.sp)
+                    Text(text = loadError ?: "", color = CinemaRed, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { reloadTrigger++ },
-                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed)
+                        onClick = {
+                            state.hasMoreNewOnStreaming = true
+                            loadBatch(targetTotalAligned = itemsPerBatch, cancelExisting = true)
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
+                        modifier = Modifier.testTag("tv_shows_retry_button")
                     ) {
                         Text("إعادة المحاولة")
                     }
                 }
             }
         } else {
-            val activeRows = listOf(
-                TvRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تعرض اليوم على الشاشات", state.airingTodayTv, Icons.Default.LiveTv, CinemaGold),
-                TvRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "إنتاجات ومواسم أولى جديدة", state.newSeriesTv, Icons.Default.NewReleases, CinemaRed),
-                TvRowSpec(MediaCategory.POPULAR_TV, "مسلسلات شائعة", "المسلسلات الأكثر شعبية ومتابعة", state.popularTv, Icons.Default.Tv, CinemaCyan),
-                TvRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "روائع الدراما التلفزيونية العالمية", state.topRatedTv, Icons.Default.Star, CinemaGold)
-            ).filter { it.items.isNotEmpty() }
-
-            val heroPlayRequester = remember { FocusRequester() }
-            val heroServersRequester = remember { FocusRequester() }
-            val heroDetailsRequester = remember { FocusRequester() }
-            val heroFavRequester = remember { FocusRequester() }
-            val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
-            val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
-
-            val target = state.lastFocusTarget
-            LaunchedEffect(state.pendingRestore, target, heroItem != null) {
-                if (state.pendingRestore && target is FocusTarget.HeroAction && heroItem != null) {
-                    withFrameNanos {}
-                    withFrameNanos {}
-                    val req = when (target.actionKey) {
-                        "servers" -> heroServersRequester
-                        "details" -> heroDetailsRequester
-                        "fav" -> heroFavRequester
-                        else -> heroPlayRequester
-                    }
-                    runCatching { req.requestFocus() }
-                    state.pendingRestore = false
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(state.scrollState)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
             ) {
-                if (heroItem != null) {
-                    HeroBanner(
-                        item = heroItem,
-                        isFavorite = isFavorite(heroItem.id),
-                        onPlayClick = {
-                            state.lastFocusTarget = FocusTarget.HeroAction("play")
-                            onPlayItem(heroItem)
-                        },
-                        onDetailsClick = {
-                            state.lastFocusTarget = FocusTarget.HeroAction("details")
-                            onItemClick(heroItem)
-                        },
-                        onServerClick = {
-                            state.lastFocusTarget = FocusTarget.HeroAction("servers")
-                            onServerClick(heroItem)
-                        },
-                        onFavoriteToggle = {
-                            state.lastFocusTarget = FocusTarget.HeroAction("fav")
-                            onToggleFavorite(heroItem)
-                        },
-                        downFocusRequester = cardsRequesters.firstOrNull(),
-                        playFocusRequester = heroPlayRequester,
-                        serversFocusRequester = heroServersRequester,
-                        detailsFocusRequester = heroDetailsRequester,
-                        favoriteFocusRequester = heroFavRequester
-                    )
+                val defaultCardWidth = 145.dp
+                val defaultCardHeight = 220.dp
+                val spacingDp = if (maxWidth >= 720.dp) 14.dp else 8.dp
+                val naturalGridWidth = defaultCardWidth * columnCount + spacingDp * (columnCount - 1)
+                val useExactHomeSize = maxWidth >= naturalGridWidth
+                val cardWidthDp = if (useExactHomeSize) {
+                    defaultCardWidth
+                } else {
+                    ((maxWidth - spacingDp * (columnCount - 1)) / columnCount).coerceAtLeast(48.dp)
+                }
+                val cardHeightDp = if (useExactHomeSize) {
+                    defaultCardHeight
+                } else {
+                    cardWidthDp * (defaultCardHeight / defaultCardWidth)
+                }
+                val cardWidthInt = cardWidthDp.value.toInt()
+                val cardHeightInt = cardHeightDp.value.toInt()
+                val gridWidthModifier = if (useExactHomeSize) {
+                    Modifier.width(naturalGridWidth)
+                } else {
+                    Modifier.fillMaxWidth()
                 }
 
-                activeRows.forEachIndexed { index, row ->
-                    val rowCardTargetId = (target as? FocusTarget.RowCard)
-                        ?.takeIf { it.category == row.category }?.itemId
-                    val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
-                    MediaRow(
-                        title = row.title,
-                        subtitle = row.subtitle,
-                        items = row.items,
-                        onItemClick = { clickedItem ->
-                            state.lastFocusTarget = FocusTarget.RowCard(row.category, clickedItem.id)
-                            onItemClick(clickedItem)
-                        },
-                        icon = row.icon,
-                        iconTint = row.iconTint,
-                        onSeeAllClick = {
-                            state.lastFocusTarget = FocusTarget.SeeAll(row.category)
-                            onSeeAllClick(row.category, row.title, row.items)
-                        },
-                        seeAllFocusRequester = seeAllRequesters[index],
-                        cardsFocusRequester = cardsRequesters[index],
-                        upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else heroPlayRequester,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
-                        listState = state.rowListState(row.category),
-                        restoreFocusItemId = rowCardTargetId,
-                        restoreSeeAll = rowSeeAllTarget,
-                        pendingRestore = state.pendingRestore && (rowCardTargetId != null || rowSeeAllTarget),
-                        onFocusRestored = { state.pendingRestore = false }
-                    )
-                }
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Fixed(columnCount),
+                    horizontalArrangement = Arrangement.spacedBy(spacingDp),
+                    verticalArrangement = Arrangement.spacedBy(spacingDp),
+                    contentPadding = PaddingValues(top = 14.dp, bottom = 36.dp),
+                    modifier = gridWidthModifier.fillMaxHeight()
+                ) {
+                    itemsIndexed(displayedItems, key = { _, item -> item.id }) { _, item ->
+                        FocusableCard(
+                            item = item,
+                            onClick = {
+                                state.lastFocusTarget = FocusTarget.RowCard(
+                                    MediaCategory.NEW_ON_STREAMING_TV,
+                                    item.id
+                                )
+                                onItemClick(item)
+                            },
+                            modifier = Modifier.then(
+                                if (targetCardId == item.id) {
+                                    Modifier.focusRequester(restoreFocusRequester)
+                                } else {
+                                    Modifier
+                                }
+                            ),
+                            width = cardWidthInt,
+                            height = cardHeightInt
+                        )
+                    }
 
-                Spacer(modifier = Modifier.height(48.dp))
+                    if (state.hasMoreNewOnStreaming) {
+                        item(span = { GridItemSpan(maxLineSpan) }) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 14.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
+                            ) {
+                                if (loadError != null && !isLoadingMore) {
+                                    Text(
+                                        text = loadError ?: "",
+                                        color = CinemaRed,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                }
+
+                                if (isLoadingMore) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = CinemaGold,
+                                            modifier = Modifier.size(22.dp),
+                                            strokeWidth = 2.5.dp
+                                        )
+                                        Text(
+                                            text = "جاري تحميل المزيد...",
+                                            color = TextGray,
+                                            fontSize = 12.sp
+                                        )
+                                    }
+                                } else {
+                                    var isLoadMoreFocused by remember { mutableStateOf(false) }
+                                    Button(
+                                        onClick = {
+                                            val currentAligned = (state.newOnStreamingTv.size / columnCount) * columnCount
+                                            loadBatch(targetTotalAligned = currentAligned + itemsPerBatch)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = if (isLoadMoreFocused) CinemaGold else CinemaRed,
+                                            contentColor = if (isLoadMoreFocused) CinemaBlack else Color.White
+                                        ),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .onFocusChanged { isLoadMoreFocused = it.isFocused }
+                                            .border(
+                                                width = if (isLoadMoreFocused) 2.dp else 0.dp,
+                                                color = if (isLoadMoreFocused) FocusBorderGlow else Color.Transparent,
+                                                shape = RoundedCornerShape(8.dp)
+                                            )
+                                            .testTag("tv_shows_load_more_button")
+                                    ) {
+                                        Text(
+                                            text = "عرض المزيد من المسلسلات",
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
 }
-
-private data class TvRowSpec(
-    val category: MediaCategory,
-    val title: String,
-    val subtitle: String,
-    val items: List<TmdbItem>,
-    val icon: ImageVector,
-    val iconTint: Color
-)
