@@ -22,22 +22,60 @@ data class CountryFilterOption(
     val label: String
 )
 
+data class LanguageFilterOption(
+    val code: String,
+    val label: String
+)
+
+data class NetworkFilterOption(
+    val id: String,
+    val label: String,
+    val tvNetworkId: String? = null,
+    val watchProviderId: String? = null,
+    val watchRegion: String = "US",
+    val fallbackOriginCountry: String? = null,
+    val fallbackLanguage: String? = null
+)
+
+enum class SortOptionId {
+    LATEST,
+    MOST_WATCHED,
+    TRENDING,
+    MOST_POPULAR,
+    TOP_RATED,
+    NOW_PLAYING
+}
+
+data class SortFilterOption(
+    val id: SortOptionId,
+    val label: String,
+    val tvLabel: String = label
+) {
+    fun labelFor(isTv: Boolean): String = if (isTv) tvLabel else label
+}
+
 data class CategoryFilters(
     val genre: GenreFilterOption? = null,
     val year: YearFilterOption? = null,
-    val country: CountryFilterOption? = null
+    val country: CountryFilterOption? = null,
+    val language: LanguageFilterOption? = null,
+    val network: NetworkFilterOption? = null,
+    val sort: SortFilterOption? = null
 ) {
     val hasAnyFilter: Boolean
-        get() = genre != null || year != null || country != null
+        get() = genre != null || year != null || country != null || language != null || network != null || sort != null
 
     val activeCount: Int
-        get() = listOfNotNull(genre, year, country).size
+        get() = listOfNotNull(genre, year, country, language, network, sort).size
 
     fun filterKey(category: MediaCategory): String {
         val g = genre?.movieGenreId?.toString() ?: "all"
         val y = year?.id ?: "all"
         val c = country?.code ?: "all"
-        return "${category.name}_g:${g}_y:${y}_c:${c}"
+        val l = language?.code ?: "all"
+        val n = network?.id ?: "all"
+        val s = sort?.id?.name ?: "default"
+        return "${category.name}_g:${g}_y:${y}_c:${c}_l:${l}_n:${n}_s:${s}"
     }
 }
 
@@ -113,5 +151,63 @@ object CategoryFilterOptions {
         CountryFilterOption("NO", "النرويج"),
         CountryFilterOption("NL", "هولندا"),
         CountryFilterOption("PL", "بولندا")
+    )
+
+    val languages: List<LanguageFilterOption> = listOf(
+        LanguageFilterOption("ar", "العربية"),
+        LanguageFilterOption("en", "الإنجليزية"),
+        LanguageFilterOption("tr", "التركية"),
+        LanguageFilterOption("ko", "الكورية"),
+        LanguageFilterOption("ja", "اليابانية"),
+        LanguageFilterOption("hi", "الهندية"),
+        LanguageFilterOption("es", "الإسبانية"),
+        LanguageFilterOption("fr", "الفرنسية"),
+        LanguageFilterOption("de", "الألمانية"),
+        LanguageFilterOption("it", "الإيطالية"),
+        LanguageFilterOption("zh", "الصينية"),
+        LanguageFilterOption("ru", "الروسية"),
+        LanguageFilterOption("pt", "البرتغالية"),
+        LanguageFilterOption("fa", "الفارسية"),
+        LanguageFilterOption("sv", "السويدية"),
+        LanguageFilterOption("da", "الدنماركية"),
+        LanguageFilterOption("no", "النرويجية"),
+        LanguageFilterOption("nl", "الهولندية"),
+        LanguageFilterOption("pl", "البولندية"),
+        LanguageFilterOption("th", "التايلاندية"),
+        LanguageFilterOption("id", "الإندونيسية"),
+        LanguageFilterOption("el", "اليونانية")
+    )
+
+    val networks: List<NetworkFilterOption> = listOf(
+        NetworkFilterOption("netflix", "Netflix", tvNetworkId = "213", watchProviderId = "8", watchRegion = "US"),
+        NetworkFilterOption("prime", "Prime Video", tvNetworkId = "1024", watchProviderId = "9|119", watchRegion = "US"),
+        NetworkFilterOption("apple_tv", "Apple TV+", tvNetworkId = "2552", watchProviderId = "350", watchRegion = "US"),
+        NetworkFilterOption("hbo", "HBO", tvNetworkId = "49", watchProviderId = "1899", watchRegion = "US"),
+        NetworkFilterOption("max", "Max", tvNetworkId = "3186", watchProviderId = "1899", watchRegion = "US"),
+        NetworkFilterOption("disney_plus", "Disney+", tvNetworkId = "2739", watchProviderId = "337", watchRegion = "US"),
+        NetworkFilterOption("hulu", "Hulu", tvNetworkId = "453", watchProviderId = "15", watchRegion = "US"),
+        NetworkFilterOption("paramount_plus", "Paramount+", tvNetworkId = "4330", watchProviderId = "531", watchRegion = "US"),
+        NetworkFilterOption("peacock", "Peacock", tvNetworkId = "3353", watchProviderId = "386|387", watchRegion = "US"),
+        NetworkFilterOption("showtime", "Showtime", tvNetworkId = "67", watchProviderId = "37", watchRegion = "US"),
+        NetworkFilterOption("starz", "Starz", tvNetworkId = "318", watchProviderId = "43", watchRegion = "US"),
+        NetworkFilterOption("amc", "AMC", tvNetworkId = "174", watchProviderId = "526", watchRegion = "US"),
+        NetworkFilterOption("fx", "FX", tvNetworkId = "88", watchRegion = "US"),
+        NetworkFilterOption("abc", "ABC", tvNetworkId = "2", watchRegion = "US"),
+        NetworkFilterOption("nbc", "NBC", tvNetworkId = "6", watchRegion = "US"),
+        NetworkFilterOption("cbs", "CBS", tvNetworkId = "16", watchRegion = "US"),
+        NetworkFilterOption("fox", "FOX", tvNetworkId = "19", watchRegion = "US"),
+        NetworkFilterOption("cw", "The CW", tvNetworkId = "71", watchRegion = "US")
+    )
+
+    fun networksFor(isTv: Boolean): List<NetworkFilterOption> =
+        if (isTv) networks else networks.filter { !it.watchProviderId.isNullOrBlank() }
+
+    val sortOptions: List<SortFilterOption> = listOf(
+        SortFilterOption(SortOptionId.LATEST, "الأحدث"),
+        SortFilterOption(SortOptionId.MOST_WATCHED, "الأكثر مشاهدة"),
+        SortFilterOption(SortOptionId.TRENDING, "الأكثر رواجاً"),
+        SortFilterOption(SortOptionId.MOST_POPULAR, "الأكثر شعبية"),
+        SortFilterOption(SortOptionId.TOP_RATED, "الأعلى تقييماً"),
+        SortFilterOption(SortOptionId.NOW_PLAYING, "يعرض الآن في السينما", tvLabel = "يعرض الآن")
     )
 }

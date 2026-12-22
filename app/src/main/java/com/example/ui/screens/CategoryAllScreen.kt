@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -48,6 +48,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -96,6 +97,9 @@ fun CategoryAllScreen(
     var requestToken by remember(category) { mutableIntStateOf(0) }
     var activeLoadJob by remember(category) { mutableStateOf<Job?>(null) }
     val restoreFocusRequester = remember(state.lastFocusedItemId) { FocusRequester() }
+    val firstFilterFocusRequester = remember { FocusRequester() }
+    val firstCardFocusRequester = remember { FocusRequester() }
+    var didRequestInitialFocus by remember(category) { mutableStateOf(false) }
 
     val columnCount = 6
     val rowsPerBatch = 6
@@ -268,8 +272,9 @@ fun CategoryAllScreen(
         }
     }
 
-    // Restore focus directly to the movie/series card the user previously entered
-    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, displayedItems) {
+    // Restore focus directly to the movie/series card the user previously entered,
+    // or place focus on the first card when opening the category fresh
+    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, displayedItems.isNotEmpty()) {
         val targetId = state.lastFocusedItemId
         if (state.pendingRestore && targetId != null) {
             val targetIdx = displayedItems.indexOfFirst { it.id == targetId }
@@ -282,7 +287,13 @@ fun CategoryAllScreen(
                 withFrameNanos {}
                 runCatching { restoreFocusRequester.requestFocus() }
                 state.pendingRestore = false
+                didRequestInitialFocus = true
             }
+        } else if (!didRequestInitialFocus && displayedItems.isNotEmpty() && !state.pendingRestore && targetId == null) {
+            withFrameNanos {}
+            withFrameNanos {}
+            runCatching { firstCardFocusRequester.requestFocus() }
+            didRequestInitialFocus = true
         }
     }
 
@@ -290,11 +301,14 @@ fun CategoryAllScreen(
         (isLoadingMore || state.lastLoadedFilterKey != activeFilterKey) &&
         state.itemsList.isEmpty()
 
-    val activeFilterSummary = remember(state.filters) {
+    val activeFilterSummary = remember(state.filters, category.isTv) {
         listOfNotNull(
             state.filters.genre?.label,
             state.filters.year?.label,
-            state.filters.country?.label
+            state.filters.country?.label,
+            state.filters.language?.label,
+            state.filters.network?.label,
+            state.filters.sort?.labelFor(category.isTv)
         ).joinToString(" • ")
     }
 
@@ -393,12 +407,15 @@ fun CategoryAllScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Filter Bar: Genres / Year / Country
+        // Filter Bar: Genres / Year / Country / Language / Sort
         CategoryFilterBar(
             filters = state.filters,
+            isTv = category.isTv,
             onFiltersChanged = { newFilters ->
                 state.filters = newFilters
-            }
+            },
+            firstFilterFocusRequester = firstFilterFocusRequester,
+            downFocusRequester = if (displayedItems.isNotEmpty()) firstCardFocusRequester else null
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -508,18 +525,32 @@ fun CategoryAllScreen(
                     contentPadding = PaddingValues(bottom = 36.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    items(displayedItems, key = { it.id }) { item ->
+                    itemsIndexed(displayedItems, key = { _, item -> item.id }) { index, item ->
                         FocusableCard(
                             item = item,
                             onClick = {
                                 state.lastFocusedItemId = item.id
                                 onItemClick(item)
                             },
-                            modifier = if (state.lastFocusedItemId == item.id) {
-                                Modifier.focusRequester(restoreFocusRequester)
-                            } else {
-                                Modifier
-                            },
+                            modifier = Modifier
+                                .then(
+                                    if (index == 0) Modifier.focusRequester(firstCardFocusRequester)
+                                    else Modifier
+                                )
+                                .then(
+                                    if (state.lastFocusedItemId == item.id) {
+                                        Modifier.focusRequester(restoreFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(
+                                    if (index < activeCols) {
+                                        Modifier.focusProperties { up = firstFilterFocusRequester }
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                             width = cardWidthInt,
                             height = cardHeightInt
                         )

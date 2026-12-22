@@ -22,13 +22,16 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Category
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Public
+import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -37,13 +40,18 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -67,11 +75,15 @@ import com.example.ui.theme.CinemaSurfaceVariant
 import com.example.ui.theme.FocusBorderGlow
 import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
+import kotlinx.coroutines.delay
 
 private enum class ActiveFilterDialog {
     GENRE,
     YEAR,
-    COUNTRY
+    COUNTRY,
+    LANGUAGE,
+    NETWORK,
+    SORT
 }
 
 private data class FilterOptionItem(
@@ -82,8 +94,11 @@ private data class FilterOptionItem(
 @Composable
 fun CategoryFilterBar(
     filters: CategoryFilters,
+    isTv: Boolean,
     onFiltersChanged: (CategoryFilters) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    firstFilterFocusRequester: FocusRequester = remember { FocusRequester() },
+    downFocusRequester: FocusRequester? = null
 ) {
     var openDialog by remember { mutableStateOf<ActiveFilterDialog?>(null) }
 
@@ -130,7 +145,12 @@ fun CategoryFilterBar(
                         title = "الفئات",
                         selectedLabel = filters.genre?.label,
                         onClick = { openDialog = ActiveFilterDialog.GENRE },
-                        testTag = "filter_genre_button"
+                        testTag = "filter_genre_button",
+                        modifier = Modifier
+                            .focusRequester(firstFilterFocusRequester)
+                            .focusProperties {
+                                if (downFocusRequester != null) down = downFocusRequester
+                            }
                     )
                 }
 
@@ -140,7 +160,10 @@ fun CategoryFilterBar(
                         title = "السنة",
                         selectedLabel = filters.year?.label,
                         onClick = { openDialog = ActiveFilterDialog.YEAR },
-                        testTag = "filter_year_button"
+                        testTag = "filter_year_button",
+                        modifier = Modifier.focusProperties {
+                            if (downFocusRequester != null) down = downFocusRequester
+                        }
                     )
                 }
 
@@ -150,14 +173,59 @@ fun CategoryFilterBar(
                         title = "البلاد",
                         selectedLabel = filters.country?.label,
                         onClick = { openDialog = ActiveFilterDialog.COUNTRY },
-                        testTag = "filter_country_button"
+                        testTag = "filter_country_button",
+                        modifier = Modifier.focusProperties {
+                            if (downFocusRequester != null) down = downFocusRequester
+                        }
+                    )
+                }
+
+                item(key = "language") {
+                    FilterSelectorChip(
+                        icon = Icons.Default.Translate,
+                        title = "اللغة",
+                        selectedLabel = filters.language?.label,
+                        onClick = { openDialog = ActiveFilterDialog.LANGUAGE },
+                        testTag = "filter_language_button",
+                        modifier = Modifier.focusProperties {
+                            if (downFocusRequester != null) down = downFocusRequester
+                        }
+                    )
+                }
+
+                item(key = "network") {
+                    FilterSelectorChip(
+                        icon = Icons.Default.LiveTv,
+                        title = "الشبكات",
+                        selectedLabel = filters.network?.label,
+                        onClick = { openDialog = ActiveFilterDialog.NETWORK },
+                        testTag = "filter_network_button",
+                        modifier = Modifier.focusProperties {
+                            if (downFocusRequester != null) down = downFocusRequester
+                        }
+                    )
+                }
+
+                item(key = "sort") {
+                    FilterSelectorChip(
+                        icon = Icons.AutoMirrored.Filled.Sort,
+                        title = "الترتيب",
+                        selectedLabel = filters.sort?.labelFor(isTv),
+                        onClick = { openDialog = ActiveFilterDialog.SORT },
+                        testTag = "filter_sort_button",
+                        modifier = Modifier.focusProperties {
+                            if (downFocusRequester != null) down = downFocusRequester
+                        }
                     )
                 }
 
                 if (filters.hasAnyFilter) {
                     item(key = "clear") {
                         ClearFiltersChip(
-                            onClick = { onFiltersChanged(CategoryFilters()) }
+                            onClick = { onFiltersChanged(CategoryFilters()) },
+                            modifier = Modifier.focusProperties {
+                                if (downFocusRequester != null) down = downFocusRequester
+                            }
                         )
                     }
                 }
@@ -223,6 +291,64 @@ fun CategoryFilterBar(
             )
         }
 
+        ActiveFilterDialog.LANGUAGE -> {
+            val options = remember {
+                CategoryFilterOptions.languages.map { FilterOptionItem(it.code, it.label) }
+            }
+            FilterPickerDialog(
+                title = "اختر اللغة",
+                icon = Icons.Default.Translate,
+                options = options,
+                selectedId = filters.language?.code,
+                onSelect = { selectedId ->
+                    val language = CategoryFilterOptions.languages.firstOrNull { it.code == selectedId }
+                    onFiltersChanged(filters.copy(language = language))
+                    openDialog = null
+                },
+                onDismiss = { openDialog = null },
+                dialogTestTag = "language_filter_dialog"
+            )
+        }
+
+        ActiveFilterDialog.NETWORK -> {
+            val networkList = remember(isTv) { CategoryFilterOptions.networksFor(isTv) }
+            val options = remember(networkList) {
+                networkList.map { FilterOptionItem(it.id, it.label) }
+            }
+            FilterPickerDialog(
+                title = "اختر الشبكة",
+                icon = Icons.Default.LiveTv,
+                options = options,
+                selectedId = filters.network?.id,
+                onSelect = { selectedId ->
+                    val network = networkList.firstOrNull { it.id == selectedId }
+                    onFiltersChanged(filters.copy(network = network))
+                    openDialog = null
+                },
+                onDismiss = { openDialog = null },
+                dialogTestTag = "network_filter_dialog"
+            )
+        }
+
+        ActiveFilterDialog.SORT -> {
+            val options = remember(isTv) {
+                CategoryFilterOptions.sortOptions.map { FilterOptionItem(it.id.name, it.labelFor(isTv)) }
+            }
+            FilterPickerDialog(
+                title = "الترتيب على حسب",
+                icon = Icons.AutoMirrored.Filled.Sort,
+                options = options,
+                selectedId = filters.sort?.id?.name,
+                onSelect = { selectedId ->
+                    val sort = CategoryFilterOptions.sortOptions.firstOrNull { it.id.name == selectedId }
+                    onFiltersChanged(filters.copy(sort = sort))
+                    openDialog = null
+                },
+                onDismiss = { openDialog = null },
+                dialogTestTag = "sort_filter_dialog"
+            )
+        }
+
         null -> Unit
     }
 }
@@ -233,7 +359,8 @@ private fun FilterSelectorChip(
     title: String,
     selectedLabel: String?,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val isActive = selectedLabel != null
@@ -256,7 +383,7 @@ private fun FilterSelectorChip(
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = 48.dp)
             .padding(vertical = 4.dp)
@@ -299,13 +426,14 @@ private fun FilterSelectorChip(
 
 @Composable
 private fun ClearFiltersChip(
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier
+        modifier = modifier
             .minimumInteractiveComponentSize()
             .heightIn(min = 48.dp)
             .padding(vertical = 4.dp)
@@ -348,6 +476,19 @@ private fun FilterPickerDialog(
     onDismiss: () -> Unit,
     dialogTestTag: String
 ) {
+    val allOptionFocusRequester = remember { FocusRequester() }
+    var allReceivedFocus by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        withFrameNanos {}
+        withFrameNanos {}
+        runCatching { allOptionFocusRequester.requestFocus() }
+        delay(80)
+        if (!allReceivedFocus) {
+            runCatching { allOptionFocusRequester.requestFocus() }
+        }
+    }
+
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -414,7 +555,8 @@ private fun FilterPickerDialog(
                             .heightIn(max = 360.dp)
                     ) {
                         items(allItems, key = { it.id.ifEmpty { "all_option" } }) { option ->
-                            val isSelected = if (option.id.isEmpty()) {
+                            val isAllOption = option.id.isEmpty()
+                            val isSelected = if (isAllOption) {
                                 selectedId == null
                             } else {
                                 option.id == selectedId
@@ -423,7 +565,17 @@ private fun FilterPickerDialog(
                                 label = option.label,
                                 isSelected = isSelected,
                                 onClick = { onSelect(option.id.ifEmpty { null }) },
-                                testTag = "filter_option_${option.id.ifEmpty { "all" }}"
+                                testTag = "filter_option_${option.id.ifEmpty { "all" }}",
+                                modifier = if (isAllOption) {
+                                    Modifier.focusRequester(allOptionFocusRequester)
+                                } else {
+                                    Modifier
+                                },
+                                onFocusGained = if (isAllOption) {
+                                    { allReceivedFocus = true }
+                                } else {
+                                    {}
+                                }
                             )
                         }
                     }
@@ -438,7 +590,9 @@ private fun FilterOptionTile(
     label: String,
     isSelected: Boolean,
     onClick: () -> Unit,
-    testTag: String
+    testTag: String,
+    modifier: Modifier = Modifier,
+    onFocusGained: () -> Unit = {}
 ) {
     var isFocused by remember { mutableStateOf(false) }
 
@@ -461,7 +615,7 @@ private fun FilterOptionTile(
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
             .heightIn(min = 48.dp)
@@ -472,7 +626,10 @@ private fun FilterOptionTile(
                 color = borderColor,
                 shape = RoundedCornerShape(10.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged {
+                isFocused = it.isFocused
+                if (it.isFocused) onFocusGained()
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp)
             .testTag(testTag)

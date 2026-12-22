@@ -83,7 +83,7 @@ interface TmdbApiService {
         @Query("page") page: Int = 1
     ): TmdbResponse
 
-    // تصفية الأفلام (الفئة، السنة، البلد)
+    // تصفية الأفلام (الفئة، السنة، البلد، اللغة، الترتيب)
     @GET("discover/movie")
     suspend fun discoverMovies(
         @Query("language") language: String = "ar-SA",
@@ -94,6 +94,7 @@ interface TmdbApiService {
         @Query("primary_release_date.gte") primaryReleaseDateGte: String? = null,
         @Query("primary_release_date.lte") primaryReleaseDateLte: String? = null,
         @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("with_original_language") withOriginalLanguage: String? = null,
         @Query("with_watch_providers") withWatchProviders: String? = null,
         @Query("watch_region") watchRegion: String? = null,
         @Query("with_watch_monetization_types") withWatchMonetizationTypes: String? = null,
@@ -101,7 +102,7 @@ interface TmdbApiService {
         @Query("vote_count.gte") voteCountGte: Int? = null
     ): TmdbResponse
 
-    // تصفية المسلسلات (الفئة، السنة، البلد)
+    // تصفية المسلسلات (الفئة، السنة، البلد، اللغة، الشبكة، الترتيب)
     @GET("discover/tv")
     suspend fun discoverTv(
         @Query("language") language: String = "ar-SA",
@@ -114,7 +115,25 @@ interface TmdbApiService {
         @Query("air_date.gte") airDateGte: String? = null,
         @Query("air_date.lte") airDateLte: String? = null,
         @Query("with_origin_country") withOriginCountry: String? = null,
+        @Query("with_original_language") withOriginalLanguage: String? = null,
+        @Query("with_networks") withNetworks: String? = null,
+        @Query("with_watch_providers") withWatchProviders: String? = null,
+        @Query("watch_region") watchRegion: String? = null,
         @Query("vote_count.gte") voteCountGte: Int? = null
+    ): TmdbResponse
+
+    // الأكثر رواجاً (أفلام)
+    @GET("trending/movie/week")
+    suspend fun getTrendingMovies(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1
+    ): TmdbResponse
+
+    // الأكثر رواجاً (مسلسلات)
+    @GET("trending/tv/week")
+    suspend fun getTrendingTv(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1
     ): TmdbResponse
 
     // البحث المتعدد

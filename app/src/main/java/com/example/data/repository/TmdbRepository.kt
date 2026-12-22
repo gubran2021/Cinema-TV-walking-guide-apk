@@ -5,6 +5,7 @@ import com.example.data.api.TmdbClient
 import com.example.data.model.CategoryFilters
 import com.example.data.model.MediaCategory
 import com.example.data.model.MovieDetails
+import com.example.data.model.SortOptionId
 import com.example.data.model.TmdbItem
 import com.example.data.model.TvDetails
 import com.example.data.model.TvSeasonDetails
@@ -109,88 +110,219 @@ class TmdbRepository(
                 val dateFormat = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                 val now = Date()
                 val today = dateFormat.format(now)
+                val fourteenDaysAgo = dateFormat.format(Date(now.time - 14L * 24L * 60L * 60L * 1000L))
                 val thirtyDaysAgo = dateFormat.format(Date(now.time - 30L * 24L * 60L * 60L * 1000L))
+                val sixtyDaysAgo = dateFormat.format(Date(now.time - 60L * 24L * 60L * 60L * 1000L))
+                val sixMonthsAgo = dateFormat.format(Date(now.time - 180L * 24L * 60L * 60L * 1000L))
+
                 val year = filters.year
                 val countryCode = filters.country?.code
+                val languageCode = filters.language?.code
+                val selectedNetwork = filters.network
+                val sortId = filters.sort?.id
+                val hasNarrowingFilters = filters.genre != null || year != null || countryCode != null || languageCode != null || selectedNetwork != null
 
                 if (category.isTv) {
+                    val isGeneralCategory = category != MediaCategory.TOP_RATED_TV
+                    if (sortId == SortOptionId.TRENDING && !hasNarrowingFilters && isGeneralCategory) {
+                        val res = api.getTrendingTv(language = "ar-SA", page = page)
+                        return@withContext cleanResults(res.results, isTv = true)
+                    }
+
                     val primaryGenre = if (useTvGenreFallback && !filters.genre?.tvFallbackGenres.isNullOrBlank()) {
                         filters.genre?.tvFallbackGenres
                     } else {
                         filters.genre?.tvGenreId?.toString()
                     }
-                    val sortBy = when (category) {
-                        MediaCategory.NEW_SERIES_TV -> "first_air_date.desc"
-                        MediaCategory.TOP_RATED_TV -> "vote_average.desc"
-                        else -> "popularity.desc"
+                    val sortBy = when (sortId) {
+                        SortOptionId.LATEST -> "first_air_date.desc"
+                        SortOptionId.MOST_WATCHED -> "vote_count.desc"
+                        SortOptionId.TRENDING -> "popularity.desc"
+                        SortOptionId.MOST_POPULAR -> "popularity.desc"
+                        SortOptionId.TOP_RATED -> "vote_average.desc"
+                        SortOptionId.NOW_PLAYING -> "popularity.desc"
+                        null -> when (category) {
+                            MediaCategory.NEW_SERIES_TV -> "first_air_date.desc"
+                            MediaCategory.TOP_RATED_TV -> "vote_average.desc"
+                            else -> "popularity.desc"
+                        }
                     }
-                    val airDateGte = if (category == MediaCategory.AIRING_TODAY_TV && year == null && countryCode == null) thirtyDaysAgo else null
-                    val airDateLte = if (category == MediaCategory.AIRING_TODAY_TV && year == null && countryCode == null) today else null
-                    val firstAirDateGte = year?.startDate
-                    val firstAirDateLte = when {
-                        year?.endDate != null -> year.endDate
-                        category == MediaCategory.NEW_SERIES_TV && year == null -> today
+                    val airDateGte = when {
+                        sortId == SortOptionId.NOW_PLAYING && year == null -> fourteenDaysAgo
+                        sortId == null && category == MediaCategory.AIRING_TODAY_TV && !hasNarrowingFilters -> thirtyDaysAgo
                         else -> null
                     }
-                    val voteCountGte = if (category == MediaCategory.TOP_RATED_TV) {
-                        if (year == null && countryCode == null) 150 else 20
-                    } else null
+                    val airDateLte = when {
+                        sortId == SortOptionId.NOW_PLAYING && year == null -> today
+                        sortId == null && category == MediaCategory.AIRING_TODAY_TV && !hasNarrowingFilters -> today
+                        else -> null
+                    }
+                    val firstAirDateGte = when {
+                        year?.startDate != null -> year.startDate
+                        sortId == SortOptionId.TRENDING && year == null && hasNarrowingFilters -> sixMonthsAgo
+                        else -> null
+                    }
+                    val firstAirDateLte = when {
+                        year?.endDate != null -> year.endDate
+                        sortId == SortOptionId.LATEST && year == null -> today
+                        sortId == SortOptionId.TRENDING && year == null && hasNarrowingFilters -> today
+                        sortId == null && category == MediaCategory.NEW_SERIES_TV && year == null -> today
+                        else -> null
+                    }
+                    val voteCountGte = when {
+                        sortId == SortOptionId.TOP_RATED -> if (hasNarrowingFilters) 20 else 200
+                        sortId == null && category == MediaCategory.TOP_RATED_TV -> if (hasNarrowingFilters) 20 else 150
+                        else -> null
+                    }
 
-                    val res = api.discoverTv(
-                        language = "ar-SA",
-                        page = page,
-                        sortBy = sortBy,
-                        withGenres = primaryGenre,
-                        firstAirDateYear = year?.exactYear,
-                        firstAirDateGte = firstAirDateGte,
-                        firstAirDateLte = firstAirDateLte,
-                        airDateGte = airDateGte,
-                        airDateLte = airDateLte,
-                        withOriginCountry = countryCode,
-                        voteCountGte = voteCountGte
-                    )
-                    cleanResults(res.results, isTv = true)
+                    suspend fun callTv(
+                        lang: String = "ar-SA",
+                        networks: String? = selectedNetwork?.tvNetworkId,
+                        providers: String? = null,
+                        region: String? = null,
+                        originCountry: String? = countryCode,
+                        originalLang: String? = languageCode
+                    ): List<TmdbItem> {
+                        val res = api.discoverTv(
+                            language = lang,
+                            page = page,
+                            sortBy = sortBy,
+                            withGenres = primaryGenre,
+                            firstAirDateYear = year?.exactYear,
+                            firstAirDateGte = firstAirDateGte,
+                            firstAirDateLte = firstAirDateLte,
+                            airDateGte = airDateGte,
+                            airDateLte = airDateLte,
+                            withOriginCountry = originCountry,
+                            withOriginalLanguage = originalLang,
+                            withNetworks = networks,
+                            withWatchProviders = providers,
+                            watchRegion = region,
+                            voteCountGte = voteCountGte
+                        )
+                        return cleanResults(res.results, isTv = true)
+                    }
+
+                    var items = callTv()
+                    if (selectedNetwork != null && items.isEmpty() && page == 1) {
+                        if (!selectedNetwork.watchProviderId.isNullOrBlank()) {
+                            items = callTv(
+                                networks = null,
+                                providers = selectedNetwork.watchProviderId,
+                                region = selectedNetwork.watchRegion
+                            )
+                        }
+                        if (items.isEmpty() && !selectedNetwork.tvNetworkId.isNullOrBlank()) {
+                            items = callTv(lang = "en-US", networks = selectedNetwork.tvNetworkId)
+                        }
+                        if (items.isEmpty() && countryCode == null && !selectedNetwork.fallbackOriginCountry.isNullOrBlank()) {
+                            items = callTv(
+                                networks = null,
+                                originCountry = selectedNetwork.fallbackOriginCountry,
+                                originalLang = languageCode ?: selectedNetwork.fallbackLanguage
+                            )
+                        }
+                    }
+                    items
                 } else {
+                    val isPlatformCategory = category == MediaCategory.NETFLIX_MOVIES ||
+                        category == MediaCategory.AMAZON_MOVIES ||
+                        category == MediaCategory.EXCLUSIVE_MOVIES
+
+                    if (sortId == SortOptionId.TRENDING && !hasNarrowingFilters && !isPlatformCategory) {
+                        val res = api.getTrendingMovies(language = "ar-SA", page = page)
+                        return@withContext cleanResults(res.results, isTv = false)
+                    }
+
                     val withGenres = filters.genre?.movieGenreId?.toString()
-                    val providers = when (category) {
+                    val providers = selectedNetwork?.watchProviderId ?: when (category) {
                         MediaCategory.NETFLIX_MOVIES -> "8"
                         MediaCategory.AMAZON_MOVIES -> "9|119"
                         else -> null
                     }
-                    val watchRegion = when (category) {
+                    val watchRegion = selectedNetwork?.watchRegion ?: when (category) {
                         MediaCategory.EXCLUSIVE_MOVIES,
                         MediaCategory.NETFLIX_MOVIES,
                         MediaCategory.AMAZON_MOVIES -> "US"
                         else -> null
                     }
-                    val monetizationTypes = if (category == MediaCategory.EXCLUSIVE_MOVIES) {
+                    val monetizationTypes = if (selectedNetwork == null && category == MediaCategory.EXCLUSIVE_MOVIES) {
                         "flatrate|free|ads|rent|buy"
                     } else null
-                    val withReleaseType = if (category == MediaCategory.NOW_PLAYING_MOVIES && year == null) {
-                        "2|3"
-                    } else null
-                    val releaseDateGte = year?.startDate
-                    val releaseDateLte = when {
-                        year?.endDate != null -> year.endDate
-                        category == MediaCategory.NOW_PLAYING_MOVIES && year == null -> today
+                    val sortBy = when (sortId) {
+                        SortOptionId.LATEST -> "primary_release_date.desc"
+                        SortOptionId.MOST_WATCHED -> "vote_count.desc"
+                        SortOptionId.TRENDING -> "popularity.desc"
+                        SortOptionId.MOST_POPULAR -> "popularity.desc"
+                        SortOptionId.TOP_RATED -> "vote_average.desc"
+                        SortOptionId.NOW_PLAYING -> "popularity.desc"
+                        null -> "popularity.desc"
+                    }
+                    val withReleaseType = when {
+                        sortId == SortOptionId.NOW_PLAYING -> "2|3"
+                        sortId == null && category == MediaCategory.NOW_PLAYING_MOVIES && year == null && selectedNetwork == null -> "2|3"
                         else -> null
                     }
+                    val releaseDateGte = when {
+                        year?.startDate != null -> year.startDate
+                        sortId == SortOptionId.NOW_PLAYING && year == null -> sixtyDaysAgo
+                        sortId == SortOptionId.TRENDING && year == null && hasNarrowingFilters -> sixMonthsAgo
+                        else -> null
+                    }
+                    val releaseDateLte = when {
+                        year?.endDate != null -> year.endDate
+                        sortId == SortOptionId.NOW_PLAYING && year == null -> today
+                        sortId == SortOptionId.LATEST && year == null -> today
+                        sortId == SortOptionId.TRENDING && year == null && hasNarrowingFilters -> today
+                        sortId == null && category == MediaCategory.NOW_PLAYING_MOVIES && year == null && selectedNetwork == null -> today
+                        else -> null
+                    }
+                    val voteCountGte = if (sortId == SortOptionId.TOP_RATED) {
+                        if (hasNarrowingFilters) 30 else 250
+                    } else null
 
-                    val res = api.discoverMovies(
-                        language = "ar-SA",
-                        page = page,
-                        sortBy = "popularity.desc",
-                        withGenres = withGenres,
-                        primaryReleaseYear = year?.exactYear,
-                        primaryReleaseDateGte = releaseDateGte,
-                        primaryReleaseDateLte = releaseDateLte,
-                        withOriginCountry = countryCode,
-                        withWatchProviders = providers,
-                        watchRegion = watchRegion,
-                        withWatchMonetizationTypes = monetizationTypes,
-                        withReleaseType = withReleaseType
-                    )
-                    cleanResults(res.results, isTv = false)
+                    suspend fun callMovies(
+                        lang: String = "ar-SA",
+                        activeProviders: String? = providers,
+                        activeRegion: String? = watchRegion,
+                        originCountry: String? = countryCode,
+                        originalLang: String? = languageCode
+                    ): List<TmdbItem> {
+                        val res = api.discoverMovies(
+                            language = lang,
+                            page = page,
+                            sortBy = sortBy,
+                            withGenres = withGenres,
+                            primaryReleaseYear = year?.exactYear,
+                            primaryReleaseDateGte = releaseDateGte,
+                            primaryReleaseDateLte = releaseDateLte,
+                            withOriginCountry = originCountry,
+                            withOriginalLanguage = originalLang,
+                            withWatchProviders = activeProviders,
+                            watchRegion = activeRegion,
+                            withWatchMonetizationTypes = monetizationTypes,
+                            withReleaseType = withReleaseType,
+                            voteCountGte = voteCountGte
+                        )
+                        return cleanResults(res.results, isTv = false)
+                    }
+
+                    var items = callMovies()
+                    if (selectedNetwork != null && items.isEmpty() && page == 1) {
+                        items = callMovies(lang = "en-US")
+                        if (items.isEmpty() && selectedNetwork.watchRegion != "US" && !selectedNetwork.watchProviderId.isNullOrBlank()) {
+                            items = callMovies(activeProviders = selectedNetwork.watchProviderId, activeRegion = "US")
+                        }
+                        if (items.isEmpty() && countryCode == null && !selectedNetwork.fallbackOriginCountry.isNullOrBlank()) {
+                            items = callMovies(
+                                activeProviders = null,
+                                activeRegion = null,
+                                originCountry = selectedNetwork.fallbackOriginCountry,
+                                originalLang = languageCode ?: selectedNetwork.fallbackLanguage
+                            )
+                        }
+                    }
+                    items
                 }
             })
         } catch (e: CancellationException) {
@@ -235,7 +367,8 @@ class TmdbRepository(
 
     private fun cleanResults(items: List<TmdbItem>, isTv: Boolean): List<TmdbItem> {
         return items
-            .filter { it.posterPath != null || it.backdropPath != null }
+            .filter { !it.posterPath.isNullOrBlank() || !it.backdropPath.isNullOrBlank() }
+            .sortedByDescending { !it.posterPath.isNullOrBlank() }
             .map { item ->
                 if (isTv && item.mediaType == null) item.copy(mediaType = "tv")
                 else if (!isTv && item.mediaType == null) item.copy(mediaType = "movie")
