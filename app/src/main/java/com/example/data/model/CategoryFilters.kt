@@ -54,7 +54,13 @@ data class SortFilterOption(
     fun labelFor(isTv: Boolean): String = if (isTv) tvLabel else label
 }
 
+enum class MediaTypeFilter(val id: String, val label: String) {
+    MOVIES("movies", "الأفلام"),
+    TV_SHOWS("tv", "المسلسلات")
+}
+
 data class CategoryFilters(
+    val mediaType: MediaTypeFilter? = null,
     val genre: GenreFilterOption? = null,
     val year: YearFilterOption? = null,
     val country: CountryFilterOption? = null,
@@ -63,23 +69,35 @@ data class CategoryFilters(
     val sort: SortFilterOption? = null
 ) {
     val hasAnyFilter: Boolean
-        get() = genre != null || year != null || country != null || language != null || network != null || sort != null
+        get() = mediaType != null || genre != null || year != null || country != null || language != null || network != null || sort != null
 
     val activeCount: Int
-        get() = listOfNotNull(genre, year, country, language, network, sort).size
+        get() = listOfNotNull(mediaType, genre, year, country, language, network, sort).size
+
+    fun effectiveIsTv(category: MediaCategory): Boolean = when (mediaType) {
+        MediaTypeFilter.MOVIES -> false
+        MediaTypeFilter.TV_SHOWS -> true
+        null -> category.isTv
+    }
 
     fun filterKey(category: MediaCategory): String {
+        val m = mediaType?.id ?: "all"
         val g = genre?.movieGenreId?.toString() ?: "all"
         val y = year?.id ?: "all"
         val c = country?.code ?: "all"
         val l = language?.code ?: "all"
         val n = network?.id ?: "all"
         val s = sort?.id?.name ?: "default"
-        return "${category.name}_g:${g}_y:${y}_c:${c}_l:${l}_n:${n}_s:${s}"
+        return "${category.name}_m:${m}_g:${g}_y:${y}_c:${c}_l:${l}_n:${n}_s:${s}"
     }
 }
 
 object CategoryFilterOptions {
+
+    val mediaTypes: List<MediaTypeFilter> = listOf(
+        MediaTypeFilter.MOVIES,
+        MediaTypeFilter.TV_SHOWS
+    )
 
     val genres: List<GenreFilterOption> = listOf(
         GenreFilterOption(878, "خيال علمي", tvGenreId = 10765),

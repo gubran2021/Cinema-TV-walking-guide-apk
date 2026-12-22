@@ -120,9 +120,10 @@ class TmdbRepository(
                 val languageCode = filters.language?.code
                 val selectedNetwork = filters.network
                 val sortId = filters.sort?.id
+                val effectiveIsTv = filters.effectiveIsTv(category)
                 val hasNarrowingFilters = filters.genre != null || year != null || countryCode != null || languageCode != null || selectedNetwork != null
 
-                if (category.isTv) {
+                if (effectiveIsTv) {
                     val isGeneralCategory = category != MediaCategory.TOP_RATED_TV
                     if (sortId == SortOptionId.TRENDING && !hasNarrowingFilters && isGeneralCategory) {
                         val res = api.getTrendingTv(language = "ar-SA", page = page)
@@ -175,9 +176,15 @@ class TmdbRepository(
                         else -> null
                     }
 
+                    val effectiveTvNetwork = selectedNetwork?.tvNetworkId ?: when (category) {
+                        MediaCategory.NETFLIX_MOVIES -> "213"
+                        MediaCategory.AMAZON_MOVIES -> "1024"
+                        else -> null
+                    }
+
                     suspend fun callTv(
                         lang: String = "ar-SA",
-                        networks: String? = selectedNetwork?.tvNetworkId,
+                        networks: String? = effectiveTvNetwork,
                         providers: String? = null,
                         region: String? = null,
                         originCountry: String? = countryCode,
@@ -256,11 +263,15 @@ class TmdbRepository(
                         SortOptionId.MOST_POPULAR -> "popularity.desc"
                         SortOptionId.TOP_RATED -> "vote_average.desc"
                         SortOptionId.NOW_PLAYING -> "popularity.desc"
-                        null -> "popularity.desc"
+                        null -> when (category) {
+                            MediaCategory.NEW_SERIES_TV -> "primary_release_date.desc"
+                            MediaCategory.TOP_RATED_TV -> "vote_average.desc"
+                            else -> "popularity.desc"
+                        }
                     }
                     val withReleaseType = when {
                         sortId == SortOptionId.NOW_PLAYING -> "2|3"
-                        sortId == null && category == MediaCategory.NOW_PLAYING_MOVIES && year == null && selectedNetwork == null -> "2|3"
+                        sortId == null && (category == MediaCategory.NOW_PLAYING_MOVIES || category == MediaCategory.AIRING_TODAY_TV) && year == null && selectedNetwork == null -> "2|3"
                         else -> null
                     }
                     val releaseDateGte = when {
@@ -274,12 +285,14 @@ class TmdbRepository(
                         sortId == SortOptionId.NOW_PLAYING && year == null -> today
                         sortId == SortOptionId.LATEST && year == null -> today
                         sortId == SortOptionId.TRENDING && year == null && hasNarrowingFilters -> today
-                        sortId == null && category == MediaCategory.NOW_PLAYING_MOVIES && year == null && selectedNetwork == null -> today
+                        sortId == null && (category == MediaCategory.NOW_PLAYING_MOVIES || category == MediaCategory.AIRING_TODAY_TV || category == MediaCategory.NEW_SERIES_TV) && year == null && selectedNetwork == null -> today
                         else -> null
                     }
-                    val voteCountGte = if (sortId == SortOptionId.TOP_RATED) {
-                        if (hasNarrowingFilters) 30 else 250
-                    } else null
+                    val voteCountGte = when {
+                        sortId == SortOptionId.TOP_RATED -> if (hasNarrowingFilters) 30 else 250
+                        sortId == null && category == MediaCategory.TOP_RATED_TV -> if (hasNarrowingFilters) 30 else 200
+                        else -> null
+                    }
 
                     suspend fun callMovies(
                         lang: String = "ar-SA",

@@ -105,6 +105,7 @@ fun CategoryAllScreen(
     val rowsPerBatch = 6
     val itemsPerBatch = columnCount * rowsPerBatch // 36 items = 6 full rows of 6
     val activeFilterKey = state.filters.filterKey(category)
+    val effectiveIsTv = state.filters.effectiveIsTv(category)
 
     fun startLoad(
         targetTotalAligned: Int,
@@ -144,7 +145,7 @@ fun CategoryAllScreen(
                     if (myToken != requestToken) return@launch
 
                     // Automatic fallback for TV genres (e.g., Horror/Thriller/History) when primary ID is empty
-                    if (category.isTv && nextPage == 1 && !state.useTvGenreFallback &&
+                    if (expectedFilters.effectiveIsTv(category) && nextPage == 1 && !state.useTvGenreFallback &&
                         result.isSuccess && result.getOrDefault(emptyList()).isEmpty() &&
                         !expectedFilters.genre?.tvFallbackGenres.isNullOrBlank()
                     ) {
@@ -301,14 +302,15 @@ fun CategoryAllScreen(
         (isLoadingMore || state.lastLoadedFilterKey != activeFilterKey) &&
         state.itemsList.isEmpty()
 
-    val activeFilterSummary = remember(state.filters, category.isTv) {
+    val activeFilterSummary = remember(state.filters, effectiveIsTv) {
         listOfNotNull(
+            state.filters.mediaType?.label,
             state.filters.genre?.label,
             state.filters.year?.label,
             state.filters.country?.label,
             state.filters.language?.label,
             state.filters.network?.label,
-            state.filters.sort?.labelFor(category.isTv)
+            state.filters.sort?.labelFor(effectiveIsTv)
         ).joinToString(" • ")
     }
 
@@ -356,7 +358,7 @@ fun CategoryAllScreen(
             Spacer(modifier = Modifier.width(12.dp))
 
             Icon(
-                imageVector = if (category.isTv) Icons.Default.Tv else Icons.Default.Movie,
+                imageVector = if (effectiveIsTv) Icons.Default.Tv else Icons.Default.Movie,
                 contentDescription = null,
                 tint = CinemaGold,
                 modifier = Modifier.size(22.dp)
@@ -376,7 +378,7 @@ fun CategoryAllScreen(
                 Text(
                     text = if (activeFilterSummary.isNotBlank()) {
                         "تصفية: $activeFilterSummary"
-                    } else if (category.isTv) {
+                    } else if (effectiveIsTv) {
                         "عرض كل المسلسلات في هذا القسم"
                     } else {
                         "عرض كل الأفلام في هذا القسم"
@@ -407,10 +409,10 @@ fun CategoryAllScreen(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        // Filter Bar: Genres / Year / Country / Language / Sort
+        // Filter Bar: Media Type / Genres / Year / Country / Language / Networks / Sort
         CategoryFilterBar(
             filters = state.filters,
-            isTv = category.isTv,
+            isTv = effectiveIsTv,
             onFiltersChanged = { newFilters ->
                 state.filters = newFilters
             },
@@ -615,7 +617,7 @@ fun CategoryAllScreen(
                                             .testTag("category_all_load_more")
                                     ) {
                                         Text(
-                                            text = if (category.isTv) "عرض المزيد من المسلسلات" else "عرض المزيد من الأفلام",
+                                            text = if (effectiveIsTv) "عرض المزيد من المسلسلات" else "عرض المزيد من الأفلام",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
                                         )

@@ -180,7 +180,7 @@ fun TvShowsScreen(
                             state.lastFocusTarget = FocusTarget.HeroAction("fav")
                             onToggleFavorite(heroItem)
                         },
-                        downFocusRequester = seeAllRequesters.firstOrNull(),
+                        downFocusRequester = cardsRequesters.firstOrNull(),
                         playFocusRequester = heroPlayRequester,
                         serversFocusRequester = heroServersRequester,
                         detailsFocusRequester = heroDetailsRequester,
@@ -208,8 +208,8 @@ fun TvShowsScreen(
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromSeeAllFocusRequester = if (index > 0) cardsRequesters[index - 1] else null,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) seeAllRequesters[index + 1] else null,
+                        upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else heroPlayRequester,
+                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
                         listState = state.rowListState(row.category),
                         restoreFocusItemId = rowCardTargetId,
                         restoreSeeAll = rowSeeAllTarget,

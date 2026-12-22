@@ -1,7 +1,8 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -9,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -18,12 +20,14 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -35,10 +39,12 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -49,10 +55,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.TmdbItem
-import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaGold
-import com.example.ui.theme.CinemaSurfaceVariant
-import com.example.ui.theme.FocusBorderGlow
 import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
 
@@ -68,7 +71,7 @@ fun MediaRow(
     onSeeAllClick: (() -> Unit)? = null,
     seeAllFocusRequester: FocusRequester = remember { FocusRequester() },
     cardsFocusRequester: FocusRequester = remember { FocusRequester() },
-    upFromSeeAllFocusRequester: FocusRequester? = null,
+    upFromCardsFocusRequester: FocusRequester? = null,
     downFromCardsFocusRequester: FocusRequester? = null,
     listState: LazyListState = rememberLazyListState(),
     restoreFocusItemId: Int? = null,
@@ -84,6 +87,11 @@ fun MediaRow(
     LaunchedEffect(pendingRestore, restoreFocusItemId, restoreSeeAll, items) {
         if (!pendingRestore) return@LaunchedEffect
         if (restoreSeeAll && onSeeAllClick != null) {
+            val endIndex = items.size
+            val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == endIndex }
+            if (!isVisible) {
+                listState.scrollToItem(endIndex)
+            }
             withFrameNanos {}
             withFrameNanos {}
             runCatching { seeAllFocusRequester.requestFocus() }
@@ -108,17 +116,13 @@ fun MediaRow(
             .fillMaxWidth()
             .padding(vertical = 10.dp)
     ) {
-        // Section Header (RTL so Arabic title sits on the right and "الكل" is pinned to the far left)
+        // Section Header (RTL title without header "الكل" button — replaced by end arrow card)
         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 24.dp, vertical = 4.dp)
-            ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
             ) {
                 if (icon != null) {
                     Icon(
@@ -150,58 +154,11 @@ fun MediaRow(
                     )
                 }
             }
-
-            if (onSeeAllClick != null) {
-                Spacer(modifier = Modifier.width(12.dp))
-                var isAllFocused by remember { mutableStateOf(false) }
-                Box(
-                    modifier = Modifier
-                        .focusRequester(seeAllFocusRequester)
-                        .focusProperties {
-                            if (upFromSeeAllFocusRequester != null) {
-                                up = upFromSeeAllFocusRequester
-                            }
-                            down = cardsFocusRequester
-                        }
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (isAllFocused) CinemaGold else CinemaSurfaceVariant)
-                        .border(
-                            width = if (isAllFocused) 2.dp else 1.dp,
-                            color = if (isAllFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.5f),
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .onFocusChanged { isAllFocused = it.isFocused }
-                        .clickable { onSeeAllClick() }
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .testTag("see_all_${title}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = "الكل",
-                            color = if (isAllFocused) CinemaBlack else CinemaGold,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "عرض الكل: $title",
-                            tint = if (isAllFocused) CinemaBlack else CinemaGold,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-            }
-        }
         }
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Horizontal Row of Cards
+        // Horizontal Row of Cards + trailing "See All" arrow card
         LazyRow(
             state = listState,
             contentPadding = PaddingValues(horizontal = 24.dp),
@@ -225,13 +182,124 @@ fun MediaRow(
                             }
                         )
                         .focusProperties {
-                            if (onSeeAllClick != null) {
-                                up = seeAllFocusRequester
+                            if (upFromCardsFocusRequester != null) {
+                                up = upFromCardsFocusRequester
                             }
                             if (downFromCardsFocusRequester != null) {
                                 down = downFromCardsFocusRequester
                             }
                         }
+                )
+            }
+
+            if (onSeeAllClick != null) {
+                item(key = "see_all_card_$title") {
+                    SeeAllArrowCard(
+                        title = title,
+                        onClick = onSeeAllClick,
+                        modifier = Modifier
+                            .focusRequester(seeAllFocusRequester)
+                            .focusProperties {
+                                if (upFromCardsFocusRequester != null) {
+                                    up = upFromCardsFocusRequester
+                                }
+                                if (downFromCardsFocusRequester != null) {
+                                    down = downFromCardsFocusRequester
+                                }
+                            }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SeeAllArrowCard(
+    title: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    width: Int = 145,
+    height: Int = 220
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.08f else 1.0f,
+        label = "see_all_card_scale"
+    )
+
+    val bgBrush = if (isFocused) {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF3E4554),
+                Color(0xFF28555C),
+                Color(0xFF1A5E5A)
+            )
+        )
+    } else {
+        Brush.verticalGradient(
+            colors = listOf(
+                Color(0xFF242B38),
+                Color(0xFF1A3A40),
+                Color(0xFF144042)
+            )
+        )
+    }
+
+    Card(
+        modifier = modifier
+            .width(width.dp)
+            .height(height.dp)
+            .scale(scale)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(onClick = onClick)
+            .testTag("see_all_$title"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(
+            width = if (isFocused) 3.dp else 1.dp,
+            color = if (isFocused) Color.White else Color.White.copy(alpha = 0.22f)
+        ),
+        elevation = CardDefaults.cardElevation(
+            defaultElevation = if (isFocused) 12.dp else 2.dp
+        )
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(bgBrush),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                // Translucent circular badge with reversed left-pointing chevron
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Color.White.copy(alpha = if (isFocused) 0.26f else 0.14f)
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = "عرض الكل: $title",
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "الكل",
+                    color = Color.White,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
                 )
             }
         }

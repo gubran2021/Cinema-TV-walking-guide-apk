@@ -218,7 +218,7 @@ fun HomeScreen(
                             state.lastFocusTarget = FocusTarget.Hero
                             onPlayItem(selectedHero)
                         },
-                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else seeAllRequesters.firstOrNull()
+                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull()
                     )
                 }
 
@@ -233,7 +233,7 @@ fun HomeScreen(
                         },
                         onRemoveClick = onRemoveContinueWatching,
                         cardsFocusRequester = cwFocusRequester,
-                        downFocusRequester = seeAllRequesters.firstOrNull(),
+                        downFocusRequester = cardsRequesters.firstOrNull(),
                         listState = state.cwListState,
                         restoreFocusItemId = cwTargetId,
                         pendingRestore = state.pendingRestore && cwTargetId != null,
@@ -261,8 +261,8 @@ fun HomeScreen(
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromSeeAllFocusRequester = if (index > 0) cardsRequesters[index - 1] else null,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) seeAllRequesters[index + 1] else null,
+                        upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else if (continueWatching.isNotEmpty()) cwFocusRequester else if (heroItems.isNotEmpty()) heroFocusRequester else null,
+                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
                         listState = state.rowListState(row.category),
                         restoreFocusItemId = rowCardTargetId,
                         restoreSeeAll = rowSeeAllTarget,

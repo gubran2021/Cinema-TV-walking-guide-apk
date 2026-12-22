@@ -30,8 +30,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.LiveTv
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tv
+import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -66,6 +69,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.model.CategoryFilterOptions
 import com.example.data.model.CategoryFilters
+import com.example.data.model.MediaTypeFilter
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaDark
 import com.example.ui.theme.CinemaGold
@@ -78,6 +82,7 @@ import com.example.ui.theme.TextWhite
 import kotlinx.coroutines.delay
 
 private enum class ActiveFilterDialog {
+    MEDIA_TYPE,
     GENRE,
     YEAR,
     COUNTRY,
@@ -139,6 +144,26 @@ fun CategoryFilterBar(
                     }
                 }
 
+                item(key = "media_type") {
+                    val mediaTypeIcon = when (filters.mediaType) {
+                        MediaTypeFilter.MOVIES -> Icons.Default.Movie
+                        MediaTypeFilter.TV_SHOWS -> Icons.Default.Tv
+                        null -> Icons.Default.VideoLibrary
+                    }
+                    FilterSelectorChip(
+                        icon = mediaTypeIcon,
+                        title = "القسم",
+                        selectedLabel = filters.mediaType?.label,
+                        onClick = { openDialog = ActiveFilterDialog.MEDIA_TYPE },
+                        testTag = "filter_media_type_button",
+                        modifier = Modifier
+                            .focusRequester(firstFilterFocusRequester)
+                            .focusProperties {
+                                if (downFocusRequester != null) down = downFocusRequester
+                            }
+                    )
+                }
+
                 item(key = "genre") {
                     FilterSelectorChip(
                         icon = Icons.Default.Category,
@@ -146,11 +171,9 @@ fun CategoryFilterBar(
                         selectedLabel = filters.genre?.label,
                         onClick = { openDialog = ActiveFilterDialog.GENRE },
                         testTag = "filter_genre_button",
-                        modifier = Modifier
-                            .focusRequester(firstFilterFocusRequester)
-                            .focusProperties {
-                                if (downFocusRequester != null) down = downFocusRequester
-                            }
+                        modifier = Modifier.focusProperties {
+                            if (downFocusRequester != null) down = downFocusRequester
+                        }
                     )
                 }
 
@@ -234,6 +257,32 @@ fun CategoryFilterBar(
     }
 
     when (openDialog) {
+        ActiveFilterDialog.MEDIA_TYPE -> {
+            val options = remember {
+                CategoryFilterOptions.mediaTypes.map { FilterOptionItem(it.id, it.label) }
+            }
+            FilterPickerDialog(
+                title = "اختر القسم",
+                icon = Icons.Default.VideoLibrary,
+                options = options,
+                selectedId = filters.mediaType?.id,
+                onSelect = { selectedId ->
+                    val mediaType = CategoryFilterOptions.mediaTypes.firstOrNull { it.id == selectedId }
+                    val keptNetwork = if (mediaType == MediaTypeFilter.MOVIES &&
+                        filters.network?.watchProviderId.isNullOrBlank()
+                    ) {
+                        null
+                    } else {
+                        filters.network
+                    }
+                    onFiltersChanged(filters.copy(mediaType = mediaType, network = keptNetwork))
+                    openDialog = null
+                },
+                onDismiss = { openDialog = null },
+                dialogTestTag = "media_type_filter_dialog"
+            )
+        }
+
         ActiveFilterDialog.GENRE -> {
             val options = remember {
                 CategoryFilterOptions.genres.map { FilterOptionItem(it.movieGenreId.toString(), it.label) }
