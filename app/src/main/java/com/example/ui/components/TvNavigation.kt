@@ -89,15 +89,15 @@ fun TvTopBar(
             )
     ) {
         val isWideTv = maxWidth >= 1060.dp
-        val barHeight = if (isWideTv) 84.dp else 78.dp
-        val outerPadding = if (isWideTv) 20.dp else 12.dp
-        val tabFontSize = if (isWideTv) 26.sp else 23.sp
-        val tabIconSize = if (isWideTv) 26.dp else 22.dp
-        val tabHorizontalPad = if (isWideTv) 12.dp else 8.dp
-        val tabVerticalPad = if (isWideTv) 8.dp else 6.dp
+        val barHeight = if (isWideTv) 76.dp else 72.dp
+        val outerPadding = if (isWideTv) 22.dp else 14.dp
+        val tabFontSize = if (isWideTv) 21.sp else 19.sp
+        val tabIconSize = if (isWideTv) 21.dp else 19.dp
+        val tabHorizontalPad = if (isWideTv) 12.dp else 9.dp
+        val tabVerticalPad = if (isWideTv) 7.dp else 6.dp
         val tabIconGap = if (isWideTv) 6.dp else 4.dp
-        val tabSpacing = if (isWideTv) 6.dp else 3.dp
-        val tabCorner = if (isWideTv) 26.dp else 22.dp
+        val tabSpacing = if (isWideTv) 6.dp else 4.dp
+        val tabCorner = if (isWideTv) 22.dp else 20.dp
 
         Row(
             modifier = Modifier
