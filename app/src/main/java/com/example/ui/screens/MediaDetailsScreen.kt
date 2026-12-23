@@ -11,8 +11,6 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -299,39 +297,34 @@ fun MediaDetailsScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Genres (TV-readable from a distance)
+                    // Genres
                     if (genres.isNotEmpty()) {
-                        @OptIn(ExperimentalLayoutApi::class)
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             genres.take(4).forEach { g ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(CinemaSurfaceVariant)
-                                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
-                                        .padding(horizontal = 14.dp, vertical = 6.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(CinemaSurface)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
                                 ) {
                                     Text(
                                         text = g.name,
                                         color = TextWhite,
-                                        fontSize = 18.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        fontSize = 11.sp
                                     )
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(18.dp))
+                        Spacer(modifier = Modifier.height(16.dp))
                     }
 
                     // Action Buttons Row with TV Remote D-Pad support
-                    @OptIn(ExperimentalLayoutApi::class)
-                    FlowRow(
+                    Row(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
                         // Play Button
                         var isPlayFocused by remember { mutableStateOf(false) }
@@ -352,14 +345,12 @@ fun MediaDetailsScreen(
                                 )
                                 .testTag("details_play_button")
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (item.isTvShow) "تشغيل س${selectedSeason} ح${selectedEpisode}" else "مشاهدة الآن",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                maxLines = 1,
-                                softWrap = false
+                                fontSize = 14.sp
                             )
                         }
 
@@ -400,15 +391,9 @@ fun MediaDetailsScreen(
                                 )
                                 .testTag("details_server_button")
                         ) {
-                            Icon(Icons.Default.Dns, contentDescription = null, tint = CinemaGold, modifier = Modifier.size(22.dp))
+                            Icon(Icons.Default.Dns, contentDescription = null, tint = CinemaGold, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "السيرفرات",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Text("السيرفرات", fontSize = 13.sp)
                         }
 
                         // Extract Links Button
@@ -425,15 +410,9 @@ fun MediaDetailsScreen(
                                     shape = RoundedCornerShape(8.dp)
                                 )
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "روابط مشاهدة",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
+                            Text("روابط مشاهدة", fontSize = 13.sp)
                         }
 
                         // Bookmark Favorite Button
@@ -461,27 +440,26 @@ fun MediaDetailsScreen(
                 }
             }
 
-            // Overview text (TV-readable from a distance)
+            // Overview text
             if (overview.isNotBlank()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 28.dp)
-                        .offset(y = (-36).dp)
+                        .offset(y = (-40).dp)
                 ) {
                     Text(
                         text = "قصة العمل",
                         color = CinemaGold,
-                        fontSize = 26.sp,
-                        fontWeight = FontWeight.Black
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = overview,
                         color = TextWhite,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Medium,
-                        lineHeight = 30.sp
+                        fontSize = 14.sp,
+                        lineHeight = 22.sp
                     )
                 }
             }
@@ -492,7 +470,6 @@ fun MediaDetailsScreen(
                     title = "أعمال مشابهة قد تعجبك",
                     items = similarItems,
                     onItemClick = onItemClick,
-                    titleColor = CinemaGold,
                     modifier = Modifier.offset(y = (-20).dp)
                 )
             }

@@ -154,7 +154,6 @@ import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.data.model.StreamServer
-import com.example.player.MediaCodecHardwareHelper
 import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleLoadState
@@ -251,7 +250,7 @@ enum class HardwareAccelMode(
     HW_PLUS(
         labelAr = "تسريع عتاد فائق (HW+)",
         badge = "HW+",
-        extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
+        extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER,
         asyncQueueing = true,
         preferSoftwareCodec = false
     ),
@@ -283,7 +282,11 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
 }
 
 private fun isLikelySoftwareDecoder(codecName: String): Boolean {
-    return MediaCodecHardwareHelper.isLikelySoftwareDecoder(codecName)
+    val lower = codecName.lowercase(Locale.ROOT)
+    return lower.startsWith("c2.android.") ||
+        lower.startsWith("omx.google.") ||
+        lower.contains(".sw.") ||
+        lower.contains("software")
 }
 
 @OptIn(UnstableApi::class)
@@ -299,8 +302,6 @@ fun PlayerScreen(
     favoriteServerId: String? = null,
     initialServerId: String? = null,
     initialPositionMs: Long = 0L,
-    initialHwAccelMode: String = HardwareAccelMode.HW_PLUS.name,
-    onSaveHwAccelMode: (String) -> Unit = {},
     onSaveProgress: (season: Int, episode: Int, positionMs: Long, durationMs: Long, serverId: String?) -> Unit = { _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
@@ -342,18 +343,11 @@ fun PlayerScreen(
     var nativeIsBuffering by remember { mutableStateOf(false) }
     var activeVideoResolution by remember { mutableStateOf<String?>(null) }
     var activeVideoDecoderName by remember { mutableStateOf<String?>(null) }
-    var activeVideoDecoderIsHardware by remember { mutableStateOf<Boolean?>(null) }
-    var droppedVideoFrames by remember { mutableIntStateOf(0) }
-    val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
 
-    // Hardware Acceleration Mode State (Default: HW+ with hardware-first MediaCodec + async queueing)
-    var hwAccelMode by remember(initialHwAccelMode) {
-        val initial = HardwareAccelMode.entries.firstOrNull { it.name == initialHwAccelMode }
-            ?: HardwareAccelMode.HW_PLUS
-        mutableStateOf(initial)
-    }
+    // Hardware Acceleration Mode State (Default: HW+ with async MediaCodec queueing)
+    var hwAccelMode by remember { mutableStateOf(HardwareAccelMode.HW_PLUS) }
 
     // Web Mode TV & Virtual Remote Pointer State
     var webModeTv by remember { mutableStateOf(true) }
@@ -442,8 +436,6 @@ fun PlayerScreen(
         hasBridgeTime = false
         activeVideoResolution = null
         activeVideoDecoderName = null
-        activeVideoDecoderIsHardware = null
-        droppedVideoFrames = 0
         pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
         hasEmbeddedSubtitles = false
@@ -478,7 +470,7 @@ fun PlayerScreen(
                 delay(2_500L)
                 elapsedMs += 2_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 20_000L) {
+                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 40_000L) {
                         val total = orderedServers.size
                         if (autoSwitchAttempts < total - 1) {
                             autoSwitchAttempts += 1
@@ -490,7 +482,7 @@ fun PlayerScreen(
                             webFallbackRevealed = false
                             triggerHudBanner("🔄 لم يعمل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
                             break
-                        } else if (elapsedMs == 20_000L) {
+                        } else if (elapsedMs == 40_000L) {
                             triggerHudBanner("⚠️ تعذر التشغيل على جميع السيرفرات، جرّب إعادة المحاولة")
                         }
                     }
@@ -562,10 +554,19 @@ fun PlayerScreen(
             val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
                 .setDefaultRequestProperties(headers)
 
-            // Real hardware-first MediaCodec selection (HW+/HW prefer SoC hardware decoders; SW prefers software)
-            val codecSelector = MediaCodecHardwareHelper.buildSelector(
-                preferSoftware = hwAccelMode.preferSoftwareCodec
-            )
+            // Configurable Hardware Acceleration decoding (HW+ async / HW standard / SW software-first fallback)
+            val codecSelector = if (hwAccelMode.preferSoftwareCodec) {
+                MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                    val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                        mimeType,
+                        requiresSecureDecoder,
+                        requiresTunnelingDecoder
+                    )
+                    decoders.sortedBy { info -> if (isLikelySoftwareDecoder(info.name)) 0 else 1 }
+                }
+            } else {
+                MediaCodecSelector.DEFAULT
+            }
 
             val renderersFactory = DefaultRenderersFactory(context)
                 .setExtensionRendererMode(hwAccelMode.extensionMode)
@@ -628,7 +629,6 @@ fun PlayerScreen(
                 .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
                 .build()
 
-            droppedVideoFrames = 0
             player.addAnalyticsListener(object : AnalyticsListener {
                 override fun onVideoDecoderInitialized(
                     eventTime: AnalyticsListener.EventTime,
@@ -637,15 +637,6 @@ fun PlayerScreen(
                     initializationDurationMs: Long
                 ) {
                     activeVideoDecoderName = decoderName
-                    activeVideoDecoderIsHardware = !isLikelySoftwareDecoder(decoderName)
-                }
-
-                override fun onDroppedVideoFrames(
-                    eventTime: AnalyticsListener.EventTime,
-                    droppedFrames: Int,
-                    elapsedMs: Long
-                ) {
-                    droppedVideoFrames += droppedFrames
                 }
             })
 
@@ -839,10 +830,7 @@ fun PlayerScreen(
             pendingModeSwitchPosMs = currentPos
         }
         activeVideoDecoderName = null
-        activeVideoDecoderIsHardware = null
-        droppedVideoFrames = 0
         hwAccelMode = nextMode
-        onSaveHwAccelMode(nextMode.name)
         triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
     }
 
@@ -1642,11 +1630,9 @@ fun PlayerScreen(
                         isFocusableInTouchMode = false
                         descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                         HdrColorEngine.applyToView(videoSurfaceView ?: this, hdrPreset)
-                        val targetSurface = videoSurfaceView ?: this
-                        targetSurface.setLayerType(
-                            if (hwAccelMode != HardwareAccelMode.SW) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
-                            null
-                        )
+                        if (hwAccelMode != HardwareAccelMode.SW) {
+                            (videoSurfaceView ?: this).setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        }
                         applyZoomToPlayerView(this, zoomMode)
                         tag = Triple(hdrPreset, zoomMode, hwAccelMode)
                         nativePlayerView = this
@@ -1658,12 +1644,10 @@ fun PlayerScreen(
                     }
                     val currentTag = Triple(hdrPreset, zoomMode, hwAccelMode)
                     if (pv.tag != currentTag) {
-                        val targetSurface = pv.videoSurfaceView ?: pv
-                        HdrColorEngine.applyToView(targetSurface, hdrPreset)
-                        targetSurface.setLayerType(
-                            if (hwAccelMode != HardwareAccelMode.SW) View.LAYER_TYPE_HARDWARE else View.LAYER_TYPE_NONE,
-                            null
-                        )
+                        HdrColorEngine.applyToView(pv.videoSurfaceView ?: pv, hdrPreset)
+                        if (hwAccelMode != HardwareAccelMode.SW) {
+                            (pv.videoSurfaceView ?: pv).setLayerType(View.LAYER_TYPE_HARDWARE, null)
+                        }
                         applyZoomToPlayerView(pv, zoomMode)
                         pv.tag = currentTag
                     }
@@ -2703,30 +2687,11 @@ fun PlayerScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         if (!activeVideoDecoderName.isNullOrBlank()) {
-                            val typeLabel = when (activeVideoDecoderIsHardware) {
-                                true -> "عتاد فعلي (Hardware)"
-                                false -> "معالجة برمجية (Software)"
-                                null -> "غير محدد"
-                            }
                             Text(
-                                text = "مفكّك MediaCodec الفعلي: $activeVideoDecoderName • $typeLabel",
-                                color = if (activeVideoDecoderIsHardware == true) CinemaCyan else CinemaGold,
+                                text = "مفكّك الفيديو الفعلي: $activeVideoDecoderName",
+                                color = TextWhite,
                                 fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "الإطارات المتساقطة: $droppedVideoFrames",
-                                color = if (droppedVideoFrames > 15) CinemaRed else TextGray,
-                                fontSize = 11.sp
-                            )
-                        }
-                        if (deviceHardwareCodecs.isNotEmpty()) {
-                            Text(
-                                text = "عتاد MediaCodec المدعوم: " + deviceHardwareCodecs.joinToString(" • ") { "${it.formatLabel} (${it.decoderName})" },
-                                color = TextGray,
-                                fontSize = 10.sp,
-                                maxLines = 3,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }

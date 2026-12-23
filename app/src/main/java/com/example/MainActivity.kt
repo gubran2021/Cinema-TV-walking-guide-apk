@@ -135,7 +135,6 @@ fun CinemaApp() {
     val favorites by storage.favorites.collectAsState()
     val history by storage.history.collectAsState()
     val favoriteServerId by storage.favoriteServerId.collectAsState()
-    val savedHwAccelMode by storage.hwAccelMode.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.HOME) }
     var selectedCategoryForAll by remember { mutableStateOf<CategoryAllLaunchData?>(null) }
@@ -183,8 +182,6 @@ fun CinemaApp() {
             favoriteServerId = favoriteServerId,
             initialServerId = data.initialServerId,
             initialPositionMs = data.initialPositionMs,
-            initialHwAccelMode = savedHwAccelMode,
-            onSaveHwAccelMode = { modeName -> storage.setHwAccelMode(modeName) },
             onSaveProgress = { season, episode, positionMs, durationMs, serverId ->
                 storage.updateWatchProgress(
                     tmdbId = data.tmdbId,
