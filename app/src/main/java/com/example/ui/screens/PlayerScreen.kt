@@ -389,13 +389,12 @@ fun PlayerScreen(
     val latestWebModeTvRef = remember { AtomicBoolean(true) }
 
     fun isCurrentServerAutoSwitchBlocked(): Boolean {
+        val srvId = currentServerIdRef.get()
         return hasPlaybackAppeared ||
             playbackLockedRef.get() ||
-            usingNativePlayerRef.get() ||
-            streamCapturedRef.get() ||
             serverLockedByUser ||
             serverLockedByUserRef.get() ||
-            sameServerSniffRetries > 0
+            srvId.equals("vidly", ignoreCase = true)
     }
 
     fun markPlaybackLocked() {
@@ -832,7 +831,7 @@ fun PlayerScreen(
                         triggerHudBanner("⚠️ حدث انقطاع في البث — تم تثبيت السيرفر الحالي ولن يتم التبديل تلقائياً")
                         return
                     }
-                    // For ALL servers: if a stream was captured/handed off or server is locked by the user, NEVER switch to another server
+                    // If current server is Vidly Pro or explicitly locked by the user, NEVER switch to another server
                     if (isCurrentServerAutoSwitchBlocked()) {
                         val failedUrl = activePlayerStreamUrl
                         if (!failedUrl.isNullOrBlank()) {
@@ -915,7 +914,7 @@ fun PlayerScreen(
                     nativeDurationMs = player.duration
                 }
                 hasBridgeTime = true
-                if (pos > 0L) {
+                if (pos >= 1_000L) {
                     markPlaybackLocked()
                 }
                 if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 5_000L) {
@@ -1509,7 +1508,7 @@ fun PlayerScreen(
                                 hasBridgeTime = true
                                 playbackPosMs = timeMs
                                 isVideoPlaying = playing
-                                if (playing && timeMs >= 100L) {
+                                if (playing && timeMs >= 1_000L) {
                                     markPlaybackLocked()
                                 }
                             }
@@ -1542,8 +1541,9 @@ fun PlayerScreen(
                                     (view?.parent as? ViewGroup)?.removeView(view)
                                     view?.destroy()
                                 }
-                                // For ALL servers: never auto-switch if a stream was already captured/handed off, playback started, retried, or user locked
-                                if (!usingNativePlayerRef.get() && !playbackLockedRef.get() && !streamCapturedRef.get() && !serverLockedByUserRef.get() && sameServerSniffRetries == 0) {
+                                // Never auto-switch server if a stream was already captured/handed off, playback appeared, or server is locked / Vidly Pro
+                                val srvId = currentServerIdRef.get()
+                                if (!usingNativePlayerRef.get() && !playbackLockedRef.get() && !streamCapturedRef.get() && !serverLockedByUserRef.get() && !srvId.equals("vidly", ignoreCase = true)) {
                                     switchServer(1)
                                     triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
                                 }
@@ -1582,9 +1582,6 @@ fun PlayerScreen(
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (usingNativePlayerRef.get() || playbackLockedRef.get()) {
-                                return
-                            }
                             if (!preferBuiltInPlayer || webFallbackRevealed) {
                                 isLoading = false
                             }
