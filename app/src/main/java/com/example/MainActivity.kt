@@ -1,6 +1,7 @@
 package com.example
 
 import android.app.Activity
+import android.media.AudioManager
 import android.os.Bundle
 import android.view.KeyEvent
 import android.widget.Toast
@@ -112,7 +113,13 @@ class MainActivity : ComponentActivity() {
             event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
         if (event.action == KeyEvent.ACTION_DOWN && (isDpad || event.keyCode == KeyEvent.KEYCODE_TAB)) {
-            NavigationSoundPlayer.playMove()
+            val effect = when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP -> AudioManager.FX_FOCUS_NAVIGATION_UP
+                KeyEvent.KEYCODE_DPAD_DOWN -> AudioManager.FX_FOCUS_NAVIGATION_DOWN
+                KeyEvent.KEYCODE_DPAD_LEFT -> AudioManager.FX_FOCUS_NAVIGATION_LEFT
+                else -> AudioManager.FX_FOCUS_NAVIGATION_RIGHT
+            }
+            NavigationSoundPlayer.playMove(effectType = effect)
         }
         return if (isDpad) {
             try {
