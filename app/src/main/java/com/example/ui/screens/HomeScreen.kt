@@ -29,6 +29,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -57,6 +58,7 @@ import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 @Composable
 fun HomeScreen(
@@ -228,10 +230,19 @@ fun HomeScreen(
             ) {
                 // Top Hero Carousel (first 5 Now Playing movies, Watch Now only)
                 if (heroItems.isNotEmpty()) {
+                    val heroScrollScope = rememberCoroutineScope()
                     HeroCarouselBanner(
                         items = heroItems,
                         initialPage = state.lastHeroPage,
                         onPageChanged = { page -> state.lastHeroPage = page },
+                        onPlayFocused = {
+                            if (scrollState.value > 0) {
+                                heroScrollScope.launch {
+                                    withFrameNanos {}
+                                    scrollState.animateScrollTo(0)
+                                }
+                            }
+                        },
                         playFocusRequester = heroFocusRequester,
                         onPlayClick = { selectedHero ->
                             state.lastFocusTarget = FocusTarget.Hero
