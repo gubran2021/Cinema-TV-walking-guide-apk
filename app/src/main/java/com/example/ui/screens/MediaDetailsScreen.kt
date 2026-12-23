@@ -11,6 +11,8 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -297,28 +299,32 @@ fun MediaDetailsScreen(
 
                     Spacer(modifier = Modifier.height(10.dp))
 
-                    // Genres
+                    // Genres (TV-readable from a distance)
                     if (genres.isNotEmpty()) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        @OptIn(ExperimentalLayoutApi::class)
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             genres.take(4).forEach { g ->
                                 Box(
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(CinemaSurface)
-                                        .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CinemaSurfaceVariant)
+                                        .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 14.dp, vertical = 6.dp)
                                 ) {
                                     Text(
                                         text = g.name,
                                         color = TextWhite,
-                                        fontSize = 11.sp
+                                        fontSize = 18.sp,
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 }
                             }
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
+                        Spacer(modifier = Modifier.height(18.dp))
                     }
 
                     // Action Buttons Row with TV Remote D-Pad support
@@ -440,26 +446,27 @@ fun MediaDetailsScreen(
                 }
             }
 
-            // Overview text
+            // Overview text (TV-readable from a distance)
             if (overview.isNotBlank()) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 28.dp)
-                        .offset(y = (-40).dp)
+                        .offset(y = (-36).dp)
                 ) {
                     Text(
                         text = "قصة العمل",
                         color = CinemaGold,
-                        fontSize = 17.sp,
-                        fontWeight = FontWeight.Bold
+                        fontSize = 26.sp,
+                        fontWeight = FontWeight.Black
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
                     Text(
                         text = overview,
                         color = TextWhite,
-                        fontSize = 14.sp,
-                        lineHeight = 22.sp
+                        fontSize = 24.sp,
+                        fontWeight = FontWeight.Medium,
+                        lineHeight = 36.sp
                     )
                 }
             }
