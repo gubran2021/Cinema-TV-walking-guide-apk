@@ -48,8 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import com.example.ui.components.safeDpadVerticalFocus
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -417,7 +417,7 @@ fun CategoryAllScreen(
                 state.filters = newFilters
             },
             firstFilterFocusRequester = firstFilterFocusRequester,
-            downFocusRequester = if (displayedItems.isNotEmpty()) firstCardFocusRequester else null
+            downFocusRequester = if (displayedItems.isNotEmpty() && gridState.firstVisibleItemIndex == 0) firstCardFocusRequester else null
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -548,7 +548,7 @@ fun CategoryAllScreen(
                                 )
                                 .then(
                                     if (index < activeCols) {
-                                        Modifier.focusProperties { up = firstFilterFocusRequester }
+                                        Modifier.safeDpadVerticalFocus(up = firstFilterFocusRequester)
                                     } else {
                                         Modifier
                                     }

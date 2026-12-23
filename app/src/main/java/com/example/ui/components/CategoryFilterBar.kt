@@ -53,7 +53,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -146,21 +145,19 @@ fun CategoryFilterBar(
 
                 item(key = "media_type") {
                     val mediaTypeIcon = when (filters.mediaType) {
-                        MediaTypeFilter.MOVIES -> Icons.Default.Movie
-                        MediaTypeFilter.TV_SHOWS -> Icons.Default.Tv
+                        MediaTypeFilter.MOVIES, MediaTypeFilter.ANIME_MOVIES -> Icons.Default.Movie
+                        MediaTypeFilter.TV_SHOWS, MediaTypeFilter.ANIME_TV -> Icons.Default.Tv
                         null -> Icons.Default.VideoLibrary
                     }
                     FilterSelectorChip(
                         icon = mediaTypeIcon,
-                        title = "القسم",
+                        title = "الأقسام",
                         selectedLabel = filters.mediaType?.label,
                         onClick = { openDialog = ActiveFilterDialog.MEDIA_TYPE },
                         testTag = "filter_media_type_button",
                         modifier = Modifier
                             .focusRequester(firstFilterFocusRequester)
-                            .focusProperties {
-                                if (downFocusRequester != null) down = downFocusRequester
-                            }
+                            .safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -171,9 +168,7 @@ fun CategoryFilterBar(
                         selectedLabel = filters.genre?.label,
                         onClick = { openDialog = ActiveFilterDialog.GENRE },
                         testTag = "filter_genre_button",
-                        modifier = Modifier.focusProperties {
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
+                        modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -184,9 +179,7 @@ fun CategoryFilterBar(
                         selectedLabel = filters.year?.label,
                         onClick = { openDialog = ActiveFilterDialog.YEAR },
                         testTag = "filter_year_button",
-                        modifier = Modifier.focusProperties {
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
+                        modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -197,9 +190,7 @@ fun CategoryFilterBar(
                         selectedLabel = filters.country?.label,
                         onClick = { openDialog = ActiveFilterDialog.COUNTRY },
                         testTag = "filter_country_button",
-                        modifier = Modifier.focusProperties {
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
+                        modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -210,9 +201,7 @@ fun CategoryFilterBar(
                         selectedLabel = filters.language?.label,
                         onClick = { openDialog = ActiveFilterDialog.LANGUAGE },
                         testTag = "filter_language_button",
-                        modifier = Modifier.focusProperties {
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
+                        modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -223,9 +212,7 @@ fun CategoryFilterBar(
                         selectedLabel = filters.network?.label,
                         onClick = { openDialog = ActiveFilterDialog.NETWORK },
                         testTag = "filter_network_button",
-                        modifier = Modifier.focusProperties {
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
+                        modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -236,9 +223,7 @@ fun CategoryFilterBar(
                         selectedLabel = filters.sort?.labelFor(isTv),
                         onClick = { openDialog = ActiveFilterDialog.SORT },
                         testTag = "filter_sort_button",
-                        modifier = Modifier.focusProperties {
-                            if (downFocusRequester != null) down = downFocusRequester
-                        }
+                        modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                     )
                 }
 
@@ -246,9 +231,7 @@ fun CategoryFilterBar(
                     item(key = "clear") {
                         ClearFiltersChip(
                             onClick = { onFiltersChanged(CategoryFilters()) },
-                            modifier = Modifier.focusProperties {
-                                if (downFocusRequester != null) down = downFocusRequester
-                            }
+                            modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester)
                         )
                     }
                 }
@@ -262,13 +245,14 @@ fun CategoryFilterBar(
                 CategoryFilterOptions.mediaTypes.map { FilterOptionItem(it.id, it.label) }
             }
             FilterPickerDialog(
-                title = "اختر القسم",
+                title = "الأقسام",
                 icon = Icons.Default.VideoLibrary,
                 options = options,
                 selectedId = filters.mediaType?.id,
                 onSelect = { selectedId ->
                     val mediaType = CategoryFilterOptions.mediaTypes.firstOrNull { it.id == selectedId }
-                    val keptNetwork = if (mediaType == MediaTypeFilter.MOVIES &&
+                    val isMovieType = mediaType == MediaTypeFilter.MOVIES || mediaType == MediaTypeFilter.ANIME_MOVIES
+                    val keptNetwork = if (isMovieType &&
                         filters.network?.watchProviderId.isNullOrBlank()
                     ) {
                         null

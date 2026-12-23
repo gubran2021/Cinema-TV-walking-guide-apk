@@ -54,9 +54,11 @@ data class SortFilterOption(
     fun labelFor(isTv: Boolean): String = if (isTv) tvLabel else label
 }
 
-enum class MediaTypeFilter(val id: String, val label: String) {
-    MOVIES("movies", "الأفلام"),
-    TV_SHOWS("tv", "المسلسلات")
+enum class MediaTypeFilter(val id: String, val label: String, val isTv: Boolean, val keyword: String? = null) {
+    MOVIES("movies", "الأفلام", isTv = false),
+    TV_SHOWS("tv", "المسلسلات", isTv = true),
+    ANIME_MOVIES("anime_movies", "أفلام أنيمي", isTv = false, keyword = "210024"),
+    ANIME_TV("anime_tv", "مسلسلات أنيمي", isTv = true, keyword = "210024")
 }
 
 data class CategoryFilters(
@@ -75,9 +77,15 @@ data class CategoryFilters(
         get() = listOfNotNull(mediaType, genre, year, country, language, network, sort).size
 
     fun effectiveIsTv(category: MediaCategory): Boolean = when (mediaType) {
-        MediaTypeFilter.MOVIES -> false
-        MediaTypeFilter.TV_SHOWS -> true
+        MediaTypeFilter.MOVIES, MediaTypeFilter.ANIME_MOVIES -> false
+        MediaTypeFilter.TV_SHOWS, MediaTypeFilter.ANIME_TV -> true
         null -> category.isTv
+    }
+
+    fun effectiveKeyword(category: MediaCategory): String? = when {
+        mediaType?.keyword != null -> mediaType.keyword
+        category == MediaCategory.LATEST_ANIME_MOVIES || category == MediaCategory.LATEST_ANIME_TV -> "210024"
+        else -> null
     }
 
     fun filterKey(category: MediaCategory): String {
@@ -96,7 +104,9 @@ object CategoryFilterOptions {
 
     val mediaTypes: List<MediaTypeFilter> = listOf(
         MediaTypeFilter.MOVIES,
-        MediaTypeFilter.TV_SHOWS
+        MediaTypeFilter.TV_SHOWS,
+        MediaTypeFilter.ANIME_MOVIES,
+        MediaTypeFilter.ANIME_TV
     )
 
     val genres: List<GenreFilterOption> = listOf(

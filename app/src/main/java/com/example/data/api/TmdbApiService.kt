@@ -35,6 +35,30 @@ interface TmdbApiService {
         @Query("sort_by") sortBy: String = "popularity.desc"
     ): TmdbResponse
 
+    // آخر الأفلام (keyword 210024 - anime, sort by primary_release_date.desc)
+    @GET("discover/movie")
+    suspend fun getLatestAnimeMovies(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("with_keywords") withKeywords: String = "210024",
+        @Query("sort_by") sortBy: String = "primary_release_date.desc",
+        @Query("vote_count.gte") voteCountGte: Int? = 1
+    ): TmdbResponse
+
+    // جديد على منصات البث (new-on-streaming preset: digital release window + monetization)
+    @GET("discover/movie")
+    suspend fun getNewOnStreamingMovies(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("region") region: String = "US",
+        @Query("watch_region") watchRegion: String = "US",
+        @Query("with_watch_monetization_types") monetizationTypes: String = "flatrate|free|ads|rent|buy",
+        @Query("with_release_type") releaseType: String? = "4",
+        @Query("release_date.gte") releaseDateGte: String? = null,
+        @Query("release_date.lte") releaseDateLte: String? = null,
+        @Query("sort_by") sortBy: String = "popularity.desc"
+    ): TmdbResponse
+
     // 4. أفلام نتفليكس (watch provider 8)
     @GET("discover/movie")
     suspend fun getNetflixMovies(
@@ -83,6 +107,18 @@ interface TmdbApiService {
         @Query("page") page: Int = 1
     ): TmdbResponse
 
+    // مسلسلات جديدة على منصات البث (new-on-streaming preset)
+    @GET("discover/tv")
+    suspend fun getNewOnStreamingTv(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("watch_region") watchRegion: String = "US",
+        @Query("with_watch_monetization_types") monetizationTypes: String? = "flatrate|free|ads|rent|buy",
+        @Query("air_date.gte") airDateGte: String? = null,
+        @Query("air_date.lte") airDateLte: String? = null,
+        @Query("sort_by") sortBy: String = "popularity.desc"
+    ): TmdbResponse
+
     // تصفية الأفلام (الفئة، السنة، البلد، اللغة، الترتيب)
     @GET("discover/movie")
     suspend fun discoverMovies(
@@ -99,7 +135,21 @@ interface TmdbApiService {
         @Query("watch_region") watchRegion: String? = null,
         @Query("with_watch_monetization_types") withWatchMonetizationTypes: String? = null,
         @Query("with_release_type") withReleaseType: String? = null,
+        @Query("with_keywords") withKeywords: String? = null,
+        @Query("region") region: String? = null,
+        @Query("release_date.gte") releaseDateGte: String? = null,
+        @Query("release_date.lte") releaseDateLte: String? = null,
         @Query("vote_count.gte") voteCountGte: Int? = null
+    ): TmdbResponse
+
+    // آخر مسلسلات الأنمي (keyword 210024 - anime, sort by first_air_date.desc)
+    @GET("discover/tv")
+    suspend fun getLatestAnimeTv(
+        @Query("language") language: String = "ar-SA",
+        @Query("page") page: Int = 1,
+        @Query("with_keywords") withKeywords: String = "210024",
+        @Query("sort_by") sortBy: String = "first_air_date.desc",
+        @Query("vote_count.gte") voteCountGte: Int? = 1
     ): TmdbResponse
 
     // تصفية المسلسلات (الفئة، السنة، البلد، اللغة، الشبكة، الترتيب)
@@ -119,6 +169,7 @@ interface TmdbApiService {
         @Query("with_networks") withNetworks: String? = null,
         @Query("with_watch_providers") withWatchProviders: String? = null,
         @Query("watch_region") watchRegion: String? = null,
+        @Query("with_keywords") withKeywords: String? = null,
         @Query("vote_count.gte") voteCountGte: Int? = null
     ): TmdbResponse
 

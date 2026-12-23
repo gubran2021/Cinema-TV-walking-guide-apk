@@ -41,7 +41,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -181,14 +180,10 @@ fun MediaRow(
                                 Modifier
                             }
                         )
-                        .focusProperties {
-                            if (upFromCardsFocusRequester != null) {
-                                up = upFromCardsFocusRequester
-                            }
-                            if (downFromCardsFocusRequester != null) {
-                                down = downFromCardsFocusRequester
-                            }
-                        }
+                        .safeDpadVerticalFocus(
+                            up = upFromCardsFocusRequester,
+                            down = downFromCardsFocusRequester
+                        )
                 )
             }
 
@@ -199,14 +194,10 @@ fun MediaRow(
                         onClick = onSeeAllClick,
                         modifier = Modifier
                             .focusRequester(seeAllFocusRequester)
-                            .focusProperties {
-                                if (upFromCardsFocusRequester != null) {
-                                    up = upFromCardsFocusRequester
-                                }
-                                if (downFromCardsFocusRequester != null) {
-                                    down = downFromCardsFocusRequester
-                                }
-                            }
+                            .safeDpadVerticalFocus(
+                                up = upFromCardsFocusRequester,
+                                down = downFromCardsFocusRequester
+                            )
                     )
                 }
             }
