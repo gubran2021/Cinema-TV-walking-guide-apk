@@ -34,23 +34,15 @@ object NativeStreamSniffer {
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
 
-        val isExplicitStream = lower.contains(".m3u8") ||
+        return lower.contains(".m3u8") ||
             lower.contains(".mpd") ||
             lower.contains(".mp4") ||
             lower.contains(".mkv") ||
             lower.contains(".webm") ||
             lower.contains("mime=video") ||
             lower.contains("/master.txt") ||
+            lower.contains("/playlist") ||
             lower.contains("format=hls")
-        if (isExplicitStream) return true
-
-        // Only accept generic /playlist paths when they are not HTML/API/JSON endpoints
-        val isGenericPlaylist = lower.contains("/playlist") &&
-            !pathWithoutQuery.contains("/api/") &&
-            !pathWithoutQuery.endsWith(".html") &&
-            !pathWithoutQuery.endsWith(".php") &&
-            !pathWithoutQuery.endsWith(".xml")
-        return isGenericPlaylist
     }
 
     @OptIn(UnstableApi::class)

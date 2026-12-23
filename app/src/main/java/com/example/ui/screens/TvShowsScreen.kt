@@ -154,8 +154,10 @@ fun TvShowsScreen(
                 TvRowSpec(MediaCategory.LATEST_ANIME_TV, "مسلسلات أنيمي", "آخر مسلسلات الأنمي والأعلى تقييماً", state.latestAnimeTv, Icons.Default.NewReleases, CinemaGold)
             ).filter { it.items.isNotEmpty() }
 
-            val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
-            val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
+            val seeAllRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val cardsRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val seeAllRequesters = activeRows.map { seeAllRequesterMap.getOrPut(it.category) { FocusRequester() } }
+            val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
             val target = state.lastFocusTarget
 
             Column(
@@ -185,8 +187,8 @@ fun TvShowsScreen(
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else null,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
+                        upFromCardsFocusRequester = cardsRequesters.getOrNull(index - 1),
+                        downFromCardsFocusRequester = cardsRequesters.getOrNull(index + 1),
                         listState = state.rowListState(row.category),
                         restoreFocusItemId = rowCardTargetId,
                         restoreSeeAll = rowSeeAllTarget,

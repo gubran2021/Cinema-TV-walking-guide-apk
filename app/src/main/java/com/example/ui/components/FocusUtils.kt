@@ -12,8 +12,8 @@ import androidx.compose.ui.input.key.type
  * Safely intercepts D-Pad Up/Down presses and moves focus to [up]/[down] only if
  * the target FocusRequester is currently initialized and attached to the composition.
  * If the target is unattached or disposed (e.g., scrolled offscreen in a LazyRow or
- * LazyVerticalGrid), catches the exception and returns false so Compose's default
- * spatial focus finder takes over without crashing the app.
+ * LazyVerticalGrid, or recreated during recomposition), catches the exception and
+ * returns false so Compose's default spatial focus finder takes over without crashing.
  */
 fun Modifier.safeDpadVerticalFocus(
     up: FocusRequester? = null,

@@ -219,7 +219,7 @@ fun FavoritesScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(favorites, key = { it.id }) { item ->
+                    items(favorites.distinctBy { it.id }, key = { it.id }) { item ->
                         FocusableCard(
                             item = item.toTmdbItem(),
                             onClick = {
@@ -280,7 +280,7 @@ fun FavoritesScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(history, key = { it.id }) { h ->
+                    items(history.distinctBy { it.id }, key = { it.id }) { h ->
                         val tmdbItem = TmdbItem(
                             id = h.id,
                             title = if (!h.isTv) h.title else null,

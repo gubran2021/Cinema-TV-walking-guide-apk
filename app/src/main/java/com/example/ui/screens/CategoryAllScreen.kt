@@ -527,7 +527,7 @@ fun CategoryAllScreen(
                     contentPadding = PaddingValues(bottom = 36.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    itemsIndexed(displayedItems, key = { _, item -> item.id }) { index, item ->
+                    itemsIndexed(displayedItems, key = { index, item -> "${item.id}_$index" }) { index, item ->
                         FocusableCard(
                             item = item,
                             onClick = {

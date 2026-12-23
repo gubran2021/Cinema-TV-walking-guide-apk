@@ -96,8 +96,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -373,51 +371,9 @@ fun PlayerScreen(
     }
     var lastSavedPositionMs by remember { mutableLongStateOf(0L) }
 
-    // Automatic Server Failover State (single stable instances so WebView/ExoPlayer callbacks never read stale closures)
-    var autoSwitchAttempts by remember { mutableIntStateOf(0) }
+    // Automatic Server Failover State
+    var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
     var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
-    var hasPlaybackAppeared by remember { mutableStateOf(false) }
-    var serverLockedByUser by remember(initialServerId) { mutableStateOf(!initialServerId.isNullOrBlank()) }
-    var sameServerSniffRetries by remember { mutableIntStateOf(0) }
-    val rejectedStreamUrls = remember { java.util.Collections.synchronizedSet(mutableSetOf<String>()) }
-    val playbackLockedRef = remember { AtomicBoolean(false) }
-    val streamCapturedRef = remember { AtomicBoolean(false) }
-    val usingNativePlayerRef = remember { AtomicBoolean(false) }
-    val serverLockedByUserRef = remember { AtomicBoolean(!initialServerId.isNullOrBlank()) }
-    val currentServerIdRef = remember { AtomicReference(currentServer.id) }
-    val latestActiveUrlRef = remember { AtomicReference("") }
-    val latestWebModeTvRef = remember { AtomicBoolean(true) }
-
-    fun isCurrentServerAutoSwitchBlocked(): Boolean {
-        val srvId = currentServerIdRef.get()
-        return hasPlaybackAppeared ||
-            playbackLockedRef.get() ||
-            serverLockedByUser ||
-            serverLockedByUserRef.get() ||
-            srvId.equals("vidly", ignoreCase = true)
-    }
-
-    fun markPlaybackLocked() {
-        playbackLockedRef.set(true)
-        streamCapturedRef.set(true)
-        hasPlaybackAppeared = true
-    }
-
-    fun resetServerLockState(clearRejected: Boolean = true) {
-        playbackLockedRef.set(false)
-        streamCapturedRef.set(false)
-        usingNativePlayerRef.set(false)
-        hasPlaybackAppeared = false
-        if (clearRejected) {
-            sameServerSniffRetries = 0
-            rejectedStreamUrls.clear()
-        }
-    }
-
-    LaunchedEffect(tmdbId, season, episode, customStreamUrl) {
-        autoSwitchAttempts = 0
-        resetServerLockState(clearRejected = true)
-    }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -467,17 +423,11 @@ fun PlayerScreen(
             currentServer.getStreamUrl(tmdbId, season, episode, isTv)
         }
     }
-    latestActiveUrlRef.set(activeUrl)
-    latestWebModeTvRef.set(webModeTv)
-    usingNativePlayerRef.set(isUsingNativePlayer)
-    serverLockedByUserRef.set(serverLockedByUser)
-    currentServerIdRef.set(currentServer.id)
 
     // Check immediately if the passed URL is already a direct video stream (.m3u8 / .mp4 / .mpd)
     LaunchedEffect(activeUrl) {
         exoPlayerInstance?.stop()
         exoPlayerInstance?.clearMediaItems()
-        resetServerLockState()
         isUsingNativePlayer = false
         webFallbackRevealed = false
         nativeDurationMs = 0L
@@ -495,7 +445,6 @@ fun PlayerScreen(
         isLoading = true
 
         if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-            streamCapturedRef.set(true)
             sniffedStream = NativeStreamSniffer.buildSniffedStream(
                 streamUrl = activeUrl,
                 pageUrl = activeUrl,
@@ -507,21 +456,20 @@ fun PlayerScreen(
             webViewInstance?.let { wv ->
                 lastLoadedWebUrl = activeUrl
                 val headers = mapOf("Referer" to activeUrl)
-                runCatching { wv.onResume() }
                 wv.loadUrl(activeUrl, headers)
             }
         }
     }
 
-    // Keep background web player permanently hidden behind a solid black screen, retry autoplay, and auto-switch server ONLY before playback appears
-    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, hasPlaybackAppeared) {
-        if (!isUsingNativePlayer && !hasPlaybackAppeared && !playbackLockedRef.get() && !streamCapturedRef.get()) {
+    // Keep background web player permanently hidden behind a solid black screen, retry autoplay, and auto-switch server if current server doesn't start
+    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer) {
+        if (!isUsingNativePlayer) {
             var elapsedMs = 0L
-            while (!isUsingNativePlayer && !hasPlaybackAppeared && !playbackLockedRef.get() && !streamCapturedRef.get() && sniffedStream == null) {
+            while (!isUsingNativePlayer && sniffedStream == null) {
                 delay(2_500L)
                 elapsedMs += 2_500L
-                if (!isUsingNativePlayer && !hasPlaybackAppeared && !playbackLockedRef.get() && !streamCapturedRef.get() && sniffedStream == null) {
-                    if (customStreamUrl.isNullOrBlank() && !isCurrentServerAutoSwitchBlocked() && elapsedMs >= 40_000L) {
+                if (!isUsingNativePlayer && sniffedStream == null) {
+                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 40_000L) {
                         val total = orderedServers.size
                         if (autoSwitchAttempts < total - 1) {
                             autoSwitchAttempts += 1
@@ -566,10 +514,6 @@ fun PlayerScreen(
     LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
-            // Never replace or modify the active stream once playback has appeared on this server
-            if ((hasPlaybackAppeared || playbackLockedRef.get()) && !activePlayerStreamUrl.isNullOrBlank() && activePlayerStreamUrl != stream.streamUrl) {
-                return@LaunchedEffect
-            }
             // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
             val existingPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: 0L
             if (activePlayerStreamUrl == stream.streamUrl && existingPos >= 3_000L) {
@@ -579,63 +523,31 @@ fun PlayerScreen(
             }
             activePlayerStreamUrl = stream.streamUrl
 
-            streamCapturedRef.set(true)
-            usingNativePlayerRef.set(true)
             isUsingNativePlayer = true
             webFallbackRevealed = false
             nativeIsBuffering = true
 
-            // Silence, stop loading, and pause the background WebView once stream is handed off to Native Built-in Player
-            // so its hidden renderer cannot crash, eat memory, or inject another stream/server switch mid-playback.
-            webViewInstance?.let { wv ->
-                runCatching {
-                    wv.stopLoading()
-                    wv.evaluateJavascript(
-                        "window.__cinemaNativeActive = true; if (window.__cinemaTimePoller) { clearInterval(window.__cinemaTimePoller); window.__cinemaTimePoller = null; } document.querySelectorAll('video').forEach(function(v) { v.autoplay = false; v.pause(); v.muted = true; v.style.setProperty('opacity','0','important'); v.style.setProperty('visibility','hidden','important'); });",
-                        null
-                    )
-                    wv.onPause()
-                }
-            }
+            // Silence background WebView and stop autoplay loop once stream is handed off to Native Built-in Player
+            webViewInstance?.evaluateJavascript(
+                "window.__cinemaNativeActive = true; document.querySelectorAll('video').forEach(function(v) { v.autoplay = false; v.pause(); v.muted = true; v.style.setProperty('opacity','0','important'); v.style.setProperty('visibility','hidden','important'); });",
+                null
+            )
 
             // Release previous player and build fresh OkHttp-backed ExoPlayer with stream headers
             exoPlayerInstance?.release()
 
-            runCatching { CookieManager.getInstance().flush() }
-
             val headers = buildMap {
                 put("Referer", stream.referer)
                 put("User-Agent", stream.userAgent)
-                put("Accept", "*/*")
                 if (!stream.origin.isNullOrBlank()) {
                     put("Origin", stream.origin)
                 }
             }
-            val streamReferer = stream.referer
             val okHttp = OkHttpClient.Builder()
                 .connectTimeout(25, TimeUnit.SECONDS)
                 .readTimeout(35, TimeUnit.SECONDS)
                 .retryOnConnectionFailure(true)
                 .followRedirects(true)
-                .followSslRedirects(true)
-                .addInterceptor { chain ->
-                    val req = chain.request()
-                    val existingCookie = req.header("Cookie")
-                    if (!existingCookie.isNullOrBlank()) {
-                        chain.proceed(req)
-                    } else {
-                        val cookieHeader = runCatching {
-                            val cm = CookieManager.getInstance()
-                            cm.getCookie(req.url.toString())?.takeIf { it.isNotBlank() }
-                                ?: cm.getCookie(streamReferer)?.takeIf { it.isNotBlank() }
-                        }.getOrNull()
-                        if (!cookieHeader.isNullOrBlank()) {
-                            chain.proceed(req.newBuilder().header("Cookie", cookieHeader).build())
-                        } else {
-                            chain.proceed(req)
-                        }
-                    }
-                }
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
                 .build()
             val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
@@ -736,12 +648,7 @@ fun PlayerScreen(
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         activeVideoResolution = "${videoSize.width}×${videoSize.height}"
-                        markPlaybackLocked()
                     }
-                }
-
-                override fun onRenderedFirstFrame() {
-                    markPlaybackLocked()
                 }
 
                 override fun onTracksChanged(tracks: Tracks) {
@@ -783,8 +690,7 @@ fun PlayerScreen(
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     nativeIsBuffering = playbackState == Player.STATE_BUFFERING
                     if (playbackState == Player.STATE_ENDED) {
-                        val realDur = player.duration.coerceAtLeast(nativeDurationMs)
-                        if (isTv && !hasTriggeredAutoNext && realDur > 60_000L) {
+                        if (isTv && !hasTriggeredAutoNext) {
                             hasTriggeredAutoNext = true
                             episode += 1
                             triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
@@ -795,7 +701,6 @@ fun PlayerScreen(
                         nativeDurationMs = dur
                         isLoading = false
                         autoSwitchAttempts = 0
-                        markPlaybackLocked()
                         if (pendingModeSwitchPosMs >= 3_000L) {
                             val targetPos = if (dur > 0L) pendingModeSwitchPosMs.coerceAtMost(dur) else pendingModeSwitchPosMs
                             player.seekTo(targetPos)
@@ -818,54 +723,10 @@ fun PlayerScreen(
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
                     isVideoPlaying = isPlaying
-                    if (isPlaying) {
-                        markPlaybackLocked()
-                    }
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    if (hasPlaybackAppeared || playbackLockedRef.get()) {
-                        // Once the movie/series has appeared, lock the server and do NOT auto-switch or modify stream
-                        nativeIsBuffering = false
-                        isLoading = false
-                        triggerHudBanner("⚠️ حدث انقطاع في البث — تم تثبيت السيرفر الحالي ولن يتم التبديل تلقائياً")
-                        return
-                    }
-                    // If current server is Vidly Pro or explicitly locked by the user, NEVER switch to another server
-                    if (isCurrentServerAutoSwitchBlocked()) {
-                        val failedUrl = activePlayerStreamUrl
-                        if (!failedUrl.isNullOrBlank()) {
-                            rejectedStreamUrls.add(failedUrl)
-                        }
-                        if (sameServerSniffRetries < 2) {
-                            sameServerSniffRetries += 1
-                            usingNativePlayerRef.set(false)
-                            streamCapturedRef.set(false)
-                            isUsingNativePlayer = false
-                            webFallbackRevealed = false
-                            nativeIsBuffering = false
-                            isLoading = true
-                            sniffedStream = null
-                            activePlayerStreamUrl = null
-                            webViewInstance?.let { wv ->
-                                runCatching {
-                                    wv.onResume()
-                                    wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
-                                    val headers = mapOf("Referer" to activeUrl)
-                                    wv.loadUrl(activeUrl, headers)
-                                }
-                            }
-                            triggerHudBanner("🔄 إعادة جلب رابط البث من نفس السيرفر: ${currentServer.name}")
-                        } else {
-                            nativeIsBuffering = false
-                            isLoading = false
-                            triggerHudBanner("⚠️ تم تثبيت ${currentServer.name} ولن يتم الانتقال لسيرفر آخر تلقائياً")
-                        }
-                        return
-                    }
-                    // Keep raw web page hidden behind a solid black screen and automatically advance to next server only before playback appears
-                    usingNativePlayerRef.set(false)
-                    streamCapturedRef.set(false)
+                    // Keep raw web page hidden behind a solid black screen and automatically advance to next server
                     isUsingNativePlayer = false
                     webFallbackRevealed = false
                     nativeIsBuffering = false
@@ -880,13 +741,10 @@ fun PlayerScreen(
                         hasBridgeTime = false
                         triggerHudBanner("🔄 فشل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
                     } else {
-                        webViewInstance?.let { wv ->
-                            runCatching { wv.onResume() }
-                            wv.evaluateJavascript(
-                                "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
-                                null
-                            )
-                        }
+                        webViewInstance?.evaluateJavascript(
+                            "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
+                            null
+                        )
                         triggerHudBanner("⚠️ تعذر التشغيل المباشر على هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
                     }
                 }
@@ -914,14 +772,11 @@ fun PlayerScreen(
                     nativeDurationMs = player.duration
                 }
                 hasBridgeTime = true
-                if (pos >= 1_000L) {
-                    markPlaybackLocked()
-                }
                 if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 5_000L) {
                     lastSavedPositionMs = pos
                     onSaveProgress(season, episode, pos, nativeDurationMs, currentServer.id)
                 }
-                if (isTv && !hasTriggeredAutoNext && nativeDurationMs > 60_000L && pos >= nativeDurationMs - 1500L) {
+                if (isTv && !hasTriggeredAutoNext && nativeDurationMs > 5000L && pos >= nativeDurationMs - 1500L) {
                     hasTriggeredAutoNext = true
                     episode += 1
                     triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
@@ -950,10 +805,7 @@ fun PlayerScreen(
             onSaveProgress(season, episode, playbackPosMs, nativeDurationMs, currentServer.id)
         }
         serverIndex = (serverIndex + delta + total) % total
-        serverLockedByUser = true
-        serverLockedByUserRef.set(true)
         autoSwitchAttempts = 0
-        resetServerLockState(clearRejected = true)
         val newServer = orderedServers[serverIndex]
         triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
         isLoading = true
@@ -1373,20 +1225,12 @@ fun PlayerScreen(
                         }
 
                         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                            if (isUsingNativePlayer) {
-                                seekNativeBy(10_000L)
-                            } else if (!isCurrentServerAutoSwitchBlocked()) {
-                                switchServer(1)
-                            }
+                            if (isUsingNativePlayer) seekNativeBy(10_000L) else switchServer(1)
                             return@onPreviewKeyEvent true
                         }
 
                         KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                            if (isUsingNativePlayer) {
-                                seekNativeBy(-10_000L)
-                            } else if (!isCurrentServerAutoSwitchBlocked()) {
-                                switchServer(-1)
-                            }
+                            if (isUsingNativePlayer) seekNativeBy(-10_000L) else switchServer(-1)
                             return@onPreviewKeyEvent true
                         }
 
@@ -1504,13 +1348,10 @@ fun PlayerScreen(
 
                     addJavascriptInterface(
                         PlayerJsBridge { timeMs, playing ->
-                            if (!usingNativePlayerRef.get() && !streamCapturedRef.get()) {
+                            if (!isUsingNativePlayer) {
                                 hasBridgeTime = true
                                 playbackPosMs = timeMs
                                 isVideoPlaying = playing
-                                if (playing && timeMs >= 1_000L) {
-                                    markPlaybackLocked()
-                                }
                             }
                         },
                         "AndroidPlayerBridge"
@@ -1541,9 +1382,7 @@ fun PlayerScreen(
                                     (view?.parent as? ViewGroup)?.removeView(view)
                                     view?.destroy()
                                 }
-                                // Never auto-switch server if a stream was already captured/handed off, playback appeared, or server is locked / Vidly Pro
-                                val srvId = currentServerIdRef.get()
-                                if (!usingNativePlayerRef.get() && !playbackLockedRef.get() && !streamCapturedRef.get() && !serverLockedByUserRef.get() && !srvId.equals("vidly", ignoreCase = true)) {
+                                if (!isUsingNativePlayer) {
                                     switchServer(1)
                                     triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
                                 }
@@ -1552,7 +1391,7 @@ fun PlayerScreen(
                         }
 
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                            if (!usingNativePlayerRef.get() && !playbackLockedRef.get()) {
+                            if (!isUsingNativePlayer) {
                                 isLoading = true
                             }
                         }
@@ -1562,17 +1401,27 @@ fun PlayerScreen(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs strictly before any stream is locked
-                            if (preferBuiltInPlayer && !rejectedStreamUrls.contains(reqUrl) && !playbackLockedRef.get() && !usingNativePlayerRef.get() && !streamCapturedRef.get() && NativeStreamSniffer.isDirectMediaUrl(reqUrl)) {
-                                if (streamCapturedRef.compareAndSet(false, true)) {
+                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs and prefer higher-quality / master playlists
+                            if (preferBuiltInPlayer && NativeStreamSniffer.isDirectMediaUrl(reqUrl)) {
+                                val current = sniffedStream
+                                val canUpgrade = current == null || (
+                                    playbackPosMs < 5_000L &&
+                                        NativeStreamSniffer.streamQualityScore(reqUrl) > NativeStreamSniffer.streamQualityScore(current.streamUrl)
+                                    )
+                                if (canUpgrade) {
                                     val captured = NativeStreamSniffer.buildSniffedStream(
                                         streamUrl = reqUrl,
-                                        pageUrl = latestActiveUrlRef.get().ifBlank { activeUrl },
+                                        pageUrl = activeUrl,
                                         requestHeaders = request.requestHeaders,
-                                        userAgent = if (latestWebModeTvRef.get()) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                     )
                                     mainHandler.post {
-                                        if (!playbackLockedRef.get() && !usingNativePlayerRef.get() && sniffedStream == null) {
+                                        val latest = sniffedStream
+                                        if (latest == null || (
+                                            playbackPosMs < 5_000L &&
+                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
+                                            )
+                                        ) {
                                             sniffedStream = captured
                                         }
                                     }
@@ -1748,11 +1597,10 @@ fun PlayerScreen(
                 }
             },
             update = { wv ->
-                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer && !playbackLockedRef.get() && !streamCapturedRef.get()) {
+                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     lastLoadedWebUrl = activeUrl
                     val headers = mapOf("Referer" to activeUrl)
-                    runCatching { wv.onResume() }
                     wv.loadUrl(activeUrl, headers)
                 }
             }
@@ -2440,14 +2288,10 @@ fun PlayerScreen(
                                         exoPlayerInstance?.play()
                                     } else {
                                         isLoading = true
-                                        resetServerLockState()
                                         sniffedStream = null
                                         lastLoadedWebUrl = activeUrl
                                         val headers = mapOf("Referer" to activeUrl)
-                                        webViewInstance?.let { wv ->
-                                            runCatching { wv.onResume() }
-                                            wv.loadUrl(activeUrl, headers)
-                                        }
+                                        webViewInstance?.loadUrl(activeUrl, headers)
                                     }
                                 },
                                 shape = RoundedCornerShape(8.dp),
@@ -2734,10 +2578,6 @@ fun PlayerScreen(
                 favoriteServerId = favoriteServerId,
                 onSelectServer = { server ->
                     serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
-                    serverLockedByUser = true
-                    serverLockedByUserRef.set(true)
-                    autoSwitchAttempts = 0
-                    resetServerLockState(clearRejected = true)
                     isLoading = true
                     hasBridgeTime = false
                     isUsingNativePlayer = false

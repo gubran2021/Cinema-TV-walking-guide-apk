@@ -206,8 +206,10 @@ fun HomeScreen(
 
             val heroFocusRequester = remember { FocusRequester() }
             val cwFocusRequester = remember { FocusRequester() }
-            val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
-            val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
+            val seeAllRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val cardsRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val seeAllRequesters = activeRows.map { seeAllRequesterMap.getOrPut(it.category) { FocusRequester() } }
+            val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
 
             val target = state.lastFocusTarget
             LaunchedEffect(state.pendingRestore, target, heroItems.isNotEmpty()) {
@@ -278,8 +280,8 @@ fun HomeScreen(
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromCardsFocusRequester = if (index > 0) cardsRequesters[index - 1] else if (continueWatching.isNotEmpty()) cwFocusRequester else if (heroItems.isNotEmpty()) heroFocusRequester else null,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) cardsRequesters[index + 1] else null,
+                        upFromCardsFocusRequester = cardsRequesters.getOrNull(index - 1) ?: if (continueWatching.isNotEmpty()) cwFocusRequester else if (heroItems.isNotEmpty()) heroFocusRequester else null,
+                        downFromCardsFocusRequester = cardsRequesters.getOrNull(index + 1),
                         listState = state.rowListState(row.category),
                         restoreFocusItemId = rowCardTargetId,
                         restoreSeeAll = rowSeeAllTarget,
