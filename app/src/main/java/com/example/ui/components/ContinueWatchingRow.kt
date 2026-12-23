@@ -16,10 +16,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -31,17 +29,16 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -71,31 +68,9 @@ fun ContinueWatchingRow(
     onRemoveClick: (HistoryItem) -> Unit,
     modifier: Modifier = Modifier,
     cardsFocusRequester: FocusRequester = remember { FocusRequester() },
-    downFocusRequester: FocusRequester? = null,
-    listState: LazyListState = rememberLazyListState(),
-    restoreFocusItemId: Int? = null,
-    pendingRestore: Boolean = false,
-    onFocusRestored: () -> Unit = {}
+    downFocusRequester: FocusRequester? = null
 ) {
     if (items.isEmpty()) return
-
-    val anchorCardIndex = listState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
-    val restoreCardRequester = remember(restoreFocusItemId) { FocusRequester() }
-
-    LaunchedEffect(pendingRestore, restoreFocusItemId, items) {
-        if (!pendingRestore || restoreFocusItemId == null) return@LaunchedEffect
-        val targetIdx = items.indexOfFirst { it.id == restoreFocusItemId }
-        if (targetIdx >= 0) {
-            val isVisible = listState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-            if (!isVisible) {
-                listState.scrollToItem(targetIdx)
-            }
-            withFrameNanos {}
-            withFrameNanos {}
-            runCatching { restoreCardRequester.requestFocus() }
-            onFocusRestored()
-        }
-    }
 
     Column(
         modifier = modifier
@@ -139,28 +114,24 @@ fun ContinueWatchingRow(
         Spacer(modifier = Modifier.height(6.dp))
 
         LazyRow(
-            state = listState,
             contentPadding = PaddingValues(horizontal = 24.dp),
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            itemsIndexed(items, key = { index, it -> "cw_${it.id}_${it.season}_${it.episode}_$index" }) { index, item ->
+            itemsIndexed(items, key = { _, it -> "cw_${it.id}_${it.season}_${it.episode}" }) { index, item ->
                 ContinueWatchingCard(
                     item = item,
                     onClick = { onItemClick(item) },
                     onRemoveClick = { onRemoveClick(item) },
-                    modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester),
-                    cardModifier = Modifier
+                    modifier = Modifier
                         .then(
-                            if (index == anchorCardIndex) Modifier.focusRequester(cardsFocusRequester) else Modifier
+                            if (index == 0) Modifier.focusRequester(cardsFocusRequester) else Modifier
                         )
-                        .then(
-                            if (restoreFocusItemId != null && item.id == restoreFocusItemId) {
-                                Modifier.focusRequester(restoreCardRequester)
-                            } else {
-                                Modifier
+                        .focusProperties {
+                            if (downFocusRequester != null) {
+                                down = downFocusRequester
                             }
-                        )
+                        }
                 )
             }
         }
@@ -172,8 +143,7 @@ private fun ContinueWatchingCard(
     item: HistoryItem,
     onClick: () -> Unit,
     onRemoveClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    cardModifier: Modifier = Modifier
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(targetValue = if (isFocused) 1.06f else 1f, label = "cw_scale")
@@ -185,7 +155,7 @@ private fun ContinueWatchingCard(
             .scale(scale)
     ) {
         Box(
-            modifier = cardModifier
+            modifier = Modifier
                 .fillMaxWidth()
                 .height(140.dp)
                 .clip(RoundedCornerShape(10.dp))
@@ -195,12 +165,7 @@ private fun ContinueWatchingCard(
                     color = if (isFocused) FocusBorderGlow else Color.White.copy(alpha = 0.08f),
                     shape = RoundedCornerShape(10.dp)
                 )
-                .onFocusChanged {
-                    if (it.isFocused && !isFocused) {
-                        NavigationSoundPlayer.playMove(fromFocusChange = true)
-                    }
-                    isFocused = it.isFocused
-                }
+                .onFocusChanged { isFocused = it.isFocused }
                 .clickable { onClick() }
                 .testTag("continue_watching_card_${item.id}")
         ) {

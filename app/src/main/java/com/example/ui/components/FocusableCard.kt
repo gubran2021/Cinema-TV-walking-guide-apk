@@ -72,12 +72,7 @@ fun FocusableCard(
             .width(width.dp)
             .height(height.dp)
             .scale(scale)
-            .onFocusChanged {
-                if (it.isFocused && !isFocused) {
-                    NavigationSoundPlayer.playMove(fromFocusChange = true)
-                }
-                isFocused = it.isFocused
-            }
+            .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onClick)
             .testTag("media_card_${item.id}"),
         shape = RoundedCornerShape(12.dp),

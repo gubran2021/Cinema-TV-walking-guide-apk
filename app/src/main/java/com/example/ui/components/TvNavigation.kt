@@ -63,13 +63,12 @@ enum class AppDestination(val title: String, val icon: ImageVector) {
 fun TvTopBar(
     currentDestination: AppDestination,
     onNavigate: (AppDestination) -> Unit,
-    autoFocusHome: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val homeFocusRequester = remember { FocusRequester() }
 
     LaunchedEffect(Unit) {
-        if (autoFocusHome && currentDestination == AppDestination.HOME) {
+        if (currentDestination == AppDestination.HOME) {
             runCatching { homeFocusRequester.requestFocus() }
         }
     }
@@ -163,12 +162,7 @@ fun TvTopBar(
                             },
                             shape = RoundedCornerShape(20.dp)
                         )
-                        .onFocusChanged {
-                            if (it.isFocused && !isFocused) {
-                                NavigationSoundPlayer.playMove(fromFocusChange = true)
-                            }
-                            isFocused = it.isFocused
-                        }
+                        .onFocusChanged { isFocused = it.isFocused }
                         .clickable { onNavigate(dest) }
                         .padding(horizontal = 14.dp, vertical = 8.dp)
                         .testTag("nav_item_${dest.name.lowercase()}"),

@@ -38,12 +38,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -54,7 +51,6 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.ui.components.FocusableCard
-import com.example.ui.state.SearchScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
@@ -69,50 +65,28 @@ import kotlinx.coroutines.delay
 fun SearchScreen(
     repository: TmdbRepository,
     onItemClick: (TmdbItem) -> Unit,
-    state: SearchScreenState = remember { SearchScreenState() },
     modifier: Modifier = Modifier
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+    var searchResults by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
     var isSearching by remember { mutableStateOf(false) }
-    var lastQueriedText by remember { mutableStateOf(if (state.searchResults.isNotEmpty()) state.searchQuery.trim() else "") }
-    val restoreFocusRequester = remember(state.lastFocusedItemId) { FocusRequester() }
 
     val quickTags = listOf(
         "Batman", "Spider-Man", "Fast", "Avatar", "Harry Potter",
         "Breaking Bad", "Game of Thrones", "Stranger Things", "Loki", "Wednesday"
     )
 
-    // Debounced search (skips redundant re-query when returning to already-loaded results)
-    LaunchedEffect(state.searchQuery) {
-        val trimmed = state.searchQuery.trim()
-        if (trimmed.length >= 2) {
-            if (trimmed == lastQueriedText && state.searchResults.isNotEmpty()) return@LaunchedEffect
+    // Debounced search
+    LaunchedEffect(searchQuery) {
+        if (searchQuery.trim().length >= 2) {
             delay(400)
             isSearching = true
-            val res = repository.searchMulti(trimmed)
-            state.searchResults = res.getOrDefault(emptyList())
-            lastQueriedText = trimmed
+            val res = repository.searchMulti(searchQuery.trim())
+            searchResults = res.getOrDefault(emptyList())
             isSearching = false
-        } else if (trimmed.isBlank()) {
-            state.searchResults = emptyList()
-            lastQueriedText = ""
+        } else if (searchQuery.isBlank()) {
+            searchResults = emptyList()
             isSearching = false
-        }
-    }
-
-    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, state.searchResults) {
-        val targetId = state.lastFocusedItemId
-        if (state.pendingRestore && targetId != null) {
-            val targetIdx = state.searchResults.indexOfFirst { it.id == targetId }
-            if (targetIdx >= 0) {
-                val isVisible = state.gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
-                if (!isVisible) {
-                    state.gridState.scrollToItem(targetIdx)
-                }
-                withFrameNanos {}
-                withFrameNanos {}
-                runCatching { restoreFocusRequester.requestFocus() }
-                state.pendingRestore = false
-            }
         }
     }
 
@@ -127,8 +101,8 @@ fun SearchScreen(
 
         // Search Input Bar
         OutlinedTextField(
-            value = state.searchQuery,
-            onValueChange = { state.searchQuery = it },
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
             placeholder = { Text("ابحث عن أفلام، مسلسلات، عروض عالمية...", color = TextGray, fontSize = 14.sp) },
             leadingIcon = {
                 Icon(
@@ -138,8 +112,8 @@ fun SearchScreen(
                 )
             },
             trailingIcon = {
-                if (state.searchQuery.isNotBlank()) {
-                    IconButton(onClick = { state.searchQuery = "" }) {
+                if (searchQuery.isNotBlank()) {
+                    IconButton(onClick = { searchQuery = "" }) {
                         Icon(
                             imageVector = Icons.Default.Clear,
                             contentDescription = "Clear",
@@ -191,7 +165,7 @@ fun SearchScreen(
                             shape = RoundedCornerShape(8.dp)
                         )
                         .onFocusChanged { isTagFocused = it.isFocused }
-                        .clickable { state.searchQuery = tag }
+                        .clickable { searchQuery = tag }
                         .padding(horizontal = 12.dp, vertical = 6.dp)
                         .testTag("search_tag_$tag")
                 ) {
@@ -217,7 +191,7 @@ fun SearchScreen(
             ) {
                 CircularProgressIndicator(color = CinemaGold)
             }
-        } else if (state.searchQuery.isNotBlank() && state.searchResults.isEmpty()) {
+        } else if (searchQuery.isNotBlank() && searchResults.isEmpty()) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -233,7 +207,7 @@ fun SearchScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "لا توجد نتائج مطابقة لـ \"${state.searchQuery}\"",
+                        text = "لا توجد نتائج مطابقة لـ \"$searchQuery\"",
                         color = TextWhite,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -248,7 +222,6 @@ fun SearchScreen(
             }
         } else {
             LazyVerticalGrid(
-                state = state.gridState,
                 columns = GridCells.Adaptive(minSize = 135.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -257,21 +230,10 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(
-                    items = state.searchResults.distinctBy { "${it.isTvShow}_${it.id}" },
-                    key = { "${it.isTvShow}_${it.id}" }
-                ) { item ->
+                items(searchResults, key = { it.id }) { item ->
                     FocusableCard(
                         item = item,
-                        onClick = {
-                            state.lastFocusedItemId = item.id
-                            onItemClick(item)
-                        },
-                        modifier = if (state.lastFocusedItemId == item.id) {
-                            Modifier.focusRequester(restoreFocusRequester)
-                        } else {
-                            Modifier
-                        },
+                        onClick = { onItemClick(item) },
                         width = 135,
                         height = 210
                     )

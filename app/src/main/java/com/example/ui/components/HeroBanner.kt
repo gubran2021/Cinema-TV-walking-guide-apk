@@ -49,7 +49,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -83,22 +82,14 @@ fun HeroCarouselBanner(
     items: List<TmdbItem>,
     onPlayClick: (TmdbItem) -> Unit,
     modifier: Modifier = Modifier,
-    downFocusRequester: FocusRequester? = null,
-    initialPage: Int = 0,
-    onPageChanged: (Int) -> Unit = {},
-    playFocusRequester: FocusRequester = remember { FocusRequester() }
+    downFocusRequester: FocusRequester? = null
 ) {
     if (items.isEmpty()) return
 
-    val safeInitialPage = initialPage.coerceIn(0, items.lastIndex)
-    val pagerState = rememberPagerState(initialPage = safeInitialPage, pageCount = { items.size })
+    val pagerState = rememberPagerState(pageCount = { items.size })
     val coroutineScope = rememberCoroutineScope()
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     var isPlayFocused by remember { mutableStateOf(false) }
-
-    LaunchedEffect(pagerState.currentPage) {
-        onPageChanged(pagerState.currentPage)
-    }
 
     fun moveSlide(step: Int) {
         if (items.size <= 1) return
@@ -301,9 +292,12 @@ fun HeroCarouselBanner(
                 ),
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier
-                    .focusRequester(playFocusRequester)
                     .onFocusChanged { isPlayFocused = it.isFocused }
-                    .safeDpadVerticalFocus(down = downFocusRequester)
+                    .focusProperties {
+                        if (downFocusRequester != null) {
+                            down = downFocusRequester
+                        }
+                    }
                     .border(
                         width = if (isPlayFocused) 2.5.dp else 0.dp,
                         color = if (isPlayFocused) FocusBorderGlow else Color.Transparent,
@@ -394,11 +388,7 @@ fun HeroBanner(
     onServerClick: () -> Unit,
     onFavoriteToggle: () -> Unit,
     modifier: Modifier = Modifier,
-    downFocusRequester: FocusRequester? = null,
-    playFocusRequester: FocusRequester = remember { FocusRequester() },
-    serversFocusRequester: FocusRequester = remember { FocusRequester() },
-    detailsFocusRequester: FocusRequester = remember { FocusRequester() },
-    favoriteFocusRequester: FocusRequester = remember { FocusRequester() }
+    downFocusRequester: FocusRequester? = null
 ) {
     if (item == null) return
 
@@ -553,9 +543,12 @@ fun HeroBanner(
                     ),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier
-                        .focusRequester(playFocusRequester)
                         .onFocusChanged { isPlayFocused = it.isFocused }
-                        .safeDpadVerticalFocus(down = downFocusRequester)
+                        .focusProperties {
+                            if (downFocusRequester != null) {
+                                down = downFocusRequester
+                            }
+                        }
                         .border(
                             width = if (isPlayFocused) 2.5.dp else 0.dp,
                             color = if (isPlayFocused) FocusBorderGlow else Color.Transparent,
@@ -585,7 +578,6 @@ fun HeroBanner(
                         contentColor = TextWhite
                     ),
                     modifier = Modifier
-                        .focusRequester(serversFocusRequester)
                         .onFocusChanged { isServerFocused = it.isFocused }
                         .border(
                             width = if (isServerFocused) 2.dp else 1.dp,
@@ -616,7 +608,6 @@ fun HeroBanner(
                         contentColor = TextWhite
                     ),
                     modifier = Modifier
-                        .focusRequester(detailsFocusRequester)
                         .onFocusChanged { isDetailsFocused = it.isFocused }
                         .border(
                             width = if (isDetailsFocused) 2.dp else 1.dp,
@@ -648,7 +639,6 @@ fun HeroBanner(
                             color = if (isFavFocused) FocusBorderGlow else Color.Transparent,
                             shape = RoundedCornerShape(8.dp)
                         )
-                        .focusRequester(favoriteFocusRequester)
                         .onFocusChanged { isFavFocused = it.isFocused }
                         .clickable(onClick = onFavoriteToggle)
                         .padding(10.dp)

@@ -1,9 +1,6 @@
 package com.example
 
-import android.app.Activity
 import android.os.Bundle
-import android.view.KeyEvent
-import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -19,14 +16,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.MediaCategory
@@ -35,7 +29,6 @@ import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.data.storage.FavoritesStorage
 import com.example.ui.components.AppDestination
-import com.example.ui.components.NavigationSoundPlayer
 import com.example.ui.components.TvTopBar
 import com.example.ui.screens.CategoryAllScreen
 import com.example.ui.screens.ExtractorScreen
@@ -46,12 +39,6 @@ import com.example.ui.screens.MoviesScreen
 import com.example.ui.screens.PlayerScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.TvShowsScreen
-import com.example.ui.state.CategoryAllState
-import com.example.ui.state.FavoritesScreenState
-import com.example.ui.state.HomeScreenState
-import com.example.ui.state.MoviesScreenState
-import com.example.ui.state.SearchScreenState
-import com.example.ui.state.TvShowsScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.MyApplicationTheme
 
@@ -71,58 +58,18 @@ data class PlayerLaunchData(
 data class CategoryAllLaunchData(
     val category: MediaCategory,
     val title: String,
-    val initialItems: List<TmdbItem>,
-    val state: CategoryAllState = CategoryAllState(initialItems)
+    val initialItems: List<TmdbItem>
 )
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-
-        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            android.util.Log.e("CinemaApp", "Crash intercepted on thread ${thread.name}", throwable)
-            if (thread == android.os.Looper.getMainLooper().thread) {
-                defaultHandler?.uncaughtException(thread, throwable)
-            } else {
-                android.util.Log.w("CinemaApp", "Suppressed non-fatal background crash: ${throwable.message}")
-            }
-        }
-
-        NavigationSoundPlayer.init(this)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
                 CinemaApp()
             }
-        }
-    }
-
-    override fun onDestroy() {
-        if (isFinishing) {
-            NavigationSoundPlayer.release()
-        }
-        super.onDestroy()
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        val isDpad = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
-            event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
-            event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
-            event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-        if (event.action == KeyEvent.ACTION_DOWN && (isDpad || event.keyCode == KeyEvent.KEYCODE_TAB)) {
-            NavigationSoundPlayer.playMove()
-        }
-        return if (isDpad) {
-            try {
-                super.dispatchKeyEvent(event)
-            } catch (e: Exception) {
-                android.util.Log.e("CinemaApp", "Suppressed D-Pad focus crash for key ${event.keyCode}", e)
-                true
-            }
-        } else {
-            super.dispatchKeyEvent(event)
         }
     }
 }
@@ -135,40 +82,11 @@ fun CinemaApp() {
     val favorites by storage.favorites.collectAsState()
     val history by storage.history.collectAsState()
     val favoriteServerId by storage.favoriteServerId.collectAsState()
-    val savedHwAccelMode by storage.hwAccelMode.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.HOME) }
     var selectedCategoryForAll by remember { mutableStateOf<CategoryAllLaunchData?>(null) }
     var selectedItemForDetails by remember { mutableStateOf<TmdbItem?>(null) }
     var playerData by remember { mutableStateOf<PlayerLaunchData?>(null) }
-
-    LaunchedEffect(playerData != null) {
-        NavigationSoundPlayer.isInVideoPlayer = (playerData != null)
-    }
-
-    // Preserved screen states & D-Pad focus memory across navigation
-    val homeState = remember { HomeScreenState() }
-    val moviesState = remember { MoviesScreenState() }
-    val tvShowsState = remember { TvShowsScreenState() }
-    val favoritesState = remember { FavoritesScreenState() }
-    val searchState = remember { SearchScreenState() }
-
-    fun markActiveDestinationPendingRestore() {
-        when (currentDestination) {
-            AppDestination.HOME -> if (homeState.lastFocusTarget != null) homeState.pendingRestore = true
-            AppDestination.MOVIES -> if (moviesState.lastFocusTarget != null) moviesState.pendingRestore = true
-            AppDestination.TV_SHOWS -> if (tvShowsState.lastFocusTarget != null) tvShowsState.pendingRestore = true
-            AppDestination.FAVORITES -> if (favoritesState.lastFocusedItemId != null) favoritesState.pendingRestore = true
-            AppDestination.SEARCH -> if (searchState.lastFocusedItemId != null) searchState.pendingRestore = true
-            AppDestination.EXTRACTOR -> Unit
-        }
-    }
-
-    val isRestoringAnyFocus = homeState.pendingRestore ||
-        moviesState.pendingRestore ||
-        tvShowsState.pendingRestore ||
-        favoritesState.pendingRestore ||
-        searchState.pendingRestore
 
     // When in PlayerScreen
     if (playerData != null) {
@@ -183,8 +101,6 @@ fun CinemaApp() {
             favoriteServerId = favoriteServerId,
             initialServerId = data.initialServerId,
             initialPositionMs = data.initialPositionMs,
-            initialHwAccelMode = savedHwAccelMode,
-            onSaveHwAccelMode = { modeName -> storage.setHwAccelMode(modeName) },
             onSaveProgress = { season, episode, positionMs, durationMs, serverId ->
                 storage.updateWatchProgress(
                     tmdbId = data.tmdbId,
@@ -199,12 +115,7 @@ fun CinemaApp() {
                     serverId = serverId
                 )
             },
-            onBack = {
-                playerData = null
-                if (selectedItemForDetails == null && selectedCategoryForAll == null) {
-                    markActiveDestinationPendingRestore()
-                }
-            }
+            onBack = { playerData = null }
         )
         return
     }
@@ -212,19 +123,8 @@ fun CinemaApp() {
     // When in MediaDetailsScreen
     if (selectedItemForDetails != null) {
         val item = selectedItemForDetails!!
-        val closeDetails = {
-            selectedItemForDetails = null
-            val catData = selectedCategoryForAll
-            if (catData != null) {
-                if (catData.state.lastFocusedItemId != null) {
-                    catData.state.pendingRestore = true
-                }
-            } else {
-                markActiveDestinationPendingRestore()
-            }
-        }
         BackHandler {
-            closeDetails()
+            selectedItemForDetails = null
         }
 
         MediaDetailsScreen(
@@ -233,7 +133,7 @@ fun CinemaApp() {
             repository = repository,
             favoriteServerId = favoriteServerId,
             onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) },
-            onBack = { closeDetails() },
+            onBack = { selectedItemForDetails = null },
             onPlay = { season, episode, serverId ->
                 val resumePos = storage.getSavedPosition(item.id, item.isTvShow, season, episode)
                 storage.addToHistory(item, season, episode, serverId)
@@ -267,40 +167,16 @@ fun CinemaApp() {
             title = catData.title,
             initialItems = catData.initialItems,
             repository = repository,
-            state = catData.state,
             onItemClick = { item -> selectedItemForDetails = item },
-            onBack = {
-                selectedCategoryForAll = null
-                markActiveDestinationPendingRestore()
-            }
+            onBack = { selectedCategoryForAll = null }
         )
         return
     }
-
-    val homeCoroutineScope = rememberCoroutineScope()
-    var lastBackPressTime by remember { mutableStateOf(0L) }
 
     // BackHandler for secondary tabs -> return to HOME
     if (currentDestination != AppDestination.HOME) {
         BackHandler {
             currentDestination = AppDestination.HOME
-        }
-    } else {
-        // Prevent accidental sudden exit from Home screen
-        BackHandler {
-            if (homeState.scrollState.value > 150) {
-                homeCoroutineScope.launch {
-                    homeState.scrollState.animateScrollTo(0)
-                }
-            } else {
-                val now = System.currentTimeMillis()
-                if (now - lastBackPressTime < 2000L) {
-                    (context as? Activity)?.finish()
-                } else {
-                    lastBackPressTime = now
-                    Toast.makeText(context, "اضغط مرة أخرى للخروج من التطبيق", Toast.LENGTH_SHORT).show()
-                }
-            }
         }
     }
 
@@ -311,14 +187,8 @@ fun CinemaApp() {
         topBar = {
             TvTopBar(
                 currentDestination = currentDestination,
-                autoFocusHome = !isRestoringAnyFocus,
                 onNavigate = { dest ->
                     selectedCategoryForAll = null
-                    homeState.pendingRestore = false
-                    moviesState.pendingRestore = false
-                    tvShowsState.pendingRestore = false
-                    favoritesState.pendingRestore = false
-                    searchState.pendingRestore = false
                     currentDestination = dest
                 }
             )
@@ -374,8 +244,7 @@ fun CinemaApp() {
                         },
                         onRemoveContinueWatching = { h ->
                             storage.removeFromHistory(h.id)
-                        },
-                        state = homeState
+                        }
                     )
 
                     AppDestination.MOVIES -> MoviesScreen(
@@ -398,8 +267,7 @@ fun CinemaApp() {
                         onToggleFavorite = { item -> storage.toggleFavorite(item) },
                         onSeeAllClick = { category, title, items ->
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
-                        },
-                        state = moviesState
+                        }
                     )
 
                     AppDestination.TV_SHOWS -> TvShowsScreen(
@@ -422,20 +290,17 @@ fun CinemaApp() {
                         onToggleFavorite = { item -> storage.toggleFavorite(item) },
                         onSeeAllClick = { category, title, items ->
                             selectedCategoryForAll = CategoryAllLaunchData(category, title, items)
-                        },
-                        state = tvShowsState
+                        }
                     )
 
                     AppDestination.SEARCH -> SearchScreen(
                         repository = repository,
-                        onItemClick = { item -> selectedItemForDetails = item },
-                        state = searchState
+                        onItemClick = { item -> selectedItemForDetails = item }
                     )
 
                     AppDestination.FAVORITES -> FavoritesScreen(
                         storage = storage,
-                        onItemClick = { item -> selectedItemForDetails = item },
-                        state = favoritesState
+                        onItemClick = { item -> selectedItemForDetails = item }
                     )
 
                     AppDestination.EXTRACTOR -> ExtractorScreen(
