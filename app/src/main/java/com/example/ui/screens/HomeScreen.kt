@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -233,15 +235,19 @@ fun HomeScreen(
 
                     LaunchedEffect(isHeroPlayFocused) {
                         if (!isHeroPlayFocused) return@LaunchedEffect
-                        // Run after Compose's default bring-into-view so the full banner is always shown
+                        val slowRevealSpec = tween<Float>(
+                            durationMillis = 750,
+                            easing = FastOutSlowInEasing
+                        )
+                        // Run after Compose's default bring-into-view so the full banner glides into view slowly
                         withFrameNanos {}
                         withFrameNanos {}
                         if (scrollState.value > 0) {
-                            scrollState.animateScrollTo(0)
+                            scrollState.animateScrollTo(0, animationSpec = slowRevealSpec)
                         }
                         delay(150)
                         if (isHeroPlayFocused && scrollState.value > 0) {
-                            scrollState.animateScrollTo(0)
+                            scrollState.animateScrollTo(0, animationSpec = slowRevealSpec)
                         }
                     }
 
