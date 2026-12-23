@@ -46,6 +46,11 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -238,11 +243,22 @@ private fun SeeAllArrowCard(
         )
     }
 
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+
     Card(
         modifier = modifier
             .width(width.dp)
             .height(height.dp)
             .scale(scale)
+            .onPreviewKeyEvent { keyEvent ->
+                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                val endKey = if (isRtl) Key.DirectionLeft else Key.DirectionRight
+                when (keyEvent.key) {
+                    // Stop focus on "الكل" instead of escaping upward to "إعداد السيرفرات"
+                    endKey, Key.DirectionUp -> true
+                    else -> false
+                }
+            }
             .onFocusChanged {
                 if (it.isFocused && !isFocused) {
                     NavigationSoundPlayer.playMove(fromFocusChange = true)

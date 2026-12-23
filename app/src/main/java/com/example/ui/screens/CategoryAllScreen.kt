@@ -172,7 +172,10 @@ fun CategoryAllScreen(
                     state.itemsList = (state.itemsList + fetched).distinctBy { it.id }
                     state.currentPage = nextPage
                     pagesFetched++
-                    if (state.itemsList.size == prevSize && pagesFetched >= 2) break
+                    if (state.itemsList.size == prevSize && pagesFetched >= 2) {
+                        state.hasMorePages = false
+                        break
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -261,7 +264,7 @@ fun CategoryAllScreen(
         }
     }
 
-    // Keep full rows of 6 before the "عرض المزيد" button while more pages are available
+    // Keep full rows of 6 while more pages are available
     val displayedItems by remember(state.itemsList, state.hasMorePages) {
         derivedStateOf {
             if (state.hasMorePages && state.itemsList.size >= columnCount) {
@@ -270,6 +273,29 @@ fun CategoryAllScreen(
             } else {
                 state.itemsList
             }
+        }
+    }
+
+    // Automatically load the next batch seamlessly when scrolling near the end
+    val shouldAutoLoadMore by remember(displayedItems.size, state.hasMorePages, isLoadingMore, loadMoreError) {
+        derivedStateOf {
+            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+            displayedItems.isNotEmpty() &&
+                state.hasMorePages &&
+                !isLoadingMore &&
+                loadMoreError == null &&
+                lastVisible >= (displayedItems.lastIndex - columnCount * 2).coerceAtLeast(0)
+        }
+    }
+
+    LaunchedEffect(shouldAutoLoadMore, activeFilterKey) {
+        if (shouldAutoLoadMore) {
+            val currentAligned = (state.itemsList.size / columnCount) * columnCount
+            startLoad(
+                targetTotalAligned = currentAligned + itemsPerBatch,
+                expectedFilters = state.filters,
+                expectedKey = activeFilterKey
+            )
         }
     }
 
@@ -558,7 +584,7 @@ fun CategoryAllScreen(
                         )
                     }
 
-                    if (state.hasMorePages) {
+                    if (isLoadingMore || (loadMoreError != null && state.hasMorePages)) {
                         item(span = { GridItemSpan(maxLineSpan) }) {
                             Column(
                                 modifier = Modifier
@@ -566,7 +592,13 @@ fun CategoryAllScreen(
                                     .padding(vertical = 12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                if (loadMoreError != null && !isLoadingMore) {
+                                if (isLoadingMore) {
+                                    CircularProgressIndicator(
+                                        color = CinemaGold,
+                                        modifier = Modifier.size(24.dp),
+                                        strokeWidth = 2.5.dp
+                                    )
+                                } else if (loadMoreError != null) {
                                     Text(
                                         text = loadMoreError ?: "",
                                         color = CinemaRed,
@@ -574,25 +606,6 @@ fun CategoryAllScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     Spacer(modifier = Modifier.height(6.dp))
-                                }
-                                if (isLoadingMore) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = CinemaGold,
-                                            modifier = Modifier.size(22.dp),
-                                            strokeWidth = 2.5.dp
-                                        )
-                                        Text(
-                                            text = "جاري تحميل المزيد...",
-                                            color = TextGray,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                } else {
-                                    var isLoadMoreFocused by remember { mutableStateOf(false) }
                                     Button(
                                         onClick = {
                                             val currentAligned = (state.itemsList.size / columnCount) * columnCount
@@ -603,21 +616,14 @@ fun CategoryAllScreen(
                                             )
                                         },
                                         colors = ButtonDefaults.buttonColors(
-                                            containerColor = if (isLoadMoreFocused) CinemaGold else CinemaRed,
-                                            contentColor = if (isLoadMoreFocused) CinemaBlack else Color.White
+                                            containerColor = CinemaRed,
+                                            contentColor = Color.White
                                         ),
                                         shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier
-                                            .onFocusChanged { isLoadMoreFocused = it.isFocused }
-                                            .border(
-                                                width = if (isLoadMoreFocused) 2.dp else 0.dp,
-                                                color = if (isLoadMoreFocused) FocusBorderGlow else Color.Transparent,
-                                                shape = RoundedCornerShape(8.dp)
-                                            )
-                                            .testTag("category_all_load_more")
+                                        modifier = Modifier.testTag("category_all_retry_more")
                                     ) {
                                         Text(
-                                            text = if (effectiveIsTv) "عرض المزيد من المسلسلات" else "عرض المزيد من الأفلام",
+                                            text = "إعادة المحاولة",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Bold
                                         )
