@@ -36,11 +36,11 @@ data class StreamServer(
                 tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "vidly",
-                name = "Vidly Pro (سيرفر 3)",
-                description = "سيرفر احترافي سريع يدعم الأفلام والمسلسلات والأنمي",
-                movieUrlPattern = "https://vidly.pro/movie/{id}",
-                tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
+                id = "vidup",
+                name = "VidUp Server (سيرفر 3)",
+                description = "سيرفر سريع استجابة عالية وبدون تقطيع",
+                movieUrlPattern = "https://vidup.to/movie/{id}",
+                tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidqueen",
@@ -50,11 +50,11 @@ data class StreamServer(
                 tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "vidup",
-                name = "VidUp Server (سيرفر 5)",
-                description = "سيرفر سريع استجابة عالية وبدون تقطيع",
-                movieUrlPattern = "https://vidup.to/movie/{id}",
-                tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
+                id = "vidly",
+                name = "Vidly Pro (سيرفر 5)",
+                description = "سيرفر احترافي سريع يدعم الأفلام والمسلسلات والأنمي",
+                movieUrlPattern = "https://vidly.pro/movie/{id}",
+                tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidfast",

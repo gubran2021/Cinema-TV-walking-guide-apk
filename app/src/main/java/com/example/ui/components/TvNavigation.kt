@@ -77,7 +77,7 @@ fun TvTopBar(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(64.dp)
+            .height(72.dp)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
@@ -93,11 +93,11 @@ fun TvTopBar(
         // App Brand Logo
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(end = 24.dp)
+            modifier = Modifier.padding(end = 20.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(44.dp)
                     .clip(RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center
             ) {
@@ -105,7 +105,7 @@ fun TvTopBar(
                     imageVector = Icons.Default.Tv,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(22.dp)
+                    modifier = Modifier.size(34.dp)
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -114,16 +114,16 @@ fun TvTopBar(
                     text = "CINEMA",
                     color = TextWhite,
                     fontWeight = FontWeight.Black,
-                    fontSize = 18.sp,
-                    letterSpacing = 1.sp
+                    fontSize = 26.sp,
+                    letterSpacing = 1.2.sp
                 )
-                Spacer(modifier = Modifier.width(4.dp))
+                Spacer(modifier = Modifier.width(5.dp))
                 Text(
                     text = "TV",
                     color = CinemaGold,
                     fontWeight = FontWeight.Black,
-                    fontSize = 18.sp,
-                    letterSpacing = 1.sp
+                    fontSize = 26.sp,
+                    letterSpacing = 1.2.sp
                 )
             }
         }
