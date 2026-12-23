@@ -464,9 +464,9 @@ fun MediaDetailsScreen(
                     Text(
                         text = overview,
                         color = TextWhite,
-                        fontSize = 24.sp,
+                        fontSize = 20.sp,
                         fontWeight = FontWeight.Medium,
-                        lineHeight = 36.sp
+                        lineHeight = 30.sp
                     )
                 }
             }
@@ -477,6 +477,7 @@ fun MediaDetailsScreen(
                     title = "أعمال مشابهة قد تعجبك",
                     items = similarItems,
                     onItemClick = onItemClick,
+                    titleColor = CinemaGold,
                     modifier = Modifier.offset(y = (-20).dp)
                 )
             }

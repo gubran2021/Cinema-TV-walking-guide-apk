@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -74,10 +75,9 @@ fun TvTopBar(
         }
     }
 
-    Row(
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
-            .height(72.dp)
             .background(
                 Brush.verticalGradient(
                     colors = listOf(
@@ -87,106 +87,129 @@ fun TvTopBar(
                     )
                 )
             )
-            .padding(horizontal = 24.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        // App Brand Logo
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(end = 20.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(8.dp)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Tv,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
-            Row {
-                Text(
-                    text = "CINEMA",
-                    color = TextWhite,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 26.sp,
-                    letterSpacing = 1.2.sp
-                )
-                Spacer(modifier = Modifier.width(5.dp))
-                Text(
-                    text = "TV",
-                    color = CinemaGold,
-                    fontWeight = FontWeight.Black,
-                    fontSize = 26.sp,
-                    letterSpacing = 1.2.sp
-                )
-            }
-        }
+        val isWideTv = maxWidth >= 1060.dp
+        val barHeight = if (isWideTv) 84.dp else 78.dp
+        val outerPadding = if (isWideTv) 20.dp else 12.dp
+        val tabFontSize = if (isWideTv) 26.sp else 23.sp
+        val tabIconSize = if (isWideTv) 26.dp else 22.dp
+        val tabHorizontalPad = if (isWideTv) 12.dp else 8.dp
+        val tabVerticalPad = if (isWideTv) 8.dp else 6.dp
+        val tabIconGap = if (isWideTv) 6.dp else 4.dp
+        val tabSpacing = if (isWideTv) 6.dp else 3.dp
+        val tabCorner = if (isWideTv) 26.dp else 22.dp
 
-        Spacer(modifier = Modifier.weight(1f))
-
-        // Navigation Tabs with D-Pad TV Focus
         Row(
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(barHeight)
+                .padding(horizontal = outerPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppDestination.entries.forEach { dest ->
-                val isSelected = currentDestination == dest
-                var isFocused by remember { mutableStateOf(false) }
-
+            // App Brand Logo
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(end = if (isWideTv) 16.dp else 10.dp)
+            ) {
                 Box(
                     modifier = Modifier
-                        .then(
-                            if (dest == AppDestination.HOME) Modifier.focusRequester(homeFocusRequester)
-                            else Modifier
-                        )
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            when {
-                                isSelected -> CinemaRed
-                                isFocused -> CinemaSurfaceVariant
-                                else -> Color.Transparent
-                            }
-                        )
-                        .border(
-                            width = if (isFocused) 2.5.dp else 1.5.dp,
-                            color = when {
-                                isFocused -> FocusBorderGlow
-                                isSelected -> CinemaGold
-                                else -> Color.Transparent
-                            },
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                        .onFocusChanged {
-                            if (it.isFocused && !isFocused) {
-                                NavigationSoundPlayer.playMove(fromFocusChange = true)
-                            }
-                            isFocused = it.isFocused
-                        }
-                        .clickable { onNavigate(dest) }
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                        .testTag("nav_item_${dest.name.lowercase()}"),
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(8.dp)),
                     contentAlignment = Alignment.Center
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = dest.icon,
-                            contentDescription = dest.title,
-                            tint = if (isSelected || isFocused) TextWhite else TextGray,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = dest.title,
-                            color = if (isSelected || isFocused) TextWhite else TextGray,
-                            fontSize = 13.sp,
-                            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium
-                        )
+                    Icon(
+                        imageVector = Icons.Default.Tv,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(34.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Row {
+                    Text(
+                        text = "CINEMA",
+                        color = TextWhite,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 26.sp,
+                        letterSpacing = 1.2.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Spacer(modifier = Modifier.width(5.dp))
+                    Text(
+                        text = "TV",
+                        color = CinemaGold,
+                        fontWeight = FontWeight.Black,
+                        fontSize = 26.sp,
+                        letterSpacing = 1.2.sp,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.weight(1f))
+
+            // Navigation Tabs with D-Pad TV Focus
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(tabSpacing),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AppDestination.entries.forEach { dest ->
+                    val isSelected = currentDestination == dest
+                    var isFocused by remember { mutableStateOf(false) }
+
+                    Box(
+                        modifier = Modifier
+                            .then(
+                                if (dest == AppDestination.HOME) Modifier.focusRequester(homeFocusRequester)
+                                else Modifier
+                            )
+                            .clip(RoundedCornerShape(tabCorner))
+                            .background(
+                                when {
+                                    isSelected -> CinemaRed
+                                    isFocused -> CinemaSurfaceVariant
+                                    else -> Color.Transparent
+                                }
+                            )
+                            .border(
+                                width = if (isFocused) 2.5.dp else 1.5.dp,
+                                color = when {
+                                    isFocused -> FocusBorderGlow
+                                    isSelected -> CinemaGold
+                                    else -> Color.Transparent
+                                },
+                                shape = RoundedCornerShape(tabCorner)
+                            )
+                            .onFocusChanged {
+                                if (it.isFocused && !isFocused) {
+                                    NavigationSoundPlayer.playMove(fromFocusChange = true)
+                                }
+                                isFocused = it.isFocused
+                            }
+                            .clickable { onNavigate(dest) }
+                            .padding(horizontal = tabHorizontalPad, vertical = tabVerticalPad)
+                            .testTag("nav_item_${dest.name.lowercase()}"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = dest.icon,
+                                contentDescription = dest.title,
+                                tint = if (isSelected || isFocused) TextWhite else TextGray,
+                                modifier = Modifier.size(tabIconSize)
+                            )
+                            Spacer(modifier = Modifier.width(tabIconGap))
+                            Text(
+                                text = dest.title,
+                                color = if (isSelected || isFocused) TextWhite else TextGray,
+                                fontSize = tabFontSize,
+                                fontWeight = if (isSelected || isFocused) FontWeight.Black else FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
                     }
                 }
             }
