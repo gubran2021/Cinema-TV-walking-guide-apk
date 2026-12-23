@@ -870,6 +870,20 @@ fun PlayerScreen(
         triggerHudBanner(secLabel)
     }
 
+    fun seekVideoBy(deltaMs: Long) {
+        if (isUsingNativePlayer) {
+            seekNativeBy(deltaMs)
+        } else {
+            val deltaSec = deltaMs / 1000.0
+            webViewInstance?.evaluateJavascript(
+                "(function(){ document.querySelectorAll('video').forEach(function(v){ try { v.currentTime = Math.max(0, (v.currentTime || 0) + ($deltaSec)); } catch(_) {} }); })();",
+                null
+            )
+            val secLabel = if (deltaMs > 0) "+${deltaMs / 1000} ثانية ⏩" else "${deltaMs / 1000} ثانية ⏪"
+            triggerHudBanner(secLabel)
+        }
+    }
+
     fun togglePlayPause() {
         if (isUsingNativePlayer) {
             val player = exoPlayerInstance ?: return
@@ -1263,20 +1277,16 @@ fun PlayerScreen(
                         }
                     }
 
-                    // When controls overlay is hidden: OK opens controls + focuses controls, Left/Right seeks in Native Player
+                    // When controls overlay is hidden: OK opens controls + focuses controls, Left/Right seeks strictly left (-10s) / right (+10s)
                     if (!showControls) {
                         when (code) {
                             KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                if (isUsingNativePlayer) {
-                                    seekNativeBy(10_000L)
-                                    return@onPreviewKeyEvent true
-                                }
+                                seekVideoBy(10_000L)
+                                return@onPreviewKeyEvent true
                             }
                             KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                if (isUsingNativePlayer) {
-                                    seekNativeBy(-10_000L)
-                                    return@onPreviewKeyEvent true
-                                }
+                                seekVideoBy(-10_000L)
+                                return@onPreviewKeyEvent true
                             }
                             KeyEvent.KEYCODE_DPAD_CENTER,
                             KeyEvent.KEYCODE_ENTER,
@@ -2050,222 +2060,220 @@ fun PlayerScreen(
                         )
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
-                    // Built-in Native Player Seekbar + Play/Pause/Rewind/Forward
+                    // Built-in Native Player Seekbar + Play/Pause/Rewind/Forward (always LTR so Left = Rewind/Left, Right = Forward/Right)
                     if (isUsingNativePlayer) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        ) {
-                            var isRewFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { seekNativeBy(-10_000L) },
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isRewFocused) CinemaGold else Color.Transparent)
-                                    .border(1.dp, if (isRewFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .onFocusChanged { isRewFocused = it.isFocused }
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
                             ) {
-                                Icon(
-                                    Icons.Default.FastRewind,
-                                    contentDescription = "Rewind 10s",
-                                    tint = if (isRewFocused) CinemaBlack else TextWhite
-                                )
-                            }
-
-                            var isPlayFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { togglePlayPause() },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isPlayFocused) CinemaGold else CinemaRed)
-                                    .border(1.5.dp, if (isPlayFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .onFocusChanged { isPlayFocused = it.isFocused }
-                            ) {
-                                Icon(
-                                    imageVector = if (isVideoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
-                                    tint = if (isPlayFocused) CinemaBlack else Color.White
-                                )
-                            }
-
-                            var isFwdFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { seekNativeBy(10_000L) },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isFwdFocused) CinemaGold else Color.Transparent)
-                                    .border(1.dp, if (isFwdFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .onFocusChanged { isFwdFocused = it.isFocused }
-                            ) {
-                                Icon(
-                                    Icons.Default.FastForward,
-                                    contentDescription = "Forward 10s",
-                                    tint = if (isFwdFocused) CinemaBlack else TextWhite
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            Text(
-                                text = formatDurationMs(playbackPosMs),
-                                color = CinemaGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            val maxDur = nativeDurationMs.coerceAtLeast(1L)
-                            var isSeekbarFocused by remember { mutableStateOf(false) }
-                            var dragFraction by remember { mutableStateOf<Float?>(null) }
-                            val currentFraction = (dragFraction ?: (playbackPosMs.toFloat() / maxDur.toFloat())).coerceIn(0f, 1f)
-                            val isLtr = LocalLayoutDirection.current == LayoutDirection.Ltr
-                            val thumbInsetPx = with(LocalDensity.current) { 10.dp.toPx() }
-                            val trackHeightDp = if (isSeekbarFocused) 5.dp else 3.dp
-                            val thumbRadiusDp = if (isSeekbarFocused) 7.dp else 5.dp
-
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .padding(horizontal = 8.dp)
-                                    .focusRequester(seekbarFocusRequester)
-                                    .onFocusChanged { isSeekbarFocused = it.isFocused || it.hasFocus }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                                            when (keyEvent.nativeKeyEvent.keyCode) {
-                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                    seekNativeBy(10_000L)
-                                                    interactionTick++
-                                                    true
-                                                }
-                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                    seekNativeBy(-10_000L)
-                                                    interactionTick++
-                                                    true
-                                                }
-                                                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                                    togglePlayPause()
-                                                    interactionTick++
-                                                    true
-                                                }
-                                                else -> false
-                                            }
-                                        } else {
-                                            false
-                                        }
-                                    }
-                                    .focusable()
-                                    .pointerInput(maxDur, isLtr) {
-                                        detectTapGestures { offset ->
-                                            val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                            val rawFrac = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
-                                            val fraction = if (isLtr) rawFrac else 1f - rawFrac
-                                            val target = (fraction * maxDur).toLong()
-                                            exoPlayerInstance?.seekTo(target)
-                                            playbackPosMs = target
-                                            interactionTick++
-                                        }
-                                    }
-                                    .pointerInput(maxDur, isLtr) {
-                                        detectHorizontalDragGestures(
-                                            onDragStart = { offset ->
-                                                val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                                val rawFrac = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
-                                                dragFraction = if (isLtr) rawFrac else 1f - rawFrac
-                                                interactionTick++
-                                            },
-                                            onHorizontalDrag = { change, _ ->
-                                                change.consume()
-                                                val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                                val rawFrac = ((change.position.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
-                                                dragFraction = if (isLtr) rawFrac else 1f - rawFrac
-                                                interactionTick++
-                                            },
-                                            onDragEnd = {
-                                                dragFraction?.let { frac ->
-                                                    val target = (frac * maxDur).toLong()
-                                                    exoPlayerInstance?.seekTo(target)
-                                                    playbackPosMs = target
-                                                }
-                                                dragFraction = null
-                                                interactionTick++
-                                            },
-                                            onDragCancel = {
-                                                dragFraction = null
-                                            }
-                                        )
-                                    }
-                                    .testTag("player_seekbar_line")
-                            ) {
-                                Canvas(
+                                var isRewFocused by remember { mutableStateOf(false) }
+                                IconButton(
+                                    onClick = { seekNativeBy(-10_000L) },
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(24.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isRewFocused) CinemaGold else Color.Transparent)
+                                        .border(1.dp, if (isRewFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .onFocusChanged { isRewFocused = it.isFocused }
                                 ) {
-                                    val centerY = size.height / 2f
-                                    val startX = thumbInsetPx
-                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                    val trackHeightPx = trackHeightDp.toPx()
-                                    val trackTop = centerY - trackHeightPx / 2f
-                                    val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
-                                    val activeWidth = (usableWidth * currentFraction).coerceIn(0f, usableWidth)
-                                    val thumbX = if (isLtr) startX + activeWidth else startX + usableWidth - activeWidth
-                                    val thumbRadiusPx = thumbRadiusDp.toPx()
-
-                                    // Tight subtle glow around the thin line when focused on TV D-Pad
-                                    if (isSeekbarFocused) {
-                                        val glowPad = 3.dp.toPx()
-                                        drawRoundRect(
-                                            color = FocusBorderGlow.copy(alpha = 0.35f),
-                                            topLeft = Offset(startX - glowPad, trackTop - glowPad),
-                                            size = Size(usableWidth + glowPad * 2f, trackHeightPx + glowPad * 2f),
-                                            cornerRadius = CornerRadius((trackHeightPx + glowPad * 2f) / 2f)
-                                        )
-                                    }
-
-                                    // Inactive slim background track
-                                    drawRoundRect(
-                                        color = Color.White.copy(alpha = if (isSeekbarFocused) 0.38f else 0.25f),
-                                        topLeft = Offset(startX, trackTop),
-                                        size = Size(usableWidth, trackHeightPx),
-                                        cornerRadius = corner
+                                    Icon(
+                                        Icons.Default.FastRewind,
+                                        contentDescription = "Rewind 10s",
+                                        tint = if (isRewFocused) CinemaBlack else TextWhite
                                     )
+                                }
 
-                                    // Active slim progress track
-                                    if (activeWidth > 0f) {
+                                var isPlayFocused by remember { mutableStateOf(false) }
+                                IconButton(
+                                    onClick = { togglePlayPause() },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isPlayFocused) CinemaGold else CinemaRed)
+                                        .border(1.5.dp, if (isPlayFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .onFocusChanged { isPlayFocused = it.isFocused }
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVideoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = if (isPlayFocused) CinemaBlack else Color.White
+                                    )
+                                }
+
+                                var isFwdFocused by remember { mutableStateOf(false) }
+                                IconButton(
+                                    onClick = { seekNativeBy(10_000L) },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isFwdFocused) CinemaGold else Color.Transparent)
+                                        .border(1.dp, if (isFwdFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .onFocusChanged { isFwdFocused = it.isFocused }
+                                ) {
+                                    Icon(
+                                        Icons.Default.FastForward,
+                                        contentDescription = "Forward 10s",
+                                        tint = if (isFwdFocused) CinemaBlack else TextWhite
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Text(
+                                    text = formatDurationMs(playbackPosMs),
+                                    color = CinemaGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+
+                                val maxDur = nativeDurationMs.coerceAtLeast(1L)
+                                var isSeekbarFocused by remember { mutableStateOf(false) }
+                                var dragFraction by remember { mutableStateOf<Float?>(null) }
+                                val currentFraction = (dragFraction ?: (playbackPosMs.toFloat() / maxDur.toFloat())).coerceIn(0f, 1f)
+                                val thumbInsetPx = with(LocalDensity.current) { 10.dp.toPx() }
+                                val trackHeightDp = if (isSeekbarFocused) 5.dp else 3.dp
+                                val thumbRadiusDp = if (isSeekbarFocused) 7.dp else 5.dp
+
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .padding(horizontal = 8.dp)
+                                        .focusRequester(seekbarFocusRequester)
+                                        .onFocusChanged { isSeekbarFocused = it.isFocused || it.hasFocus }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                                when (keyEvent.nativeKeyEvent.keyCode) {
+                                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                        seekNativeBy(10_000L)
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                        seekNativeBy(-10_000L)
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                                        togglePlayPause()
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    else -> false
+                                                }
+                                            } else {
+                                                false
+                                            }
+                                        }
+                                        .focusable()
+                                        .pointerInput(maxDur) {
+                                            detectTapGestures { offset ->
+                                                val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                                val fraction = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                val target = (fraction * maxDur).toLong()
+                                                exoPlayerInstance?.seekTo(target)
+                                                playbackPosMs = target
+                                                interactionTick++
+                                            }
+                                        }
+                                        .pointerInput(maxDur) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { offset ->
+                                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                                    dragFraction = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                    interactionTick++
+                                                },
+                                                onHorizontalDrag = { change, _ ->
+                                                    change.consume()
+                                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                                    dragFraction = ((change.position.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                    interactionTick++
+                                                },
+                                                onDragEnd = {
+                                                    dragFraction?.let { frac ->
+                                                        val target = (frac * maxDur).toLong()
+                                                        exoPlayerInstance?.seekTo(target)
+                                                        playbackPosMs = target
+                                                    }
+                                                    dragFraction = null
+                                                    interactionTick++
+                                                },
+                                                onDragCancel = {
+                                                    dragFraction = null
+                                                }
+                                            )
+                                        }
+                                        .testTag("player_seekbar_line")
+                                ) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(24.dp)
+                                    ) {
+                                        val centerY = size.height / 2f
+                                        val startX = thumbInsetPx
+                                        val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                        val trackHeightPx = trackHeightDp.toPx()
+                                        val trackTop = centerY - trackHeightPx / 2f
+                                        val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+                                        val activeWidth = (usableWidth * currentFraction).coerceIn(0f, usableWidth)
+                                        val thumbX = startX + activeWidth
+                                        val thumbRadiusPx = thumbRadiusDp.toPx()
+
+                                        // Tight subtle glow around the thin line when focused on TV D-Pad
+                                        if (isSeekbarFocused) {
+                                            val glowPad = 3.dp.toPx()
+                                            drawRoundRect(
+                                                color = FocusBorderGlow.copy(alpha = 0.35f),
+                                                topLeft = Offset(startX - glowPad, trackTop - glowPad),
+                                                size = Size(usableWidth + glowPad * 2f, trackHeightPx + glowPad * 2f),
+                                                cornerRadius = CornerRadius((trackHeightPx + glowPad * 2f) / 2f)
+                                            )
+                                        }
+
+                                        // Inactive slim background track
                                         drawRoundRect(
-                                            color = if (isSeekbarFocused) CinemaGold else CinemaRed,
-                                            topLeft = Offset(if (isLtr) startX else thumbX, trackTop),
-                                            size = Size(activeWidth, trackHeightPx),
+                                            color = Color.White.copy(alpha = if (isSeekbarFocused) 0.38f else 0.25f),
+                                            topLeft = Offset(startX, trackTop),
+                                            size = Size(usableWidth, trackHeightPx),
                                             cornerRadius = corner
                                         )
-                                    }
 
-                                    // Crisp focus halo around the thumb
-                                    if (isSeekbarFocused) {
+                                        // Active slim progress track (always left-to-right)
+                                        if (activeWidth > 0f) {
+                                            drawRoundRect(
+                                                color = if (isSeekbarFocused) CinemaGold else CinemaRed,
+                                                topLeft = Offset(startX, trackTop),
+                                                size = Size(activeWidth, trackHeightPx),
+                                                cornerRadius = corner
+                                            )
+                                        }
+
+                                        // Crisp focus halo around the thumb
+                                        if (isSeekbarFocused) {
+                                            drawCircle(
+                                                color = FocusBorderGlow.copy(alpha = 0.45f),
+                                                radius = thumbRadiusPx + 3.dp.toPx(),
+                                                center = Offset(thumbX, centerY)
+                                            )
+                                        }
+
+                                        // Slim circular thumb
                                         drawCircle(
-                                            color = FocusBorderGlow.copy(alpha = 0.45f),
-                                            radius = thumbRadiusPx + 3.dp.toPx(),
+                                            color = if (isSeekbarFocused) Color.White else CinemaGold,
+                                            radius = thumbRadiusPx,
                                             center = Offset(thumbX, centerY)
                                         )
                                     }
-
-                                    // Slim circular thumb
-                                    drawCircle(
-                                        color = if (isSeekbarFocused) Color.White else CinemaGold,
-                                        radius = thumbRadiusPx,
-                                        center = Offset(thumbX, centerY)
-                                    )
                                 }
-                            }
 
-                            Text(
-                                text = formatDurationMs(nativeDurationMs),
-                                color = TextGray,
-                                fontSize = 11.sp
-                            )
+                                Text(
+                                    text = formatDurationMs(nativeDurationMs),
+                                    color = TextGray,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
 
