@@ -2,6 +2,7 @@ package com.example
 
 import android.app.Activity
 import android.os.Bundle
+import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -92,6 +93,23 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme {
                 CinemaApp()
             }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val isDpad = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+            event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+        return if (isDpad) {
+            try {
+                super.dispatchKeyEvent(event)
+            } catch (e: Exception) {
+                android.util.Log.e("CinemaApp", "Suppressed D-Pad focus crash for key ${event.keyCode}", e)
+                true
+            }
+        } else {
+            super.dispatchKeyEvent(event)
         }
     }
 }

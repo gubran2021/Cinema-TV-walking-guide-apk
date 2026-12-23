@@ -257,7 +257,10 @@ fun SearchScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(state.searchResults, key = { it.id }) { item ->
+                items(
+                    items = state.searchResults.distinctBy { "${it.isTvShow}_${it.id}" },
+                    key = { "${it.isTvShow}_${it.id}" }
+                ) { item ->
                     FocusableCard(
                         item = item,
                         onClick = {

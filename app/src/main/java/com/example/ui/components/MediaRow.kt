@@ -164,7 +164,7 @@ fun MediaRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            itemsIndexed(items, key = { _, item -> item.id }) { index, item ->
+            itemsIndexed(items, key = { index, item -> "${item.id}_$index" }) { index, item ->
                 FocusableCard(
                     item = item,
                     onClick = { onItemClick(item) },
