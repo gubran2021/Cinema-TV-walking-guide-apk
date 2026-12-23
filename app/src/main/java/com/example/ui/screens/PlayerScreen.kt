@@ -154,6 +154,7 @@ import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.data.model.StreamServer
+import com.example.player.MediaCodecHardwareHelper
 import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleLoadState
@@ -282,21 +283,7 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
 }
 
 private fun isLikelySoftwareDecoder(codecName: String): Boolean {
-    val lower = codecName.lowercase(Locale.ROOT)
-    return lower.startsWith("c2.android.") ||
-        lower.startsWith("omx.google.") ||
-        lower.startsWith("sw.") ||
-        lower.contains(".sw.") ||
-        lower.contains("software") ||
-        lower.contains("ffmpeg") ||
-        lower.contains("libvpx") ||
-        lower.contains("libaom") ||
-        lower.contains("dav1d")
-}
-
-@OptIn(UnstableApi::class)
-private fun isHardwareDecoderInfo(info: androidx.media3.exoplayer.mediacodec.MediaCodecInfo): Boolean {
-    return info.hardwareAccelerated && !isLikelySoftwareDecoder(info.name)
+    return MediaCodecHardwareHelper.isLikelySoftwareDecoder(codecName)
 }
 
 @OptIn(UnstableApi::class)
@@ -357,6 +344,7 @@ fun PlayerScreen(
     var activeVideoDecoderName by remember { mutableStateOf<String?>(null) }
     var activeVideoDecoderIsHardware by remember { mutableStateOf<Boolean?>(null) }
     var droppedVideoFrames by remember { mutableIntStateOf(0) }
+    val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
 
@@ -574,27 +562,10 @@ fun PlayerScreen(
             val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
                 .setDefaultRequestProperties(headers)
 
-            // Hardware-first MediaCodec selection (HW+/HW rank real SoC hardware decoders first; SW ranks software first)
-            val codecSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                    mimeType,
-                    requiresSecureDecoder,
-                    requiresTunnelingDecoder
-                )
-                if (hwAccelMode.preferSoftwareCodec) {
-                    decoders.sortedBy { info ->
-                        if (isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated) 0 else 1
-                    }
-                } else {
-                    decoders.sortedBy { info ->
-                        when {
-                            isHardwareDecoderInfo(info) -> 0
-                            !isLikelySoftwareDecoder(info.name) -> 1
-                            else -> 2
-                        }
-                    }
-                }
-            }
+            // Real hardware-first MediaCodec selection (HW+/HW prefer SoC hardware decoders; SW prefers software)
+            val codecSelector = MediaCodecHardwareHelper.buildSelector(
+                preferSoftware = hwAccelMode.preferSoftwareCodec
+            )
 
             val renderersFactory = DefaultRenderersFactory(context)
                 .setExtensionRendererMode(hwAccelMode.extensionMode)
@@ -2738,7 +2709,7 @@ fun PlayerScreen(
                                 null -> "غير محدد"
                             }
                             Text(
-                                text = "مفكّك الفيديو الفعلي: $activeVideoDecoderName • $typeLabel",
+                                text = "مفكّك MediaCodec الفعلي: $activeVideoDecoderName • $typeLabel",
                                 color = if (activeVideoDecoderIsHardware == true) CinemaCyan else CinemaGold,
                                 fontSize = 12.sp,
                                 maxLines = 2,
@@ -2748,6 +2719,15 @@ fun PlayerScreen(
                                 text = "الإطارات المتساقطة: $droppedVideoFrames",
                                 color = if (droppedVideoFrames > 15) CinemaRed else TextGray,
                                 fontSize = 11.sp
+                            )
+                        }
+                        if (deviceHardwareCodecs.isNotEmpty()) {
+                            Text(
+                                text = "عتاد MediaCodec المدعوم: " + deviceHardwareCodecs.joinToString(" • ") { "${it.formatLabel} (${it.decoderName})" },
+                                color = TextGray,
+                                fontSize = 10.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Text(
