@@ -144,23 +144,21 @@ fun ContinueWatchingRow(
             horizontalArrangement = Arrangement.spacedBy(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            itemsIndexed(items, key = { index, it -> "cw_${it.id}_${it.season}_${it.episode}_$index" }) { index, item ->
+            itemsIndexed(items, key = { _, it -> "cw_${it.id}_${it.season}_${it.episode}" }) { index, item ->
                 ContinueWatchingCard(
                     item = item,
                     onClick = { onItemClick(item) },
                     onRemoveClick = { onRemoveClick(item) },
-                    modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester),
-                    cardModifier = Modifier
+                    modifier = Modifier
                         .then(
                             if (index == anchorCardIndex) Modifier.focusRequester(cardsFocusRequester) else Modifier
                         )
-                        .then(
-                            if (restoreFocusItemId != null && item.id == restoreFocusItemId) {
-                                Modifier.focusRequester(restoreCardRequester)
-                            } else {
-                                Modifier
-                            }
-                        )
+                        .safeDpadVerticalFocus(down = downFocusRequester),
+                    cardModifier = if (restoreFocusItemId != null && item.id == restoreFocusItemId) {
+                        Modifier.focusRequester(restoreCardRequester)
+                    } else {
+                        Modifier
+                    }
                 )
             }
         }
