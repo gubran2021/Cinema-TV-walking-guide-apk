@@ -195,7 +195,12 @@ private fun ContinueWatchingCard(
                     color = if (isFocused) FocusBorderGlow else Color.White.copy(alpha = 0.08f),
                     shape = RoundedCornerShape(10.dp)
                 )
-                .onFocusChanged { isFocused = it.isFocused }
+                .onFocusChanged {
+                    if (it.isFocused && !isFocused) {
+                        NavigationSoundPlayer.playMove(fromFocusChange = true)
+                    }
+                    isFocused = it.isFocused
+                }
                 .clickable { onClick() }
                 .testTag("continue_watching_card_${item.id}")
         ) {

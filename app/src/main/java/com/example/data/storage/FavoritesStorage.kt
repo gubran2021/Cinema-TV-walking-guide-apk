@@ -83,6 +83,9 @@ class FavoritesStorage(context: Context) {
     private val _favoriteServerId = MutableStateFlow<String?>(prefs.getString("favorite_server_id", null))
     val favoriteServerId: StateFlow<String?> = _favoriteServerId.asStateFlow()
 
+    private val _hwAccelMode = MutableStateFlow(prefs.getString("hw_accel_mode", "HW_PLUS") ?: "HW_PLUS")
+    val hwAccelMode: StateFlow<String> = _hwAccelMode.asStateFlow()
+
     init {
         loadFavorites()
         loadHistory()
@@ -244,5 +247,10 @@ class FavoritesStorage(context: Context) {
     fun clearFavoriteServer() {
         _favoriteServerId.value = null
         prefs.edit().remove("favorite_server_id").apply()
+    }
+
+    fun setHwAccelMode(modeName: String) {
+        _hwAccelMode.value = modeName
+        prefs.edit().putString("hw_accel_mode", modeName).apply()
     }
 }

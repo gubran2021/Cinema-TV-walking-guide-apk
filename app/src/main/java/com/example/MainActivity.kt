@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -34,6 +35,7 @@ import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.data.storage.FavoritesStorage
 import com.example.ui.components.AppDestination
+import com.example.ui.components.NavigationSoundPlayer
 import com.example.ui.components.TvTopBar
 import com.example.ui.screens.CategoryAllScreen
 import com.example.ui.screens.ExtractorScreen
@@ -87,6 +89,7 @@ class MainActivity : ComponentActivity() {
             }
         }
 
+        NavigationSoundPlayer.init(this)
         configureAppCheck(this, intent)
         enableEdgeToEdge()
         setContent {
@@ -96,11 +99,21 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onDestroy() {
+        if (isFinishing) {
+            NavigationSoundPlayer.release()
+        }
+        super.onDestroy()
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         val isDpad = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+        if (event.action == KeyEvent.ACTION_DOWN && (isDpad || event.keyCode == KeyEvent.KEYCODE_TAB)) {
+            NavigationSoundPlayer.playMove()
+        }
         return if (isDpad) {
             try {
                 super.dispatchKeyEvent(event)
@@ -122,11 +135,16 @@ fun CinemaApp() {
     val favorites by storage.favorites.collectAsState()
     val history by storage.history.collectAsState()
     val favoriteServerId by storage.favoriteServerId.collectAsState()
+    val savedHwAccelMode by storage.hwAccelMode.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.HOME) }
     var selectedCategoryForAll by remember { mutableStateOf<CategoryAllLaunchData?>(null) }
     var selectedItemForDetails by remember { mutableStateOf<TmdbItem?>(null) }
     var playerData by remember { mutableStateOf<PlayerLaunchData?>(null) }
+
+    LaunchedEffect(playerData != null) {
+        NavigationSoundPlayer.isInVideoPlayer = (playerData != null)
+    }
 
     // Preserved screen states & D-Pad focus memory across navigation
     val homeState = remember { HomeScreenState() }
@@ -165,6 +183,8 @@ fun CinemaApp() {
             favoriteServerId = favoriteServerId,
             initialServerId = data.initialServerId,
             initialPositionMs = data.initialPositionMs,
+            initialHwAccelMode = savedHwAccelMode,
+            onSaveHwAccelMode = { modeName -> storage.setHwAccelMode(modeName) },
             onSaveProgress = { season, episode, positionMs, durationMs, serverId ->
                 storage.updateWatchProgress(
                     tmdbId = data.tmdbId,

@@ -427,7 +427,12 @@ private fun FilterSelectorChip(
                 color = borderColor,
                 shape = RoundedCornerShape(10.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged {
+                if (it.isFocused && !isFocused) {
+                    NavigationSoundPlayer.playMove(fromFocusChange = true)
+                }
+                isFocused = it.isFocused
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag(testTag)
@@ -477,7 +482,12 @@ private fun ClearFiltersChip(
                 color = if (isFocused) FocusBorderGlow else CinemaRed.copy(alpha = 0.7f),
                 shape = RoundedCornerShape(10.dp)
             )
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged {
+                if (it.isFocused && !isFocused) {
+                    NavigationSoundPlayer.playMove(fromFocusChange = true)
+                }
+                isFocused = it.isFocused
+            }
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .testTag("filter_clear_all_button")
@@ -660,8 +670,11 @@ private fun FilterOptionTile(
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged {
+                if (it.isFocused && !isFocused) {
+                    NavigationSoundPlayer.playMove(fromFocusChange = true)
+                    onFocusGained()
+                }
                 isFocused = it.isFocused
-                if (it.isFocused) onFocusGained()
             }
             .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 10.dp)

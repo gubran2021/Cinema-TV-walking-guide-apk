@@ -242,7 +242,12 @@ private fun SeeAllArrowCard(
             .width(width.dp)
             .height(height.dp)
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .onFocusChanged {
+                if (it.isFocused && !isFocused) {
+                    NavigationSoundPlayer.playMove(fromFocusChange = true)
+                }
+                isFocused = it.isFocused
+            }
             .clickable(onClick = onClick)
             .testTag("see_all_$title"),
         shape = RoundedCornerShape(14.dp),
