@@ -20,6 +20,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -39,6 +40,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -81,8 +83,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -94,6 +94,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -103,12 +104,15 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -131,7 +135,9 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -168,6 +174,7 @@ import com.example.ui.theme.TextWhite
 import com.example.ui.video.HdrColorEngine
 import com.example.ui.video.HdrColorPreset
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import org.json.JSONObject
@@ -186,8 +193,10 @@ private class PlayerJsBridge(
 ) {
     @JavascriptInterface
     fun reportPlayback(seconds: Double, playing: Boolean) {
-        if (seconds >= 0) {
-            onTimeUpdate((seconds * 1000.0).toLong(), playing)
+        runCatching {
+            if (seconds >= 0) {
+                onTimeUpdate((seconds * 1000.0).toLong(), playing)
+            }
         }
     }
 
@@ -365,6 +374,7 @@ fun PlayerScreen(
 
     // Automatic Server Failover State
     var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
+    var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -380,6 +390,18 @@ fun PlayerScreen(
     var isLoadingSubtitleList by remember { mutableStateOf(false) }
     var selectedSubtitleTrack by remember { mutableStateOf<RemoteSubtitleTrack?>(null) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
+    var aiSmartSubtitlesEnabled by remember { mutableStateOf(true) }
+    var hasEmbeddedSubtitles by remember { mutableStateOf(false) }
+    var embeddedSubtitleLang by remember { mutableStateOf<String?>(null) }
+    var embeddedCueRawText by remember { mutableStateOf<String?>(null) }
+    var embeddedCuePositionMs by remember { mutableLongStateOf(0L) }
+    var liveAiArabicText by remember { mutableStateOf<String?>(null) }
+    var liveAiError by remember { mutableStateOf<String?>(null) }
+    var isAiSyncing by remember { mutableStateOf(false) }
+    var hasAutoAlignedCurrentStream by remember(tmdbId, season, episode, activePlayerStreamUrl) {
+        mutableStateOf(false)
+    }
+    val playerCoroutineScope = rememberCoroutineScope()
 
     // TV Remote HUD Banner state
     var showRemoteBanner by remember { mutableStateOf(false) }
@@ -416,6 +438,11 @@ fun PlayerScreen(
         activeVideoDecoderName = null
         pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
+        hasEmbeddedSubtitles = false
+        embeddedSubtitleLang = null
+        embeddedCueRawText = null
+        liveAiArabicText = null
+        liveAiError = null
         isLoading = true
 
         if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
@@ -427,6 +454,11 @@ fun PlayerScreen(
             )
         } else {
             sniffedStream = null
+            webViewInstance?.let { wv ->
+                lastLoadedWebUrl = activeUrl
+                val headers = mapOf("Referer" to activeUrl)
+                wv.loadUrl(activeUrl, headers)
+            }
         }
     }
 
@@ -548,7 +580,8 @@ fun PlayerScreen(
                     }
                 }
 
-            // Force highest supported video resolution & bitrate without artificial cap
+            // Force highest supported video resolution & bitrate without artificial cap,
+            // and enable embedded text tracks so spoken dialogue can be synced/translated with AI.
             val trackSelector = DefaultTrackSelector(context, AdaptiveTrackSelection.Factory()).apply {
                 setParameters(
                     buildUponParameters()
@@ -563,6 +596,9 @@ fun PlayerScreen(
                         .setAllowAudioMixedChannelCountAdaptiveness(true)
                         .setAllowAudioMixedSampleRateAdaptiveness(true)
                         .setConstrainAudioChannelCountToDeviceCapabilities(true)
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setPreferredTextLanguages("ar", "ara", "en", "eng")
+                        .setSelectUndeterminedTextLanguage(true)
                 )
             }
 
@@ -616,8 +652,51 @@ fun PlayerScreen(
                     }
                 }
 
+                override fun onTracksChanged(tracks: Tracks) {
+                    var foundText = false
+                    var bestLang: String? = null
+                    for (group in tracks.groups) {
+                        if (group.type == C.TRACK_TYPE_TEXT) {
+                            for (i in 0 until group.length) {
+                                if (group.isTrackSupported(i)) {
+                                    foundText = true
+                                    val lang = group.getTrackFormat(i).language
+                                    if (!lang.isNullOrBlank()) {
+                                        if (bestLang == null || lang.startsWith("ar", ignoreCase = true) ||
+                                            (lang.startsWith("en", ignoreCase = true) && !bestLang.startsWith("ar", ignoreCase = true))
+                                        ) {
+                                            bestLang = lang
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    hasEmbeddedSubtitles = foundText
+                    embeddedSubtitleLang = bestLang
+                }
+
+                override fun onCues(cueGroup: CueGroup) {
+                    val text = cueGroup.cues
+                        .mapNotNull { it.text?.toString()?.trim() }
+                        .filter { it.isNotBlank() }
+                        .joinToString("\n")
+                    val cleaned = SubtitleManager.cleanSpokenLine(text)
+                    embeddedCueRawText = cleaned.ifBlank { null }
+                    if (cleaned.isNotBlank()) {
+                        embeddedCuePositionMs = player.currentPosition.coerceAtLeast(0L)
+                    }
+                }
+
                 override fun onPlaybackStateChanged(playbackState: Int) {
                     nativeIsBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_ENDED) {
+                        if (isTv && !hasTriggeredAutoNext) {
+                            hasTriggeredAutoNext = true
+                            episode += 1
+                            triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
+                        }
+                    }
                     if (playbackState == Player.STATE_READY) {
                         val dur = player.duration.coerceAtLeast(0L)
                         nativeDurationMs = dur
@@ -697,6 +776,11 @@ fun PlayerScreen(
                 if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 5_000L) {
                     lastSavedPositionMs = pos
                     onSaveProgress(season, episode, pos, nativeDurationMs, currentServer.id)
+                }
+                if (isTv && !hasTriggeredAutoNext && nativeDurationMs > 5000L && pos >= nativeDurationMs - 1500L) {
+                    hasTriggeredAutoNext = true
+                    episode += 1
+                    triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
                 }
             }
             delay(200)
@@ -820,23 +904,32 @@ fun PlayerScreen(
         availableSubtitleTracks = emptyList()
         selectedSubtitleTrack = null
         subtitlesEnabled = true
+        liveAiArabicText = null
+        liveAiError = null
+        embeddedCueRawText = null
     }
 
-    // Load Mandatory / Selected Arabic Subtitles automatically
+    // Load Mandatory / Selected Arabic Subtitles automatically (prioritizing current spoken playback position)
     LaunchedEffect(tmdbId, isTv, season, episode, subtitleReloadTrigger, selectedSubtitleTrack) {
         if (tmdbId <= 0) {
             subtitleState = SubtitleLoadState.Unavailable("بث مخصص بدون معرف ترجمة")
             subtitleStatusLabel = "بث مخصص بدون معرف ترجمة"
             return@LaunchedEffect
         }
-        subtitleCues = emptyList()
+        if (selectedSubtitleTrack?.isEmbeddedStream != true) {
+            subtitleCues = emptyList()
+        }
+        val positionProvider = {
+            (exoPlayerInstance?.currentPosition ?: playbackPosMs).coerceAtLeast(initialPositionMs)
+        }
         val flow = if (selectedSubtitleTrack != null) {
             subtitleManager.loadSpecificSubtitleTrack(
                 tmdbId = tmdbId,
                 isTv = isTv,
                 season = season,
                 episode = episode,
-                track = selectedSubtitleTrack!!
+                track = selectedSubtitleTrack!!,
+                priorityPositionProvider = positionProvider
             )
         } else {
             subtitleManager.loadMandatoryArabicSubtitles(
@@ -844,7 +937,8 @@ fun PlayerScreen(
                 isTv = isTv,
                 season = season,
                 episode = episode,
-                forceRefresh = subtitleReloadTrigger > 0
+                forceRefresh = subtitleReloadTrigger > 0,
+                priorityPositionProvider = positionProvider
             )
         }
         flow.collect { state ->
@@ -855,7 +949,7 @@ fun PlayerScreen(
                 }
                 is SubtitleLoadState.Translating -> {
                     subtitleCues = state.partialCues
-                    subtitleStatusLabel = "ترجمة عربية فورية (${state.translatedCount}/${state.totalCount})..."
+                    subtitleStatusLabel = "ترجمة ذكية AI (${state.translatedCount}/${state.totalCount})..."
                 }
                 is SubtitleLoadState.Ready -> {
                     subtitleCues = state.cues
@@ -868,15 +962,84 @@ fun PlayerScreen(
         }
     }
 
-    // Populate available online subtitle tracks when Subtitle Picker opens
-    LaunchedEffect(showSubtitlePicker, tmdbId, isTv, season, episode) {
-        if (showSubtitlePicker && availableSubtitleTracks.isEmpty() && tmdbId > 0) {
+    // Real-time AI spoken dialogue translation for embedded video stream captions (100% locked to audio)
+    LaunchedEffect(embeddedCueRawText, aiSmartSubtitlesEnabled, subtitlesEnabled, selectedSubtitleTrack) {
+        val raw = embeddedCueRawText
+        if (!subtitlesEnabled || raw.isNullOrBlank()) {
+            liveAiArabicText = null
+            return@LaunchedEffect
+        }
+        if (subtitleManager.containsArabicLetters(raw)) {
+            liveAiArabicText = raw
+            liveAiError = null
+            subtitleStatusLabel = "ترجمة مدمجة متزامنة مع الصوت (100%)"
+            return@LaunchedEffect
+        }
+        val useLiveAi = aiSmartSubtitlesEnabled || selectedSubtitleTrack?.isEmbeddedStream == true
+        if (!useLiveAi) {
+            liveAiArabicText = null
+            return@LaunchedEffect
+        }
+        // Only override an explicit human SRT selection when the user specifically chose Live AI
+        if (selectedSubtitleTrack != null && !selectedSubtitleTrack!!.isEmbeddedStream) {
+            return@LaunchedEffect
+        }
+        val result = subtitleManager.translateLiveLineToArabic(raw)
+        if (result.isSuccess) {
+            val translated = result.getOrNull()
+            if (!translated.isNullOrBlank()) {
+                liveAiArabicText = translated
+                liveAiError = null
+                subtitleStatusLabel = "ترجمة ذكية AI متزامنة مع الصوت"
+            }
+        } else {
+            liveAiError = result.exceptionOrNull()?.localizedMessage ?: "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
+        }
+    }
+
+    // Automatic Smart AI Offset Calibration when both embedded English speech & online Arabic SRT are available
+    LaunchedEffect(
+        embeddedCueRawText,
+        subtitleCues.isNotEmpty(),
+        hasAutoAlignedCurrentStream,
+        selectedSubtitleTrack
+    ) {
+        val raw = embeddedCueRawText
+        if (hasAutoAlignedCurrentStream ||
+            raw.isNullOrBlank() ||
+            subtitleCues.isEmpty() ||
+            subtitleManager.containsArabicLetters(raw) ||
+            selectedSubtitleTrack?.isEmbeddedStream == true ||
+            !aiSmartSubtitlesEnabled
+        ) {
+            return@LaunchedEffect
+        }
+        if (raw.length >= 12) {
+            hasAutoAlignedCurrentStream = true
+            val calibratedOffset = subtitleManager.computeSmartSyncOffsetMs(
+                spokenLine = raw,
+                spokenPositionMs = embeddedCuePositionMs,
+                cues = subtitleCues,
+                currentOffsetMs = subtitleOffsetMs
+            )
+            if (calibratedOffset != null && kotlin.math.abs(calibratedOffset - subtitleOffsetMs) >= 700L) {
+                subtitleOffsetMs = calibratedOffset
+                triggerHudBanner("✨ تمت مزامنة الترجمة تلقائياً بالذكاء الاصطناعي (${formatOffsetSec(calibratedOffset)})")
+            }
+        }
+    }
+
+    // Populate available online & embedded subtitle tracks when Subtitle Picker opens
+    LaunchedEffect(showSubtitlePicker, tmdbId, isTv, season, episode, hasEmbeddedSubtitles, embeddedSubtitleLang) {
+        if (showSubtitlePicker) {
             isLoadingSubtitleList = true
             availableSubtitleTracks = subtitleManager.getAvailableSubtitleTracks(
                 tmdbId = tmdbId,
                 isTv = isTv,
                 season = season,
-                episode = episode
+                episode = episode,
+                hasEmbeddedStreamSubtitles = hasEmbeddedSubtitles,
+                embeddedStreamLang = embeddedSubtitleLang
             )
             isLoadingSubtitleList = false
         }
@@ -928,6 +1091,71 @@ fun PlayerScreen(
     val activeSubtitleCue = remember(subtitleCues, playbackPosMs, subtitleOffsetMs) {
         val effectiveMs = (playbackPosMs + subtitleOffsetMs).coerceAtLeast(0L)
         SubtitleParser.findActiveCue(subtitleCues, effectiveMs)
+    }
+
+    // Choose the sharpest dialogue-locked Arabic line:
+    // 1. Native embedded Arabic from the stream (0ms drift)
+    // 2. Real-time Gemini AI translation of embedded spoken speech (0ms drift)
+    // 3. Online Arabic / Gemini-translated SRT aligned with AI/manual offset
+    val displayedSubtitleText: String? = remember(
+        subtitlesEnabled,
+        selectedSubtitleTrack,
+        hasEmbeddedSubtitles,
+        embeddedCueRawText,
+        liveAiArabicText,
+        aiSmartSubtitlesEnabled,
+        activeSubtitleCue
+    ) {
+        if (!subtitlesEnabled) return@remember null
+        val rawEmbedded = embeddedCueRawText
+        when {
+            selectedSubtitleTrack?.isEmbeddedStream == true ->
+                liveAiArabicText?.takeIf { it.isNotBlank() }
+            hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleManager.containsArabicLetters(rawEmbedded) ->
+                rawEmbedded
+            aiSmartSubtitlesEnabled && (selectedSubtitleTrack == null) && !liveAiArabicText.isNullOrBlank() ->
+                liveAiArabicText
+            else -> activeSubtitleCue?.text?.takeIf { it.isNotBlank() }
+        }
+    }
+
+    fun triggerSmartAiSubtitleSync() {
+        val rawEmbedded = embeddedCueRawText
+        if (hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleCues.isNotEmpty() && !subtitleManager.containsArabicLetters(rawEmbedded)) {
+            if (isAiSyncing) return
+            isAiSyncing = true
+            triggerHudBanner("✨ جاري مزامنة الترجمة مع الكلام الفعلي بالذكاء الاصطناعي...")
+            playerCoroutineScope.launch {
+                val aligned = subtitleManager.computeSmartSyncOffsetMs(
+                    spokenLine = rawEmbedded,
+                    spokenPositionMs = embeddedCuePositionMs,
+                    cues = subtitleCues,
+                    currentOffsetMs = subtitleOffsetMs
+                )
+                isAiSyncing = false
+                if (aligned != null) {
+                    subtitleOffsetMs = aligned
+                    triggerHudBanner("✅ تمت المزامنة الذكية مع الكلام (${formatOffsetSec(aligned)})")
+                } else {
+                    aiSmartSubtitlesEnabled = true
+                    triggerHudBanner("✨ تم تفعيل الترجمة الذكية AI المباشرة على صوت الفيديو")
+                }
+            }
+        } else {
+            aiSmartSubtitlesEnabled = !aiSmartSubtitlesEnabled
+            if (aiSmartSubtitlesEnabled) {
+                triggerHudBanner(
+                    if (hasEmbeddedSubtitles) "✨ الترجمة الذكية AI مفعّلة ومتزامنة مع الصوت"
+                    else "✨ تم تفعيل الترجمة الذكية AI — جاري ترتيب الأولوية لمشهدك الحالي"
+                )
+                if (!hasEmbeddedSubtitles && subtitleCues.isEmpty()) {
+                    subtitleReloadTrigger++
+                }
+            } else {
+                liveAiArabicText = null
+                triggerHudBanner("💬 تم التبديل إلى ملف الترجمة التقليدي")
+            }
+        }
     }
 
     BackHandler {
@@ -1036,18 +1264,18 @@ fun PlayerScreen(
                         }
                     }
 
-                    // When controls overlay is hidden: OK opens controls + focuses controls, Left/Right seeks in Native Player
+                    // When controls overlay is hidden: OK opens controls + focuses controls, Left advances / Right rewinds matching RTL seekbar
                     if (!showControls) {
                         when (code) {
                             KeyEvent.KEYCODE_DPAD_RIGHT -> {
                                 if (isUsingNativePlayer) {
-                                    seekNativeBy(10_000L)
+                                    seekNativeBy(-10_000L)
                                     return@onPreviewKeyEvent true
                                 }
                             }
                             KeyEvent.KEYCODE_DPAD_LEFT -> {
                                 if (isUsingNativePlayer) {
-                                    seekNativeBy(-10_000L)
+                                    seekNativeBy(10_000L)
                                     return@onPreviewKeyEvent true
                                 }
                             }
@@ -1149,6 +1377,20 @@ fun PlayerScreen(
                     }
 
                     webViewClient = object : WebViewClient() {
+                        override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                            mainHandler.post {
+                                runCatching {
+                                    (view?.parent as? ViewGroup)?.removeView(view)
+                                    view?.destroy()
+                                }
+                                if (!isUsingNativePlayer) {
+                                    switchServer(1)
+                                    triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
+                                }
+                            }
+                            return true
+                        }
+
                         override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                             if (!isUsingNativePlayer) {
                                 isLoading = true
@@ -1382,6 +1624,7 @@ fun PlayerScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         player = exoPlayerInstance
+                        subtitleView?.visibility = View.GONE
                         keepScreenOn = true
                         isFocusable = false
                         isFocusableInTouchMode = false
@@ -1432,11 +1675,11 @@ fun PlayerScreen(
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (subtitlesEnabled && activeSubtitleCue != null) {
+            if (subtitlesEnabled && !displayedSubtitleText.isNullOrBlank()) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Box(contentAlignment = Alignment.Center) {
                         Text(
-                            text = activeSubtitleCue.text,
+                            text = displayedSubtitleText,
                             style = TextStyle(
                                 color = Color.Black,
                                 fontSize = 34.sp,
@@ -1448,7 +1691,7 @@ fun PlayerScreen(
                             )
                         )
                         Text(
-                            text = activeSubtitleCue.text,
+                            text = displayedSubtitleText,
                             style = TextStyle(
                                 color = Color.White,
                                 fontSize = 34.sp,
@@ -1808,139 +2051,226 @@ fun PlayerScreen(
                         )
                         .padding(horizontal = 20.dp, vertical = 12.dp)
                 ) {
-                    // Built-in Native Player Seekbar + Play/Pause/Rewind/Forward
+                    // Built-in Native Player Seekbar + Play/Pause/Rewind/Forward (always RTL: right-to-left)
                     if (isUsingNativePlayer) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(bottom = 8.dp)
-                        ) {
-                            var isRewFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { seekNativeBy(-10_000L) },
+                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isRewFocused) CinemaGold else Color.Transparent)
-                                    .border(1.dp, if (isRewFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .onFocusChanged { isRewFocused = it.isFocused }
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
                             ) {
-                                Icon(
-                                    Icons.Default.FastRewind,
-                                    contentDescription = "Rewind 10s",
-                                    tint = if (isRewFocused) CinemaBlack else TextWhite
+                                var isRewFocused by remember { mutableStateOf(false) }
+                                IconButton(
+                                    onClick = { seekNativeBy(-10_000L) },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isRewFocused) CinemaGold else Color.Transparent)
+                                        .border(1.dp, if (isRewFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .onFocusChanged { isRewFocused = it.isFocused }
+                                ) {
+                                    Icon(
+                                        Icons.Default.FastRewind,
+                                        contentDescription = "Rewind 10s",
+                                        tint = if (isRewFocused) CinemaBlack else TextWhite,
+                                        modifier = Modifier.graphicsLayer { scaleX = -1f }
+                                    )
+                                }
+
+                                var isPlayFocused by remember { mutableStateOf(false) }
+                                IconButton(
+                                    onClick = { togglePlayPause() },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isPlayFocused) CinemaGold else CinemaRed)
+                                        .border(1.5.dp, if (isPlayFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .onFocusChanged { isPlayFocused = it.isFocused }
+                                ) {
+                                    Icon(
+                                        imageVector = if (isVideoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                        contentDescription = "Play/Pause",
+                                        tint = if (isPlayFocused) CinemaBlack else Color.White
+                                    )
+                                }
+
+                                var isFwdFocused by remember { mutableStateOf(false) }
+                                IconButton(
+                                    onClick = { seekNativeBy(10_000L) },
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isFwdFocused) CinemaGold else Color.Transparent)
+                                        .border(1.dp, if (isFwdFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
+                                        .onFocusChanged { isFwdFocused = it.isFocused }
+                                ) {
+                                    Icon(
+                                        Icons.Default.FastForward,
+                                        contentDescription = "Forward 10s",
+                                        tint = if (isFwdFocused) CinemaBlack else TextWhite,
+                                        modifier = Modifier.graphicsLayer { scaleX = -1f }
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(8.dp))
+
+                                Text(
+                                    text = formatDurationMs(playbackPosMs),
+                                    color = CinemaGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
-                            }
 
-                            var isPlayFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { togglePlayPause() },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isPlayFocused) CinemaGold else CinemaRed)
-                                    .border(1.5.dp, if (isPlayFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .onFocusChanged { isPlayFocused = it.isFocused }
-                            ) {
-                                Icon(
-                                    imageVector = if (isVideoPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
-                                    tint = if (isPlayFocused) CinemaBlack else Color.White
-                                )
-                            }
+                                val maxDur = nativeDurationMs.coerceAtLeast(1L)
+                                var isSeekbarFocused by remember { mutableStateOf(false) }
+                                var dragFraction by remember { mutableStateOf<Float?>(null) }
+                                val currentFraction = (dragFraction ?: (playbackPosMs.toFloat() / maxDur.toFloat())).coerceIn(0f, 1f)
+                                val isLtr = false
+                                val thumbInsetPx = with(LocalDensity.current) { 10.dp.toPx() }
+                                val trackHeightDp = if (isSeekbarFocused) 5.dp else 3.dp
+                                val thumbRadiusDp = if (isSeekbarFocused) 7.dp else 5.dp
 
-                            var isFwdFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { seekNativeBy(10_000L) },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isFwdFocused) CinemaGold else Color.Transparent)
-                                    .border(1.dp, if (isFwdFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                                    .onFocusChanged { isFwdFocused = it.isFocused }
-                            ) {
-                                Icon(
-                                    Icons.Default.FastForward,
-                                    contentDescription = "Forward 10s",
-                                    tint = if (isFwdFocused) CinemaBlack else TextWhite
-                                )
-                            }
-
-                            Spacer(modifier = Modifier.width(8.dp))
-
-                            Text(
-                                text = formatDurationMs(playbackPosMs),
-                                color = CinemaGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-
-                            val maxDur = nativeDurationMs.coerceAtLeast(1L)
-                            var isSeekbarFocused by remember { mutableStateOf(false) }
-                            Box(
-                                contentAlignment = Alignment.Center,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(horizontal = 8.dp)
-                                    .focusRequester(seekbarFocusRequester)
-                                    .onFocusChanged { isSeekbarFocused = it.isFocused || it.hasFocus }
-                                    .onPreviewKeyEvent { keyEvent ->
-                                        if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                                            when (keyEvent.nativeKeyEvent.keyCode) {
-                                                KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                                    seekNativeBy(10_000L)
-                                                    interactionTick++
-                                                    true
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .padding(horizontal = 8.dp)
+                                        .focusRequester(seekbarFocusRequester)
+                                        .onFocusChanged { isSeekbarFocused = it.isFocused || it.hasFocus }
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                                                when (keyEvent.nativeKeyEvent.keyCode) {
+                                                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                        seekNativeBy(-10_000L)
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                        seekNativeBy(10_000L)
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                                                        togglePlayPause()
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    else -> false
                                                 }
-                                                KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                                    seekNativeBy(-10_000L)
-                                                    interactionTick++
-                                                    true
-                                                }
-                                                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                                                    togglePlayPause()
-                                                    interactionTick++
-                                                    true
-                                                }
-                                                else -> false
+                                            } else {
+                                                false
                                             }
-                                        } else {
-                                            false
                                         }
+                                        .focusable()
+                                        .pointerInput(maxDur, isLtr) {
+                                            detectTapGestures { offset ->
+                                                val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                                val rawFrac = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                val fraction = 1f - rawFrac
+                                                val target = (fraction * maxDur).toLong()
+                                                exoPlayerInstance?.seekTo(target)
+                                                playbackPosMs = target
+                                                interactionTick++
+                                            }
+                                        }
+                                        .pointerInput(maxDur, isLtr) {
+                                            detectHorizontalDragGestures(
+                                                onDragStart = { offset ->
+                                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                                    val rawFrac = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                    dragFraction = 1f - rawFrac
+                                                    interactionTick++
+                                                },
+                                                onHorizontalDrag = { change, _ ->
+                                                    change.consume()
+                                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                                    val rawFrac = ((change.position.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                    dragFraction = 1f - rawFrac
+                                                    interactionTick++
+                                                },
+                                                onDragEnd = {
+                                                    dragFraction?.let { frac ->
+                                                        val target = (frac * maxDur).toLong()
+                                                        exoPlayerInstance?.seekTo(target)
+                                                        playbackPosMs = target
+                                                    }
+                                                    dragFraction = null
+                                                    interactionTick++
+                                                },
+                                                onDragCancel = {
+                                                    dragFraction = null
+                                                }
+                                            )
+                                        }
+                                        .testTag("player_seekbar_line")
+                                ) {
+                                    Canvas(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(24.dp)
+                                    ) {
+                                        val centerY = size.height / 2f
+                                        val startX = thumbInsetPx
+                                        val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
+                                        val trackHeightPx = trackHeightDp.toPx()
+                                        val trackTop = centerY - trackHeightPx / 2f
+                                        val corner = CornerRadius(trackHeightPx / 2f, trackHeightPx / 2f)
+                                        val activeWidth = (usableWidth * currentFraction).coerceIn(0f, usableWidth)
+                                        val thumbX = startX + usableWidth - activeWidth
+                                        val thumbRadiusPx = thumbRadiusDp.toPx()
+
+                                        // Tight subtle glow around the thin line when focused on TV D-Pad
+                                        if (isSeekbarFocused) {
+                                            val glowPad = 3.dp.toPx()
+                                            drawRoundRect(
+                                                color = FocusBorderGlow.copy(alpha = 0.35f),
+                                                topLeft = Offset(startX - glowPad, trackTop - glowPad),
+                                                size = Size(usableWidth + glowPad * 2f, trackHeightPx + glowPad * 2f),
+                                                cornerRadius = CornerRadius((trackHeightPx + glowPad * 2f) / 2f)
+                                            )
+                                        }
+
+                                        // Inactive slim background track
+                                        drawRoundRect(
+                                            color = Color.White.copy(alpha = if (isSeekbarFocused) 0.38f else 0.25f),
+                                            topLeft = Offset(startX, trackTop),
+                                            size = Size(usableWidth, trackHeightPx),
+                                            cornerRadius = corner
+                                        )
+
+                                        // Active slim progress track (always right-to-left)
+                                        if (activeWidth > 0f) {
+                                            drawRoundRect(
+                                                color = if (isSeekbarFocused) CinemaGold else CinemaRed,
+                                                topLeft = Offset(thumbX, trackTop),
+                                                size = Size(activeWidth, trackHeightPx),
+                                                cornerRadius = corner
+                                            )
+                                        }
+
+                                        // Crisp focus halo around the thumb
+                                        if (isSeekbarFocused) {
+                                            drawCircle(
+                                                color = FocusBorderGlow.copy(alpha = 0.45f),
+                                                radius = thumbRadiusPx + 3.dp.toPx(),
+                                                center = Offset(thumbX, centerY)
+                                            )
+                                        }
+
+                                        // Slim circular thumb
+                                        drawCircle(
+                                            color = if (isSeekbarFocused) Color.White else CinemaGold,
+                                            radius = thumbRadiusPx,
+                                            center = Offset(thumbX, centerY)
+                                        )
                                     }
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isSeekbarFocused) CinemaGold.copy(alpha = 0.14f) else Color.Transparent
-                                    )
-                                    .border(
-                                        width = if (isSeekbarFocused) 2.dp else 0.dp,
-                                        color = if (isSeekbarFocused) FocusBorderGlow else Color.Transparent,
-                                        shape = RoundedCornerShape(10.dp)
-                                    )
-                                    .focusable()
-                                    .padding(horizontal = 6.dp)
-                                    .testTag("player_seekbar_line")
-                            ) {
-                                Slider(
-                                    value = (playbackPosMs.toFloat() / maxDur.toFloat()).coerceIn(0f, 1f),
-                                    onValueChange = { fraction ->
-                                        val target = (fraction * maxDur).toLong()
-                                        exoPlayerInstance?.seekTo(target)
-                                        playbackPosMs = target
-                                        interactionTick++
-                                    },
-                                    colors = SliderDefaults.colors(
-                                        thumbColor = if (isSeekbarFocused) Color.White else CinemaGold,
-                                        activeTrackColor = if (isSeekbarFocused) CinemaGold else CinemaRed,
-                                        inactiveTrackColor = CinemaSurfaceVariant
-                                    ),
-                                    modifier = Modifier.fillMaxWidth()
+                                }
+
+                                Text(
+                                    text = formatDurationMs(nativeDurationMs),
+                                    color = TextGray,
+                                    fontSize = 11.sp
                                 )
                             }
-
-                            Text(
-                                text = formatDurationMs(nativeDurationMs),
-                                color = TextGray,
-                                fontSize = 11.sp
-                            )
                         }
                     }
 
@@ -2028,6 +2358,64 @@ fun PlayerScreen(
                                 }
                             }
 
+                            // Smart AI Subtitle Sync / Live Dialogue Translation Button
+                            var isAiSubFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        when {
+                                            isAiSubFocused -> CinemaGold
+                                            aiSmartSubtitlesEnabled -> CinemaCyan.copy(alpha = 0.22f)
+                                            else -> CinemaSurfaceVariant
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isAiSubFocused) 2.dp else 1.dp,
+                                        color = when {
+                                            isAiSubFocused -> FocusBorderGlow
+                                            aiSmartSubtitlesEnabled -> CinemaCyan
+                                            else -> TextGray.copy(alpha = 0.4f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isAiSubFocused = it.isFocused }
+                                    .clickable { triggerSmartAiSubtitleSync() }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("btn_ai_smart_sub"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = "ترجمة ذكية بالذكاء الاصطناعي",
+                                        tint = when {
+                                            isAiSubFocused -> CinemaBlack
+                                            aiSmartSubtitlesEnabled -> CinemaCyan
+                                            else -> TextGray
+                                        },
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = when {
+                                            isAiSyncing -> "مزامنة..."
+                                            aiSmartSubtitlesEnabled -> "AI ذكية"
+                                            else -> "AI متوقفة"
+                                        },
+                                        color = when {
+                                            isAiSubFocused -> CinemaBlack
+                                            aiSmartSubtitlesEnabled -> CinemaCyan
+                                            else -> TextWhite
+                                        },
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2036,11 +2424,16 @@ fun PlayerScreen(
                                     .background(CinemaSurface)
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Text("تزامن:", color = TextGray, fontSize = 10.sp)
+                                Text(
+                                    text = if (subtitleOffsetMs == 0L) "تزامن:" else formatOffsetSec(subtitleOffsetMs),
+                                    color = if (subtitleOffsetMs == 0L) TextGray else CinemaGold,
+                                    fontSize = 10.sp,
+                                    fontWeight = if (subtitleOffsetMs == 0L) FontWeight.Normal else FontWeight.Bold
+                                )
 
                                 var isSubMinusFocused by remember { mutableStateOf(false) }
                                 Text(
-                                    text = "-2ث",
+                                    text = "-1ث",
                                     color = if (isSubMinusFocused) CinemaBlack else TextWhite,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2050,15 +2443,15 @@ fun PlayerScreen(
                                         .border(1.dp, if (isSubMinusFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(4.dp))
                                         .onFocusChanged { isSubMinusFocused = it.isFocused }
                                         .clickable {
-                                            subtitleOffsetMs -= 2000L
-                                            triggerHudBanner("💬 إزاحة الترجمة: ${subtitleOffsetMs / 1000} ثانية")
+                                            subtitleOffsetMs -= 1000L
+                                            triggerHudBanner("💬 إزاحة الترجمة: ${formatOffsetSec(subtitleOffsetMs)}")
                                         }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
 
                                 var isSubPlusFocused by remember { mutableStateOf(false) }
                                 Text(
-                                    text = "+2ث",
+                                    text = "+1ث",
                                     color = if (isSubPlusFocused) CinemaBlack else TextWhite,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
@@ -2068,8 +2461,8 @@ fun PlayerScreen(
                                         .border(1.dp, if (isSubPlusFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(4.dp))
                                         .onFocusChanged { isSubPlusFocused = it.isFocused }
                                         .clickable {
-                                            subtitleOffsetMs += 2000L
-                                            triggerHudBanner("💬 إزاحة الترجمة: ${subtitleOffsetMs / 1000} ثانية")
+                                            subtitleOffsetMs += 1000L
+                                            triggerHudBanner("💬 إزاحة الترجمة: ${formatOffsetSec(subtitleOffsetMs)}")
                                         }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -2088,8 +2481,10 @@ fun PlayerScreen(
                                         .clickable {
                                             selectedSubtitleTrack = null
                                             subtitlesEnabled = true
+                                            liveAiError = null
+                                            hasAutoAlignedCurrentStream = false
                                             subtitleReloadTrigger++
-                                            triggerHudBanner("💬 إعادة جلب الترجمة العربية...")
+                                            triggerHudBanner("💬 إعادة جلب الترجمة الذكية...")
                                         }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -2260,10 +2655,31 @@ fun PlayerScreen(
                             fontSize = 12.sp
                         )
                         Text(
-                            text = "الترجمة العربية الإجبارية: $subtitleStatusLabel (${subtitleCues.size} سطر)",
+                            text = "الترجمة العربية: $subtitleStatusLabel (${subtitleCues.size} سطر)",
                             color = CinemaCyan,
                             fontSize = 12.sp
                         )
+                        Text(
+                            text = "الترجمة الذكية AI: ${if (aiSmartSubtitlesEnabled) "مفعّلة" else "متوقفة"} • تزامن مضمن: ${if (hasEmbeddedSubtitles) "متوفر (${embeddedSubtitleLang ?: "تلقائي"})" else "غير متوفر"}",
+                            color = TextWhite,
+                            fontSize = 12.sp
+                        )
+                        if (subtitleOffsetMs != 0L) {
+                            Text(
+                                text = "إزاحة التزامن: ${formatOffsetSec(subtitleOffsetMs)}",
+                                color = CinemaGold,
+                                fontSize = 12.sp
+                            )
+                        }
+                        if (!liveAiError.isNullOrBlank()) {
+                            Text(
+                                text = "ملاحظة الترجمة الفورية: $liveAiError",
+                                color = CinemaRed,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         Text(
                             text = "تسريع العتاد: ${hwAccelMode.labelAr}",
                             color = CinemaCyan,
@@ -2348,9 +2764,17 @@ fun PlayerScreen(
                 onSaveProgress(season, episode, finalPos, finalDur, currentServer.id)
             }
             runCatching { CookieManager.getInstance().flush() }
-            exoPlayerInstance?.release()
+            runCatching {
+                exoPlayerInstance?.stop()
+                exoPlayerInstance?.release()
+            }
             exoPlayerInstance = null
-            webViewInstance?.destroy()
+            runCatching {
+                val wv = webViewInstance
+                (wv?.parent as? ViewGroup)?.removeView(wv)
+                wv?.stopLoading()
+                wv?.destroy()
+            }
             webViewInstance = null
         }
     }
@@ -2367,4 +2791,10 @@ private fun formatDurationMs(ms: Long): String {
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
     }
+}
+
+private fun formatOffsetSec(offsetMs: Long): String {
+    val sec = offsetMs / 1000.0
+    val sign = if (sec > 0) "+" else ""
+    return String.format(Locale.US, "%s%.1fث", sign, sec)
 }

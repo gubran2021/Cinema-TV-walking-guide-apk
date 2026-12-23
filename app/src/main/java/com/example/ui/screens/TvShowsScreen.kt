@@ -6,7 +6,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
@@ -34,12 +33,14 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
-import com.example.ui.components.HeroBanner
 import com.example.ui.components.MediaRow
+import com.example.ui.state.FocusTarget
+import com.example.ui.state.TvShowsScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
+import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -52,40 +53,53 @@ fun TvShowsScreen(
     isFavorite: (Int) -> Boolean,
     onToggleFavorite: (TmdbItem) -> Unit,
     onSeeAllClick: (MediaCategory, String, List<TmdbItem>) -> Unit = { _, _, _ -> },
+    state: TvShowsScreenState = remember { TvShowsScreenState() },
     modifier: Modifier = Modifier
 ) {
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(!state.hasLoadedOnce) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var reloadTrigger by remember { mutableStateOf(0) }
-    var airingTodayTv by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var newSeriesTv by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var popularTv by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var topRatedTv by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
 
     LaunchedEffect(reloadTrigger) {
+        if (state.hasLoadedOnce && reloadTrigger == 0 && state.latestAnimeTv.isNotEmpty()) return@LaunchedEffect
         isLoading = true
         errorMessage = null
         try {
             coroutineScope {
-                val d1 = async { repository.getAiringTodayTv() }
-                val d2 = async { repository.getNewTvSeries() }
-                val d3 = async { repository.getPopularTv() }
-                val d4 = async { repository.getTopRatedTv() }
+                val dLatestAnimeTv = async { repository.getLatestAnimeTv() }
+                val dNewStreaming = async { repository.getNewOnStreamingTv() }
+                val dAiringToday = async { repository.getAiringTodayTv() }
+                val dNewSeries = async { repository.getNewTvSeries() }
+                val dPopular = async { repository.getPopularTv() }
+                val dTopRated = async { repository.getTopRatedTv() }
 
-                val r1 = d1.await()
-                val r2 = d2.await()
-                val r3 = d3.await()
-                val r4 = d4.await()
+                val rLatestAnimeTv = dLatestAnimeTv.await()
+                val rNewStreaming = dNewStreaming.await()
+                val rAiringToday = dAiringToday.await()
+                val rNewSeries = dNewSeries.await()
+                val rPopular = dPopular.await()
+                val rTopRated = dTopRated.await()
 
-                airingTodayTv = r1.getOrDefault(emptyList())
-                newSeriesTv = r2.getOrDefault(emptyList())
-                popularTv = r3.getOrDefault(emptyList())
-                topRatedTv = r4.getOrDefault(emptyList())
+                state.latestAnimeTv = rLatestAnimeTv.getOrDefault(emptyList())
+                state.newOnStreamingTv = rNewStreaming.getOrDefault(emptyList())
+                state.airingTodayTv = rAiringToday.getOrDefault(emptyList())
+                state.newSeriesTv = rNewSeries.getOrDefault(emptyList())
+                state.popularTv = rPopular.getOrDefault(emptyList())
+                state.topRatedTv = rTopRated.getOrDefault(emptyList())
 
-                val anyLoaded = airingTodayTv.isNotEmpty() || newSeriesTv.isNotEmpty() ||
-                    popularTv.isNotEmpty() || topRatedTv.isNotEmpty()
-                if (!anyLoaded) {
-                    val firstFailure = listOf(r1, r2, r3, r4).firstNotNullOfOrNull { it.exceptionOrNull() }
+                val anyLoaded = state.latestAnimeTv.isNotEmpty() ||
+                    state.newOnStreamingTv.isNotEmpty() ||
+                    state.airingTodayTv.isNotEmpty() ||
+                    state.newSeriesTv.isNotEmpty() ||
+                    state.popularTv.isNotEmpty() ||
+                    state.topRatedTv.isNotEmpty()
+
+                if (anyLoaded) {
+                    state.hasLoadedOnce = true
+                } else {
+                    val firstFailure = listOf(
+                        rLatestAnimeTv, rNewStreaming, rAiringToday, rNewSeries, rPopular, rTopRated
+                    ).firstNotNullOfOrNull { it.exceptionOrNull() }
                     errorMessage = firstFailure?.localizedMessage ?: "تعذر تحميل قائمة المسلسلات، يرجى إعادة المحاولة"
                 }
             }
@@ -96,7 +110,11 @@ fun TvShowsScreen(
         }
     }
 
-    val heroItem = popularTv.firstOrNull { it.backdropPath != null } ?: airingTodayTv.firstOrNull()
+    val hasAnyTv = state.newOnStreamingTv.isNotEmpty() ||
+        state.airingTodayTv.isNotEmpty() ||
+        state.newSeriesTv.isNotEmpty() ||
+        state.popularTv.isNotEmpty() ||
+        state.topRatedTv.isNotEmpty()
 
     Box(
         modifier = modifier
@@ -104,18 +122,23 @@ fun TvShowsScreen(
             .background(CinemaBlack)
             .testTag("tv_shows_screen")
     ) {
-        if (isLoading && heroItem == null) {
+        if (isLoading && !hasAnyTv) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = CinemaGold)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = CinemaGold)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(text = "جاري تحميل أحدث المسلسلات...", color = TextGray, fontSize = 13.sp)
+                }
             }
-        } else if (errorMessage != null && heroItem == null) {
+        } else if (errorMessage != null && !hasAnyTv) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(text = errorMessage ?: "", color = CinemaRed, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
                         onClick = { reloadTrigger++ },
-                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
+                        modifier = Modifier.testTag("tv_shows_retry_button")
                     ) {
                         Text("إعادة المحاولة")
                     }
@@ -123,47 +146,54 @@ fun TvShowsScreen(
             }
         } else {
             val activeRows = listOf(
-                TvRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تعرض اليوم على الشاشات", airingTodayTv, Icons.Default.LiveTv, CinemaGold),
-                TvRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "إنتاجات ومواسم أولى جديدة", newSeriesTv, Icons.Default.NewReleases, CinemaRed),
-                TvRowSpec(MediaCategory.POPULAR_TV, "مسلسلات شائعة", "المسلسلات الأكثر شعبية ومتابعة", popularTv, Icons.Default.Tv, CinemaCyan),
-                TvRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "روائع الدراما التلفزيونية العالمية", topRatedTv, Icons.Default.Star, CinemaGold)
+                TvRowSpec(MediaCategory.NEW_ON_STREAMING_TV, "مسلسلات جديدة على منصات البث", "أحدث المسلسلات المتاحة للبث الرقمي", state.newOnStreamingTv, Icons.Default.NewReleases, CinemaCyan),
+                TvRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تبث اليوم مباشرة", state.airingTodayTv, Icons.Default.LiveTv, CinemaGold),
+                TvRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "أحدث المسلسلات التي بدأت حديثاً", state.newSeriesTv, Icons.Default.NewReleases, CinemaRed),
+                TvRowSpec(MediaCategory.POPULAR_TV, "مسلسلات شائعة", "المسلسلات الأكثر متابعة وتفاعلاً", state.popularTv, Icons.Default.Tv, CinemaCyan),
+                TvRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "تقييمات نقدية وجماهيرية استثنائية", state.topRatedTv, Icons.Default.Star, CinemaGold),
+                TvRowSpec(MediaCategory.LATEST_ANIME_TV, "مسلسلات أنيمي", "آخر مسلسلات الأنمي والأعلى تقييماً", state.latestAnimeTv, Icons.Default.NewReleases, CinemaGold)
             ).filter { it.items.isNotEmpty() }
 
-            val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
-            val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
+            val seeAllRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val cardsRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val seeAllRequesters = activeRows.map { seeAllRequesterMap.getOrPut(it.category) { FocusRequester() } }
+            val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
+            val target = state.lastFocusTarget
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(state.scrollState)
             ) {
-                if (heroItem != null) {
-                    HeroBanner(
-                        item = heroItem,
-                        isFavorite = isFavorite(heroItem.id),
-                        onPlayClick = { onPlayItem(heroItem) },
-                        onDetailsClick = { onItemClick(heroItem) },
-                        onServerClick = { onServerClick(heroItem) },
-                        onFavoriteToggle = { onToggleFavorite(heroItem) },
-                        downFocusRequester = seeAllRequesters.firstOrNull()
-                    )
-                }
+                Spacer(modifier = Modifier.height(12.dp))
 
                 activeRows.forEachIndexed { index, row ->
+                    val rowCardTargetId = (target as? FocusTarget.RowCard)
+                        ?.takeIf { it.category == row.category }?.itemId
+                    val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
                     MediaRow(
                         title = row.title,
                         subtitle = row.subtitle,
                         items = row.items,
-                        onItemClick = onItemClick,
+                        onItemClick = { clickedItem ->
+                            state.lastFocusTarget = FocusTarget.RowCard(row.category, clickedItem.id)
+                            onItemClick(clickedItem)
+                        },
                         icon = row.icon,
                         iconTint = row.iconTint,
                         onSeeAllClick = {
+                            state.lastFocusTarget = FocusTarget.SeeAll(row.category)
                             onSeeAllClick(row.category, row.title, row.items)
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromSeeAllFocusRequester = if (index > 0) cardsRequesters[index - 1] else null,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) seeAllRequesters[index + 1] else null
+                        upFromCardsFocusRequester = cardsRequesters.getOrNull(index - 1),
+                        downFromCardsFocusRequester = cardsRequesters.getOrNull(index + 1),
+                        listState = state.rowListState(row.category),
+                        restoreFocusItemId = rowCardTargetId,
+                        restoreSeeAll = rowSeeAllTarget,
+                        pendingRestore = state.pendingRestore && (rowCardTargetId != null || rowSeeAllTarget),
+                        onFocusRestored = { state.pendingRestore = false }
                     )
                 }
 

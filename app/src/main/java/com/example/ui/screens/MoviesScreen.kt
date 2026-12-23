@@ -6,10 +6,10 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
+import androidx.compose.material.icons.filled.NewReleases
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Stream
 import androidx.compose.material.icons.filled.TrendingUp
@@ -35,8 +35,9 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.MediaCategory
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
-import com.example.ui.components.HeroBanner
 import com.example.ui.components.MediaRow
+import com.example.ui.state.FocusTarget
+import com.example.ui.state.MoviesScreenState
 import com.example.ui.theme.AmazonBlue
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaCyan
@@ -56,44 +57,53 @@ fun MoviesScreen(
     isFavorite: (Int) -> Boolean,
     onToggleFavorite: (TmdbItem) -> Unit,
     onSeeAllClick: (MediaCategory, String, List<TmdbItem>) -> Unit = { _, _, _ -> },
+    state: MoviesScreenState = remember { MoviesScreenState() },
     modifier: Modifier = Modifier
 ) {
-    var isLoading by remember { mutableStateOf(true) }
+    var isLoading by remember { mutableStateOf(!state.hasLoadedOnce) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var reloadTrigger by remember { mutableStateOf(0) }
-    var nowPlayingMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var popularMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var exclusiveMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var netflixMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
-    var amazonMovies by remember { mutableStateOf<List<TmdbItem>>(emptyList()) }
 
     LaunchedEffect(reloadTrigger) {
+        if (state.hasLoadedOnce && reloadTrigger == 0) return@LaunchedEffect
         isLoading = true
         errorMessage = null
         try {
             coroutineScope {
-                val d1 = async { repository.getNowPlayingMovies() }
-                val d2 = async { repository.getPopularMovies() }
-                val d3 = async { repository.getExclusiveStreamingMovies() }
-                val d4 = async { repository.getNetflixMovies() }
-                val d5 = async { repository.getAmazonPrimeMovies() }
+                val dNewStreaming = async { repository.getNewOnStreamingMovies() }
+                val dNowPlaying = async { repository.getNowPlayingMovies() }
+                val dPopular = async { repository.getPopularMovies() }
+                val dExclusive = async { repository.getExclusiveStreamingMovies() }
+                val dNetflix = async { repository.getNetflixMovies() }
+                val dAmazon = async { repository.getAmazonPrimeMovies() }
 
-                val r1 = d1.await()
-                val r2 = d2.await()
-                val r3 = d3.await()
-                val r4 = d4.await()
-                val r5 = d5.await()
+                val rNewStreaming = dNewStreaming.await()
+                val rNowPlaying = dNowPlaying.await()
+                val rPopular = dPopular.await()
+                val rExclusive = dExclusive.await()
+                val rNetflix = dNetflix.await()
+                val rAmazon = dAmazon.await()
 
-                nowPlayingMovies = r1.getOrDefault(emptyList())
-                popularMovies = r2.getOrDefault(emptyList())
-                exclusiveMovies = r3.getOrDefault(emptyList())
-                netflixMovies = r4.getOrDefault(emptyList())
-                amazonMovies = r5.getOrDefault(emptyList())
+                state.newOnStreamingMovies = rNewStreaming.getOrDefault(emptyList())
+                state.nowPlayingMovies = rNowPlaying.getOrDefault(emptyList())
+                state.popularMovies = rPopular.getOrDefault(emptyList())
+                state.exclusiveMovies = rExclusive.getOrDefault(emptyList())
+                state.netflixMovies = rNetflix.getOrDefault(emptyList())
+                state.amazonMovies = rAmazon.getOrDefault(emptyList())
 
-                val anyLoaded = nowPlayingMovies.isNotEmpty() || popularMovies.isNotEmpty() ||
-                    exclusiveMovies.isNotEmpty() || netflixMovies.isNotEmpty() || amazonMovies.isNotEmpty()
-                if (!anyLoaded) {
-                    val firstFailure = listOf(r1, r2, r3, r4, r5).firstNotNullOfOrNull { it.exceptionOrNull() }
+                val anyLoaded = state.newOnStreamingMovies.isNotEmpty() ||
+                    state.nowPlayingMovies.isNotEmpty() ||
+                    state.popularMovies.isNotEmpty() ||
+                    state.exclusiveMovies.isNotEmpty() ||
+                    state.netflixMovies.isNotEmpty() ||
+                    state.amazonMovies.isNotEmpty()
+
+                if (anyLoaded) {
+                    state.hasLoadedOnce = true
+                } else {
+                    val firstFailure = listOf(
+                        rNewStreaming, rNowPlaying, rPopular, rExclusive, rNetflix, rAmazon
+                    ).firstNotNullOfOrNull { it.exceptionOrNull() }
                     errorMessage = firstFailure?.localizedMessage ?: "تعذر تحميل قائمة الأفلام، يرجى إعادة المحاولة"
                 }
             }
@@ -104,7 +114,12 @@ fun MoviesScreen(
         }
     }
 
-    val heroItem = popularMovies.firstOrNull { it.backdropPath != null } ?: nowPlayingMovies.firstOrNull()
+    val hasAnyMovies = state.newOnStreamingMovies.isNotEmpty() ||
+        state.nowPlayingMovies.isNotEmpty() ||
+        state.popularMovies.isNotEmpty() ||
+        state.exclusiveMovies.isNotEmpty() ||
+        state.netflixMovies.isNotEmpty() ||
+        state.amazonMovies.isNotEmpty()
 
     Box(
         modifier = modifier
@@ -112,18 +127,23 @@ fun MoviesScreen(
             .background(CinemaBlack)
             .testTag("movies_screen")
     ) {
-        if (isLoading && heroItem == null) {
+        if (isLoading && !hasAnyMovies) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = CinemaGold)
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    CircularProgressIndicator(color = CinemaGold)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(text = "جاري تحميل أحدث الأفلام...", color = TextGray, fontSize = 13.sp)
+                }
             }
-        } else if (errorMessage != null && heroItem == null) {
+        } else if (errorMessage != null && !hasAnyMovies) {
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(text = errorMessage ?: "", color = CinemaRed, fontSize = 14.sp)
                     Spacer(modifier = Modifier.height(10.dp))
                     Button(
                         onClick = { reloadTrigger++ },
-                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed)
+                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
+                        modifier = Modifier.testTag("movies_retry_button")
                     ) {
                         Text("إعادة المحاولة")
                     }
@@ -131,48 +151,54 @@ fun MoviesScreen(
             }
         } else {
             val activeRows = listOf(
-                MovieRowSpec(MediaCategory.NOW_PLAYING_MOVIES, "يعرض حالياً في السينما", "أحدث وأقوى الأفلام في شباك التذاكر", nowPlayingMovies, Icons.Default.PlayCircle, CinemaRed),
-                MovieRowSpec(MediaCategory.POPULAR_MOVIES, "أفلام شائعة", "الأعلى طلباً ومتابعة عالمياً", popularMovies, Icons.Default.TrendingUp, CinemaGold),
-                MovieRowSpec(MediaCategory.EXCLUSIVE_MOVIES, "أفلام حصرية على منصات البث", "إصدارات جديدة للشاشات المنزلية", exclusiveMovies, Icons.Default.Stream, CinemaCyan),
-                MovieRowSpec(MediaCategory.NETFLIX_MOVIES, "أفلام نتفليكس الحصرية", "مكتبة نتفليكس المختارة", netflixMovies, Icons.Default.Movie, NetflixRed),
-                MovieRowSpec(MediaCategory.AMAZON_MOVIES, "أفلام أمازون برايم", "أفلام Prime Video الحصرية", amazonMovies, Icons.Default.VideoLibrary, AmazonBlue)
+                MovieRowSpec(MediaCategory.NEW_ON_STREAMING_MOVIES, "جديد على منصات البث", "أحدث الأفلام المتاحة للبث الرقمي", state.newOnStreamingMovies, Icons.Default.NewReleases, CinemaCyan),
+                MovieRowSpec(MediaCategory.NOW_PLAYING_MOVIES, "يعرض حالياً", "أحدث الإصدارات في صالات السينما", state.nowPlayingMovies, Icons.Default.PlayCircle, CinemaRed),
+                MovieRowSpec(MediaCategory.POPULAR_MOVIES, "أفلام شائعة", "الأكثر مشاهدة وتفضيلاً هذا الأسبوع", state.popularMovies, Icons.Default.TrendingUp, CinemaGold),
+                MovieRowSpec(MediaCategory.EXCLUSIVE_MOVIES, "أفلام حصرية", "جديدة ومتاحة حصرياً على منصات البث", state.exclusiveMovies, Icons.Default.Stream, CinemaCyan),
+                MovieRowSpec(MediaCategory.NETFLIX_MOVIES, "أفلام نتفليكس", "أحدث إنتاجات ومكتبة Netflix المميزة", state.netflixMovies, Icons.Default.Movie, NetflixRed),
+                MovieRowSpec(MediaCategory.AMAZON_MOVIES, "أفلام أمازون", "أفضل إصدارات Amazon Prime Video", state.amazonMovies, Icons.Default.VideoLibrary, AmazonBlue)
             ).filter { it.items.isNotEmpty() }
 
-            val seeAllRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
-            val cardsRequesters = remember(activeRows.size) { List(activeRows.size) { FocusRequester() } }
+            val seeAllRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val cardsRequesterMap = remember { mutableMapOf<MediaCategory, FocusRequester>() }
+            val seeAllRequesters = activeRows.map { seeAllRequesterMap.getOrPut(it.category) { FocusRequester() } }
+            val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
+            val target = state.lastFocusTarget
 
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(state.scrollState)
             ) {
-                if (heroItem != null) {
-                    HeroBanner(
-                        item = heroItem,
-                        isFavorite = isFavorite(heroItem.id),
-                        onPlayClick = { onPlayItem(heroItem) },
-                        onDetailsClick = { onItemClick(heroItem) },
-                        onServerClick = { onServerClick(heroItem) },
-                        onFavoriteToggle = { onToggleFavorite(heroItem) },
-                        downFocusRequester = seeAllRequesters.firstOrNull()
-                    )
-                }
+                Spacer(modifier = Modifier.height(12.dp))
 
                 activeRows.forEachIndexed { index, row ->
+                    val rowCardTargetId = (target as? FocusTarget.RowCard)
+                        ?.takeIf { it.category == row.category }?.itemId
+                    val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
                     MediaRow(
                         title = row.title,
                         subtitle = row.subtitle,
                         items = row.items,
-                        onItemClick = onItemClick,
+                        onItemClick = { clickedItem ->
+                            state.lastFocusTarget = FocusTarget.RowCard(row.category, clickedItem.id)
+                            onItemClick(clickedItem)
+                        },
                         icon = row.icon,
                         iconTint = row.iconTint,
                         onSeeAllClick = {
+                            state.lastFocusTarget = FocusTarget.SeeAll(row.category)
                             onSeeAllClick(row.category, row.title, row.items)
                         },
                         seeAllFocusRequester = seeAllRequesters[index],
                         cardsFocusRequester = cardsRequesters[index],
-                        upFromSeeAllFocusRequester = if (index > 0) cardsRequesters[index - 1] else null,
-                        downFromCardsFocusRequester = if (index < activeRows.lastIndex) seeAllRequesters[index + 1] else null
+                        upFromCardsFocusRequester = cardsRequesters.getOrNull(index - 1),
+                        downFromCardsFocusRequester = cardsRequesters.getOrNull(index + 1),
+                        listState = state.rowListState(row.category),
+                        restoreFocusItemId = rowCardTargetId,
+                        restoreSeeAll = rowSeeAllTarget,
+                        pendingRestore = state.pendingRestore && (rowCardTargetId != null || rowSeeAllTarget),
+                        onFocusRestored = { state.pendingRestore = false }
                     )
                 }
 

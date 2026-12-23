@@ -29,14 +29,18 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -46,6 +50,7 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.TmdbItem
 import com.example.data.storage.FavoritesStorage
 import com.example.ui.components.FocusableCard
+import com.example.ui.state.FavoritesScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
@@ -59,11 +64,35 @@ import com.example.ui.theme.TextWhite
 fun FavoritesScreen(
     storage: FavoritesStorage,
     onItemClick: (TmdbItem) -> Unit,
+    state: FavoritesScreenState = remember { FavoritesScreenState() },
     modifier: Modifier = Modifier
 ) {
     val favorites by storage.favorites.collectAsState()
     val history by storage.history.collectAsState()
-    var selectedTab by remember { mutableStateOf(0) } // 0: Favorites, 1: History
+    val selectedTab = state.selectedTab
+    val restoreFocusRequester = remember(state.lastFocusedItemId, state.lastFocusedTab) { FocusRequester() }
+
+    LaunchedEffect(state.pendingRestore, state.lastFocusedItemId, selectedTab, favorites, history) {
+        val targetId = state.lastFocusedItemId
+        if (state.pendingRestore && targetId != null && selectedTab == state.lastFocusedTab) {
+            val gridState = if (selectedTab == 0) state.favGridState else state.histGridState
+            val targetIdx = if (selectedTab == 0) {
+                favorites.indexOfFirst { it.id == targetId }
+            } else {
+                history.indexOfFirst { it.id == targetId }
+            }
+            if (targetIdx >= 0) {
+                val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == targetIdx }
+                if (!isVisible) {
+                    gridState.scrollToItem(targetIdx)
+                }
+                withFrameNanos {}
+                withFrameNanos {}
+                runCatching { restoreFocusRequester.requestFocus() }
+                state.pendingRestore = false
+            }
+        }
+    }
 
     Column(
         modifier = modifier
@@ -91,7 +120,7 @@ fun FavoritesScreen(
                         shape = RoundedCornerShape(10.dp)
                     )
                     .onFocusChanged { isFavFocused = it.isFocused }
-                    .clickable { selectedTab = 0 }
+                    .clickable { state.selectedTab = 0 }
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("tab_favorites")
             ) {
@@ -124,7 +153,7 @@ fun FavoritesScreen(
                         shape = RoundedCornerShape(10.dp)
                     )
                     .onFocusChanged { isHistFocused = it.isFocused }
-                    .clickable { selectedTab = 1 }
+                    .clickable { state.selectedTab = 1 }
                     .padding(horizontal = 16.dp, vertical = 10.dp)
                     .testTag("tab_history")
             ) {
@@ -181,6 +210,7 @@ fun FavoritesScreen(
                 }
             } else {
                 LazyVerticalGrid(
+                    state = state.favGridState,
                     columns = GridCells.Adaptive(minSize = 135.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -189,10 +219,19 @@ fun FavoritesScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(favorites, key = { it.id }) { item ->
+                    items(favorites.distinctBy { it.id }, key = { it.id }) { item ->
                         FocusableCard(
                             item = item.toTmdbItem(),
-                            onClick = { onItemClick(item.toTmdbItem()) },
+                            onClick = {
+                                state.lastFocusedTab = 0
+                                state.lastFocusedItemId = item.id
+                                onItemClick(item.toTmdbItem())
+                            },
+                            modifier = if (state.lastFocusedTab == 0 && state.lastFocusedItemId == item.id) {
+                                Modifier.focusRequester(restoreFocusRequester)
+                            } else {
+                                Modifier
+                            },
                             width = 135,
                             height = 210
                         )
@@ -232,6 +271,7 @@ fun FavoritesScreen(
                 }
             } else {
                 LazyVerticalGrid(
+                    state = state.histGridState,
                     columns = GridCells.Adaptive(minSize = 135.dp),
                     horizontalArrangement = Arrangement.spacedBy(14.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -240,7 +280,7 @@ fun FavoritesScreen(
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(history, key = { it.id }) { h ->
+                    items(history.distinctBy { it.id }, key = { it.id }) { h ->
                         val tmdbItem = TmdbItem(
                             id = h.id,
                             title = if (!h.isTv) h.title else null,
@@ -250,7 +290,16 @@ fun FavoritesScreen(
                         )
                         FocusableCard(
                             item = tmdbItem,
-                            onClick = { onItemClick(tmdbItem) },
+                            onClick = {
+                                state.lastFocusedTab = 1
+                                state.lastFocusedItemId = h.id
+                                onItemClick(tmdbItem)
+                            },
+                            modifier = if (state.lastFocusedTab == 1 && state.lastFocusedItemId == h.id) {
+                                Modifier.focusRequester(restoreFocusRequester)
+                            } else {
+                                Modifier
+                            },
                             width = 135,
                             height = 210
                         )

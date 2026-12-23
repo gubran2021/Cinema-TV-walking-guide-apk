@@ -269,6 +269,7 @@ fun SubtitlePickerModal(
                                                 .background(
                                                     when {
                                                         isSelected -> CinemaRed
+                                                        track.isEmbeddedStream -> CinemaGold.copy(alpha = 0.25f)
                                                         track.requiresAiTranslation -> CinemaCyan.copy(alpha = 0.2f)
                                                         else -> CinemaSurfaceVariant
                                                     }
@@ -284,6 +285,7 @@ fun SubtitlePickerModal(
                                                 contentDescription = null,
                                                 tint = when {
                                                     isSelected -> Color.White
+                                                    track.isEmbeddedStream -> CinemaGold
                                                     track.requiresAiTranslation -> CinemaCyan
                                                     else -> CinemaGold
                                                 },
@@ -310,7 +312,11 @@ fun SubtitlePickerModal(
                                                         append(" • ${track.encoding}")
                                                     }
                                                 },
-                                                color = if (track.requiresAiTranslation) CinemaCyan else CinemaGold,
+                                                color = when {
+                                                    track.isEmbeddedStream -> CinemaGold
+                                                    track.requiresAiTranslation -> CinemaCyan
+                                                    else -> CinemaGold
+                                                },
                                                 fontSize = 11.sp
                                             )
                                         }
