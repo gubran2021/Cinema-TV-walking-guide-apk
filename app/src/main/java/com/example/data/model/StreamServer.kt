@@ -22,46 +22,46 @@ data class StreamServer(
     companion object {
         val ALL_SERVERS = listOf(
             StreamServer(
-                id = "vidup",
-                name = "VidUp Server (سيرفر 1)",
-                description = "سيرفر سريع استجابة عالية وبدون تقطيع",
-                movieUrlPattern = "https://vidup.to/movie/{id}",
-                tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
-            ),
-            StreamServer(
                 id = "vidy",
-                name = "Vidy Server (سيرفر 2)",
+                name = "Vidy Server (سيرفر 1)",
                 description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
                 movieUrlPattern = "https://www.vidy.st/movie/{id}",
                 tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
             ),
             StreamServer(
+                id = "vidzee",
+                name = "VidZee (سيرفر 2)",
+                description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
+                movieUrlPattern = "https://vidzee.site/embed/movie/{id}",
+                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "vidup",
+                name = "VidUp Server (سيرفر 3)",
+                description = "سيرفر سريع استجابة عالية وبدون تقطيع",
+                movieUrlPattern = "https://vidup.to/movie/{id}",
+                tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "vidqueen",
+                name = "VidQueen Server (سيرفر 4)",
+                description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
+                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}",
+                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
                 id = "vidly",
-                name = "Vidly Pro (سيرفر 3)",
+                name = "Vidly Pro (سيرفر 5)",
                 description = "سيرفر احترافي سريع يدعم الأفلام والمسلسلات والأنمي",
                 movieUrlPattern = "https://vidly.pro/movie/{id}",
                 tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidfast",
-                name = "VidFast Server (سيرفر 4)",
+                name = "VidFast Server (سيرفر 6)",
                 description = "سيرفر سريع عالي السرعة يدعم الأفلام والمسلسلات",
                 movieUrlPattern = "https://player.vidfast.vc/movie/{id}",
                 tvUrlPattern = "https://player.vidfast.vc/tv/{id}/{s}/{e}"
-            ),
-            StreamServer(
-                id = "vidzee",
-                name = "VidZee (سيرفر 5)",
-                description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
-                movieUrlPattern = "https://vidzee.site/embed/movie/{id}",
-                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
-            ),
-            StreamServer(
-                id = "vidqueen",
-                name = "VidQueen Server (سيرفر 6)",
-                description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
-                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}",
-                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_net",

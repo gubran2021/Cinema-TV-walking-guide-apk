@@ -64,6 +64,7 @@ fun MediaRow(
     items: List<TmdbItem>,
     onItemClick: (TmdbItem) -> Unit,
     modifier: Modifier = Modifier,
+    titleColor: Color = TextWhite,
     icon: ImageVector? = null,
     iconTint: Color = CinemaGold,
     subtitle: String? = null,
@@ -135,7 +136,7 @@ fun MediaRow(
 
                 Text(
                     text = title,
-                    color = TextWhite,
+                    color = titleColor,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,

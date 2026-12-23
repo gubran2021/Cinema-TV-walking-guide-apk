@@ -122,7 +122,7 @@ fun HeroCarouselBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(340.dp)
+            .height(370.dp)
             .background(CinemaBlack)
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown && items.size > 1) {
@@ -269,16 +269,17 @@ fun HeroCarouselBanner(
                         Text(
                             text = item.overview,
                             color = TextGray,
-                            fontSize = 13.sp,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Medium,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
-                            lineHeight = 18.sp,
-                            modifier = Modifier.fillMaxWidth(0.85f)
+                            lineHeight = 30.sp,
+                            modifier = Modifier.fillMaxWidth(0.88f)
                         )
                     }
 
                     // Reserve bottom spacing for the overlay Watch Now button & slide indicators
-                    Spacer(modifier = Modifier.height(54.dp))
+                    Spacer(modifier = Modifier.height(64.dp))
                 }
             }
         }
@@ -314,13 +315,15 @@ fun HeroCarouselBanner(
                 Icon(
                     imageVector = Icons.Default.PlayArrow,
                     contentDescription = null,
-                    modifier = Modifier.size(20.dp)
+                    modifier = Modifier.size(24.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "مشاهدة الآن",
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
 
@@ -405,7 +408,7 @@ fun HeroBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(340.dp)
+            .height(370.dp)
             .background(CinemaBlack)
     ) {
         // Backdrop Image
@@ -528,11 +531,12 @@ fun HeroBanner(
                 Text(
                     text = item.overview,
                     color = TextGray,
-                    fontSize = 13.sp,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Medium,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    lineHeight = 18.sp,
-                    modifier = Modifier.fillMaxWidth(0.85f)
+                    lineHeight = 30.sp,
+                    modifier = Modifier.fillMaxWidth(0.88f)
                 )
             }
 
@@ -566,13 +570,15 @@ fun HeroBanner(
                     Icon(
                         imageVector = Icons.Default.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(24.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "مشاهدة الآن",
                         fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
+                        fontSize = 18.sp,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 
@@ -598,12 +604,15 @@ fun HeroBanner(
                         imageVector = Icons.Default.Dns,
                         contentDescription = null,
                         tint = CinemaGold,
-                        modifier = Modifier.size(18.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
                         text = "السيرفرات",
-                        fontSize = 13.sp
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
 

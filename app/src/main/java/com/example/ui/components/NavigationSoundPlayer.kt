@@ -22,7 +22,7 @@ object NavigationSoundPlayer {
     private const val SAMPLE_RATE = 44100
     private const val DURATION_MS = 28
     private const val MIN_INTERVAL_MS = 65L
-    private const val STARTUP_GRACE_MS = 450L
+    private const val TICK_VOLUME = 0.25f
     private const val CACHE_FILE_NAME = "nav_tick_v1.wav"
 
     private var soundPool: SoundPool? = null
@@ -36,16 +36,16 @@ object NavigationSoundPlayer {
     private var lastPlayMs: Long = 0L
 
     @Volatile
-    private var initTimeMs: Long = 0L
+    private var hasUserNavigated: Boolean = false
 
     @Volatile
     var isInVideoPlayer: Boolean = false
 
     fun init(context: Context) {
+        hasUserNavigated = false
         if (soundPool != null) return
         val appContext = context.applicationContext
         audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-        initTimeMs = SystemClock.elapsedRealtime()
 
         val attrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_MEDIA)
@@ -82,8 +82,12 @@ object NavigationSoundPlayer {
      */
     fun playMove(fromFocusChange: Boolean = false) {
         if (isInVideoPlayer) return
+        if (fromFocusChange) {
+            if (!hasUserNavigated) return
+        } else {
+            hasUserNavigated = true
+        }
         val now = SystemClock.elapsedRealtime()
-        if (fromFocusChange && now - initTimeMs < STARTUP_GRACE_MS) return
         if (now - lastPlayMs < MIN_INTERVAL_MS) return
 
         val am = audioManager
@@ -92,10 +96,10 @@ object NavigationSoundPlayer {
         lastPlayMs = now
         val pool = soundPool
         if (pool != null && isLoaded && tickSoundId != 0) {
-            pool.play(tickSoundId, 0.85f, 0.85f, 1, 0, 1.0f)
+            pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, 1.0f)
         } else {
             runCatching {
-                am?.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT)
+                am?.playSoundEffect(SoundEffectConstants.NAVIGATION_RIGHT, TICK_VOLUME)
             }
         }
     }
@@ -105,6 +109,7 @@ object NavigationSoundPlayer {
         soundPool = null
         tickSoundId = 0
         isLoaded = false
+        hasUserNavigated = false
     }
 
     private fun buildSoftTickWavBytes(): ByteArray {
