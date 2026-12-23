@@ -87,6 +87,8 @@ fun HomeScreen(
         errorMessage = null
         try {
             coroutineScope {
+                val dLatestAnime = async { repository.getLatestAnimeMovies() }
+                val dLatestAnimeTv = async { repository.getLatestAnimeTv() }
                 val dNewStreaming = async { repository.getNewOnStreamingMovies() }
                 val dNowPlaying = async { repository.getNowPlayingMovies() }
                 val dPopularM = async { repository.getPopularMovies() }
@@ -99,6 +101,8 @@ fun HomeScreen(
                 val dPopularTv = async { repository.getPopularTv() }
                 val dTopTv = async { repository.getTopRatedTv() }
 
+                val rLatestAnime = dLatestAnime.await()
+                val rLatestAnimeTv = dLatestAnimeTv.await()
                 val rNewStreaming = dNewStreaming.await()
                 val rNowPlaying = dNowPlaying.await()
                 val rPopularM = dPopularM.await()
@@ -111,6 +115,8 @@ fun HomeScreen(
                 val rPopularTv = dPopularTv.await()
                 val rTopTv = dTopTv.await()
 
+                state.latestAnimeMovies = rLatestAnime.getOrDefault(emptyList())
+                state.latestAnimeTv = rLatestAnimeTv.getOrDefault(emptyList())
                 state.newOnStreamingMovies = rNewStreaming.getOrDefault(emptyList())
                 state.nowPlayingMovies = rNowPlaying.getOrDefault(emptyList())
                 state.popularMovies = rPopularM.getOrDefault(emptyList())
@@ -123,7 +129,7 @@ fun HomeScreen(
                 state.popularTv = rPopularTv.getOrDefault(emptyList())
                 state.topRatedTv = rTopTv.getOrDefault(emptyList())
 
-                val anyLoaded = state.newOnStreamingMovies.isNotEmpty() || state.nowPlayingMovies.isNotEmpty() ||
+                val anyLoaded = state.latestAnimeMovies.isNotEmpty() || state.latestAnimeTv.isNotEmpty() || state.newOnStreamingMovies.isNotEmpty() || state.nowPlayingMovies.isNotEmpty() ||
                     state.popularMovies.isNotEmpty() || state.exclusiveMovies.isNotEmpty() ||
                     state.netflixMovies.isNotEmpty() || state.amazonMovies.isNotEmpty() ||
                     state.newOnStreamingTv.isNotEmpty() || state.airingTodayTv.isNotEmpty() ||
@@ -133,7 +139,7 @@ fun HomeScreen(
                     state.hasLoadedOnce = true
                 } else {
                     val firstFailure = listOf(
-                        rNewStreaming, rNowPlaying, rPopularM, rExclusiveM, rNetflixM, rAmazonM,
+                        rLatestAnime, rLatestAnimeTv, rNewStreaming, rNowPlaying, rPopularM, rExclusiveM, rNetflixM, rAmazonM,
                         rNewStreamingTv, rAiringTv, rNewTv, rPopularTv, rTopTv
                     ).firstNotNullOfOrNull { it.exceptionOrNull() }
                     errorMessage = firstFailure?.localizedMessage ?: "تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت وإعادة المحاولة"
@@ -147,7 +153,7 @@ fun HomeScreen(
     }
 
     LaunchedEffect(reloadTrigger) {
-        if (!state.hasLoadedOnce || reloadTrigger > 0) {
+        if (!state.hasLoadedOnce || reloadTrigger > 0 || state.latestAnimeTv.isEmpty() || state.latestAnimeMovies.isEmpty()) {
             loadAllData()
         }
     }
@@ -189,11 +195,13 @@ fun HomeScreen(
                 HomeRowSpec(MediaCategory.EXCLUSIVE_MOVIES, "أفلام حصرية", "جديدة ومتاحة حصرياً على منصات البث", state.exclusiveMovies, Icons.Default.Stream, CinemaCyan),
                 HomeRowSpec(MediaCategory.NETFLIX_MOVIES, "أفلام نتفليكس", "أحدث إنتاجات ومكتبة Netflix المميزة", state.netflixMovies, Icons.Default.Movie, NetflixRed),
                 HomeRowSpec(MediaCategory.AMAZON_MOVIES, "أفلام أمازون", "أفضل إصدارات Amazon Prime Video", state.amazonMovies, Icons.Default.VideoLibrary, AmazonBlue),
+                HomeRowSpec(MediaCategory.LATEST_ANIME_MOVIES, "أفلام أنيمي", "أحدث أفلام الأنمي والإصدارات الجديدة", state.latestAnimeMovies, Icons.Default.NewReleases, CinemaGold),
                 HomeRowSpec(MediaCategory.NEW_ON_STREAMING_TV, "مسلسلات جديدة على منصات البث", "أحدث المسلسلات المتاحة للبث الرقمي", state.newOnStreamingTv, Icons.Default.NewReleases, CinemaCyan),
                 HomeRowSpec(MediaCategory.AIRING_TODAY_TV, "مسلسلات تعرض اليوم", "حلقات جديدة تبث اليوم مباشرة", state.airingTodayTv, Icons.Default.LiveTv, CinemaGold),
                 HomeRowSpec(MediaCategory.NEW_SERIES_TV, "مسلسلات جديدة", "أحدث المسلسلات التي بدأت حديثاً", state.newSeriesTv, Icons.Default.NewReleases, CinemaRed),
                 HomeRowSpec(MediaCategory.POPULAR_TV, "مسلسلات شائعة", "المسلسلات الأكثر متابعة وتفاعلاً", state.popularTv, Icons.Default.Tv, CinemaCyan),
-                HomeRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "تقييمات نقدية وجماهيرية استثنائية", state.topRatedTv, Icons.Default.Star, CinemaGold)
+                HomeRowSpec(MediaCategory.TOP_RATED_TV, "مسلسلات الأعلى تقييماً", "تقييمات نقدية وجماهيرية استثنائية", state.topRatedTv, Icons.Default.Star, CinemaGold),
+                HomeRowSpec(MediaCategory.LATEST_ANIME_TV, "مسلسلات أنيمي", "آخر مسلسلات الأنمي والأعلى تقييماً", state.latestAnimeTv, Icons.Default.NewReleases, CinemaGold)
             ).filter { it.items.isNotEmpty() }
 
             val heroFocusRequester = remember { FocusRequester() }
