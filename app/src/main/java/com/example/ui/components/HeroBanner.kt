@@ -86,7 +86,7 @@ fun HeroCarouselBanner(
     downFocusRequester: FocusRequester? = null,
     initialPage: Int = 0,
     onPageChanged: (Int) -> Unit = {},
-    onPlayFocused: () -> Unit = {},
+    onPlayFocusChanged: (Boolean) -> Unit = {},
     playFocusRequester: FocusRequester = remember { FocusRequester() }
 ) {
     if (items.isEmpty()) return
@@ -305,9 +305,11 @@ fun HeroCarouselBanner(
                 modifier = Modifier
                     .focusRequester(playFocusRequester)
                     .onFocusChanged {
-                        val gained = it.isFocused && !isPlayFocused
-                        isPlayFocused = it.isFocused
-                        if (gained) onPlayFocused()
+                        val focused = it.isFocused
+                        if (focused != isPlayFocused) {
+                            isPlayFocused = focused
+                            onPlayFocusChanged(focused)
+                        }
                     }
                     .safeDpadVerticalFocus(down = downFocusRequester)
                     .border(

@@ -29,7 +29,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -58,7 +57,7 @@ import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.delay
 
 @Composable
 fun HomeScreen(
@@ -230,19 +229,27 @@ fun HomeScreen(
             ) {
                 // Top Hero Carousel (first 5 Now Playing movies, Watch Now only)
                 if (heroItems.isNotEmpty()) {
-                    val heroScrollScope = rememberCoroutineScope()
+                    var isHeroPlayFocused by remember { mutableStateOf(false) }
+
+                    LaunchedEffect(isHeroPlayFocused) {
+                        if (!isHeroPlayFocused) return@LaunchedEffect
+                        // Run after Compose's default bring-into-view so the full banner is always shown
+                        withFrameNanos {}
+                        withFrameNanos {}
+                        if (scrollState.value > 0) {
+                            scrollState.animateScrollTo(0)
+                        }
+                        delay(150)
+                        if (isHeroPlayFocused && scrollState.value > 0) {
+                            scrollState.animateScrollTo(0)
+                        }
+                    }
+
                     HeroCarouselBanner(
                         items = heroItems,
                         initialPage = state.lastHeroPage,
                         onPageChanged = { page -> state.lastHeroPage = page },
-                        onPlayFocused = {
-                            if (scrollState.value > 0) {
-                                heroScrollScope.launch {
-                                    withFrameNanos {}
-                                    scrollState.animateScrollTo(0)
-                                }
-                            }
-                        },
+                        onPlayFocusChanged = { focused -> isHeroPlayFocused = focused },
                         playFocusRequester = heroFocusRequester,
                         onPlayClick = { selectedHero ->
                             state.lastFocusTarget = FocusTarget.Hero
