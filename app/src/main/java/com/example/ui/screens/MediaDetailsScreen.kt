@@ -328,9 +328,10 @@ fun MediaDetailsScreen(
                     }
 
                     // Action Buttons Row with TV Remote D-Pad support
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Play Button
                         var isPlayFocused by remember { mutableStateOf(false) }
@@ -351,12 +352,14 @@ fun MediaDetailsScreen(
                                 )
                                 .testTag("details_play_button")
                         ) {
-                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(24.dp))
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
                                 text = if (item.isTvShow) "تشغيل س${selectedSeason} ح${selectedEpisode}" else "مشاهدة الآن",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 18.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
 
@@ -397,9 +400,15 @@ fun MediaDetailsScreen(
                                 )
                                 .testTag("details_server_button")
                         ) {
-                            Icon(Icons.Default.Dns, contentDescription = null, tint = CinemaGold, modifier = Modifier.size(18.dp))
+                            Icon(Icons.Default.Dns, contentDescription = null, tint = CinemaGold, modifier = Modifier.size(22.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("السيرفرات", fontSize = 13.sp)
+                            Text(
+                                text = "السيرفرات",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
 
                         // Extract Links Button
@@ -416,9 +425,15 @@ fun MediaDetailsScreen(
                                     shape = RoundedCornerShape(8.dp)
                                 )
                         ) {
-                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("روابط مشاهدة", fontSize = 13.sp)
+                            Text(
+                                text = "روابط مشاهدة",
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
 
                         // Bookmark Favorite Button
