@@ -48,8 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import com.example.ui.components.safeDpadVerticalFocus
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
@@ -86,9 +86,14 @@ fun CategoryAllScreen(
     onItemClick: (TmdbItem) -> Unit,
     onBack: () -> Unit,
     state: CategoryAllState = remember(category, initialItems) { CategoryAllState(initialItems) },
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    showBackButton: Boolean = true,
+    enableBackHandler: Boolean = true,
+    applyStatusBarsPadding: Boolean = true
 ) {
-    BackHandler { onBack() }
+    if (enableBackHandler) {
+        BackHandler { onBack() }
+    }
 
     val coroutineScope = rememberCoroutineScope()
     val gridState = state.gridState
@@ -318,7 +323,7 @@ fun CategoryAllScreen(
         modifier = modifier
             .fillMaxSize()
             .background(CinemaBlack)
-            .statusBarsPadding()
+            .then(if (applyStatusBarsPadding) Modifier.statusBarsPadding() else Modifier)
             .padding(horizontal = 24.dp)
             .testTag("category_all_screen")
     ) {
@@ -334,28 +339,30 @@ fun CategoryAllScreen(
                 .border(1.dp, CinemaSurfaceVariant, RoundedCornerShape(12.dp))
                 .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
-            var isBackFocused by remember { mutableStateOf(false) }
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .onFocusChanged { isBackFocused = it.isFocused }
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isBackFocused) CinemaGold else CinemaSurface)
-                    .border(
-                        width = if (isBackFocused) 2.dp else 0.dp,
-                        color = if (isBackFocused) FocusBorderGlow else Color.Transparent,
-                        shape = RoundedCornerShape(8.dp)
+            if (showBackButton) {
+                var isBackFocused by remember { mutableStateOf(false) }
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .onFocusChanged { isBackFocused = it.isFocused }
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(if (isBackFocused) CinemaGold else CinemaSurface)
+                        .border(
+                            width = if (isBackFocused) 2.dp else 0.dp,
+                            color = if (isBackFocused) FocusBorderGlow else Color.Transparent,
+                            shape = RoundedCornerShape(8.dp)
+                        )
+                        .testTag("category_all_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "رجوع",
+                        tint = if (isBackFocused) CinemaBlack else TextWhite
                     )
-                    .testTag("category_all_back_button")
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "رجوع",
-                    tint = if (isBackFocused) CinemaBlack else TextWhite
-                )
-            }
+                }
 
-            Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(12.dp))
+            }
 
             Icon(
                 imageVector = if (effectiveIsTv) Icons.Default.Tv else Icons.Default.Movie,
@@ -417,7 +424,7 @@ fun CategoryAllScreen(
                 state.filters = newFilters
             },
             firstFilterFocusRequester = firstFilterFocusRequester,
-            downFocusRequester = if (displayedItems.isNotEmpty() && gridState.firstVisibleItemIndex == 0) firstCardFocusRequester else null
+            downFocusRequester = if (displayedItems.isNotEmpty()) firstCardFocusRequester else null
         )
 
         Spacer(modifier = Modifier.height(12.dp))
@@ -548,7 +555,7 @@ fun CategoryAllScreen(
                                 )
                                 .then(
                                     if (index < activeCols) {
-                                        Modifier.safeDpadVerticalFocus(up = firstFilterFocusRequester)
+                                        Modifier.focusProperties { up = firstFilterFocusRequester }
                                     } else {
                                         Modifier
                                     }

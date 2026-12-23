@@ -42,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -79,7 +80,6 @@ fun ContinueWatchingRow(
 ) {
     if (items.isEmpty()) return
 
-    val anchorCardIndex = listState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
     val restoreCardRequester = remember(restoreFocusItemId) { FocusRequester() }
 
     LaunchedEffect(pendingRestore, restoreFocusItemId, items) {
@@ -151,9 +151,13 @@ fun ContinueWatchingRow(
                     onRemoveClick = { onRemoveClick(item) },
                     modifier = Modifier
                         .then(
-                            if (index == anchorCardIndex) Modifier.focusRequester(cardsFocusRequester) else Modifier
+                            if (index == 0) Modifier.focusRequester(cardsFocusRequester) else Modifier
                         )
-                        .safeDpadVerticalFocus(down = downFocusRequester),
+                        .focusProperties {
+                            if (downFocusRequester != null) {
+                                down = downFocusRequester
+                            }
+                        },
                     cardModifier = if (restoreFocusItemId != null && item.id == restoreFocusItemId) {
                         Modifier.focusRequester(restoreCardRequester)
                     } else {

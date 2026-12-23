@@ -303,7 +303,11 @@ fun HeroCarouselBanner(
                 modifier = Modifier
                     .focusRequester(playFocusRequester)
                     .onFocusChanged { isPlayFocused = it.isFocused }
-                    .safeDpadVerticalFocus(down = downFocusRequester)
+                    .focusProperties {
+                        if (downFocusRequester != null) {
+                            down = downFocusRequester
+                        }
+                    }
                     .border(
                         width = if (isPlayFocused) 2.5.dp else 0.dp,
                         color = if (isPlayFocused) FocusBorderGlow else Color.Transparent,
@@ -555,7 +559,11 @@ fun HeroBanner(
                     modifier = Modifier
                         .focusRequester(playFocusRequester)
                         .onFocusChanged { isPlayFocused = it.isFocused }
-                        .safeDpadVerticalFocus(down = downFocusRequester)
+                        .focusProperties {
+                            if (downFocusRequester != null) {
+                                down = downFocusRequester
+                            }
+                        }
                         .border(
                             width = if (isPlayFocused) 2.5.dp else 0.dp,
                             color = if (isPlayFocused) FocusBorderGlow else Color.Transparent,
