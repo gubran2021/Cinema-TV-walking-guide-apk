@@ -55,6 +55,9 @@ object NavigationSoundPlayer {
     private var lastKeyClickMs: Long = 0L
 
     @Volatile
+    private var suppressFocusUntilMs: Long = 0L
+
+    @Volatile
     private var hasUserNavigated: Boolean = false
 
     @Volatile
@@ -124,6 +127,7 @@ object NavigationSoundPlayer {
         if (isInVideoPlayer) return
         if (fromFocusChange) {
             if (!hasUserNavigated) return
+            if (SystemClock.elapsedRealtime() < suppressFocusUntilMs) return
         } else {
             hasUserNavigated = true
         }
@@ -169,6 +173,17 @@ object NavigationSoundPlayer {
             runCatching {
                 audioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, TICK_VOLUME)
             }
+        }
+    }
+
+    /**
+     * Suppresses focus-change-triggered navigation sounds briefly during programmatic focus
+     * transfers (such as opening or closing the side menu) to prevent double playback.
+     */
+    fun suppressFocusMoveSound(durationMs: Long = 450L) {
+        val until = SystemClock.elapsedRealtime() + durationMs
+        if (until > suppressFocusUntilMs) {
+            suppressFocusUntilMs = until
         }
     }
 

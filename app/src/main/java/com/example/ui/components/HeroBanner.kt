@@ -63,7 +63,6 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -88,7 +87,6 @@ fun HeroCarouselBanner(
     initialPage: Int = 0,
     onPageChanged: (Int) -> Unit = {},
     onPlayFocusChanged: (Boolean) -> Unit = {},
-    bannerHeight: Dp = 370.dp,
     playFocusRequester: FocusRequester = remember { FocusRequester() }
 ) {
     if (items.isEmpty()) return
@@ -126,7 +124,7 @@ fun HeroCarouselBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(bannerHeight)
+            .height(370.dp)
             .background(CinemaBlack)
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.type == KeyEventType.KeyDown) {
@@ -176,7 +174,6 @@ fun HeroCarouselBanner(
                         model = item.backdropUrl,
                         contentDescription = item.displayTitle,
                         contentScale = ContentScale.Crop,
-                        alignment = Alignment.TopCenter,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -188,8 +185,8 @@ fun HeroCarouselBanner(
                         .background(
                             Brush.verticalGradient(
                                 colors = listOf(
-                                    Color(0x0D090A0F),
-                                    Color(0x55090A0F),
+                                    Color(0x33090A0F),
+                                    Color(0x88090A0F),
                                     CinemaBlack
                                 )
                             )

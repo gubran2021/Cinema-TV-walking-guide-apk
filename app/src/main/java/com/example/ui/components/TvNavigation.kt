@@ -95,8 +95,10 @@ fun TvRightSideDrawer(
 
     LaunchedEffect(isOpen) {
         if (isOpen) {
+            NavigationSoundPlayer.suppressFocusMoveSound()
             withFrameNanos {}
             withFrameNanos {}
+            NavigationSoundPlayer.suppressFocusMoveSound()
             runCatching { itemRequesters[currentDestination]?.requestFocus() }
         }
     }

@@ -192,8 +192,10 @@ fun CinemaApp() {
         if (wasSideMenuOpen && !isSideMenuOpen) {
             val target = sideMenuReturnFocusRequester
             if (target != null) {
+                NavigationSoundPlayer.suppressFocusMoveSound()
                 withFrameNanos {}
                 withFrameNanos {}
+                NavigationSoundPlayer.suppressFocusMoveSound()
                 runCatching { target.requestFocus() }
             }
         }
@@ -345,6 +347,7 @@ fun CinemaApp() {
             if (returnTarget != null) {
                 sideMenuReturnFocusRequester = returnTarget
             }
+            NavigationSoundPlayer.suppressFocusMoveSound()
             isSideMenuOpen = true
         }
     }
@@ -508,7 +511,10 @@ fun CinemaApp() {
                     isSideMenuOpen = false
                     currentDestination = dest
                 },
-                onDismiss = { isSideMenuOpen = false }
+                onDismiss = {
+                    NavigationSoundPlayer.suppressFocusMoveSound()
+                    isSideMenuOpen = false
+                }
             )
         }
     }
