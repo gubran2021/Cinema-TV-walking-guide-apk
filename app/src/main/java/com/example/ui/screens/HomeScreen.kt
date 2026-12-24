@@ -8,8 +8,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Movie
@@ -160,7 +160,7 @@ fun HomeScreen(
         }
     }
 
-    val listState = state.listState
+    val scrollState = state.scrollState
 
     Box(
         modifier = modifier
@@ -233,63 +233,57 @@ fun HomeScreen(
                 if (!isHeroPlayFocused) return@LaunchedEffect
                 // Match the same smooth scroll-to-top whether entering from above or below
                 withFrameNanos {}
-                if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                    listState.animateScrollToItem(0, 0)
+                if (scrollState.value > 0) {
+                    scrollState.animateScrollTo(0)
                 }
                 delay(150)
-                if (isHeroPlayFocused && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
-                    listState.animateScrollToItem(0, 0)
+                if (isHeroPlayFocused && scrollState.value > 0) {
+                    scrollState.animateScrollTo(0)
                 }
             }
 
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(scrollState)
             ) {
                 // Top Hero Carousel
                 if (heroItems.isNotEmpty()) {
-                    item(key = "home_hero_banner") {
-                        HeroCarouselBanner(
-                            items = heroItems,
-                            initialPage = state.lastHeroPage,
-                            onPageChanged = { page -> state.lastHeroPage = page },
-                            onPlayFocusChanged = { focused -> isHeroPlayFocused = focused },
-                            isVisible = isVisible,
-                            playFocusRequester = heroFocusRequester,
-                            onPlayClick = { selectedHero ->
-                                state.lastFocusTarget = FocusTarget.Hero
-                                onPlayItem(selectedHero)
-                            },
-                            downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull()
-                        )
-                    }
+                    HeroCarouselBanner(
+                        items = heroItems,
+                        initialPage = state.lastHeroPage,
+                        onPageChanged = { page -> state.lastHeroPage = page },
+                        onPlayFocusChanged = { focused -> isHeroPlayFocused = focused },
+                        isVisible = isVisible,
+                        playFocusRequester = heroFocusRequester,
+                        onPlayClick = { selectedHero ->
+                            state.lastFocusTarget = FocusTarget.Hero
+                            onPlayItem(selectedHero)
+                        },
+                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull()
+                    )
                 }
 
                 // Netflix-style Continue Watching row
                 if (continueWatching.isNotEmpty()) {
-                    item(key = "home_continue_watching") {
-                        val cwTargetId = (target as? FocusTarget.ContinueWatching)?.itemId
-                        ContinueWatchingRow(
-                            items = continueWatching,
-                            onItemClick = { h ->
-                                state.lastFocusTarget = FocusTarget.ContinueWatching(h.id)
-                                onContinueWatchingClick(h)
-                            },
-                            onRemoveClick = onRemoveContinueWatching,
-                            cardsFocusRequester = cwFocusRequester,
-                            downFocusRequester = cardsRequesters.firstOrNull(),
-                            listState = state.cwListState,
-                            restoreFocusItemId = cwTargetId,
-                            pendingRestore = state.pendingRestore && cwTargetId != null,
-                            onFocusRestored = { state.pendingRestore = false }
-                        )
-                    }
+                    val cwTargetId = (target as? FocusTarget.ContinueWatching)?.itemId
+                    ContinueWatchingRow(
+                        items = continueWatching,
+                        onItemClick = { h ->
+                            state.lastFocusTarget = FocusTarget.ContinueWatching(h.id)
+                            onContinueWatchingClick(h)
+                        },
+                        onRemoveClick = onRemoveContinueWatching,
+                        cardsFocusRequester = cwFocusRequester,
+                        downFocusRequester = cardsRequesters.firstOrNull(),
+                        listState = state.cwListState,
+                        restoreFocusItemId = cwTargetId,
+                        pendingRestore = state.pendingRestore && cwTargetId != null,
+                        onFocusRestored = { state.pendingRestore = false }
+                    )
                 }
 
-                itemsIndexed(
-                    items = activeRows,
-                    key = { _, row -> row.category.name }
-                ) { index, row ->
+                activeRows.forEachIndexed { index, row ->
                     val rowCardTargetId = (target as? FocusTarget.RowCard)
                         ?.takeIf { it.category == row.category }?.itemId
                     val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
@@ -319,9 +313,7 @@ fun HomeScreen(
                     )
                 }
 
-                item(key = "home_bottom_spacer") {
-                    Spacer(modifier = Modifier.height(48.dp))
-                }
+                Spacer(modifier = Modifier.height(48.dp))
             }
         }
     }

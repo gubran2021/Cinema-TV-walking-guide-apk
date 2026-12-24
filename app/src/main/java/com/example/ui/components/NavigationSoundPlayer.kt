@@ -142,7 +142,9 @@ object NavigationSoundPlayer {
                 AudioManager.FX_FOCUS_NAVIGATION_DOWN -> 0.97f
                 else -> 1.0f
             }
-            pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, rate)
+            runCatching {
+                pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, rate)
+            }
         } else {
             runCatching {
                 audioManager?.playSoundEffect(effectType, TICK_VOLUME)
@@ -168,7 +170,9 @@ object NavigationSoundPlayer {
         }
         val pool = soundPool
         if (pool != null && isLoaded && tickSoundId != 0) {
-            pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, 1.15f)
+            runCatching {
+                pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, 1.15f)
+            }
         } else {
             runCatching {
                 audioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, TICK_VOLUME)

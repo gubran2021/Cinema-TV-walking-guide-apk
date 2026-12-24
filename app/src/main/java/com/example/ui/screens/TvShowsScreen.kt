@@ -6,8 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.NewReleases
@@ -161,18 +160,14 @@ fun TvShowsScreen(
             val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
             val target = state.lastFocusTarget
 
-            LazyColumn(
-                state = state.listState,
-                modifier = Modifier.fillMaxSize()
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(state.scrollState)
             ) {
-                item(key = "tv_top_spacer") {
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
+                Spacer(modifier = Modifier.height(12.dp))
 
-                itemsIndexed(
-                    items = activeRows,
-                    key = { _, row -> row.category.name }
-                ) { index, row ->
+                activeRows.forEachIndexed { index, row ->
                     val rowCardTargetId = (target as? FocusTarget.RowCard)
                         ?.takeIf { it.category == row.category }?.itemId
                     val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
@@ -202,9 +197,7 @@ fun TvShowsScreen(
                     )
                 }
 
-                item(key = "tv_bottom_spacer") {
-                    Spacer(modifier = Modifier.height(48.dp))
-                }
+                Spacer(modifier = Modifier.height(48.dp))
             }
         }
     }

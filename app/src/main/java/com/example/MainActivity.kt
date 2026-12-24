@@ -251,11 +251,9 @@ fun CinemaApp() {
         if (currentDestination != AppDestination.HOME) {
             switchDestination(AppDestination.HOME)
         } else {
-            val isScrolledDown = homeState.listState.firstVisibleItemIndex > 0 ||
-                homeState.listState.firstVisibleItemScrollOffset > 150
-            if (isScrolledDown) {
+            if (homeState.scrollState.value > 150) {
                 homeCoroutineScope.launch {
-                    homeState.listState.animateScrollToItem(0, 0)
+                    homeState.scrollState.animateScrollTo(0)
                 }
             } else {
                 val now = System.currentTimeMillis()

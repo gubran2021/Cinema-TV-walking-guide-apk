@@ -1,5 +1,6 @@
 package com.example.ui.state
 
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Stable
@@ -36,7 +37,7 @@ class HomeScreenState {
     var popularTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var topRatedTv by mutableStateOf<List<TmdbItem>>(emptyList())
 
-    val listState = LazyListState()
+    val scrollState = ScrollState(0)
     val cwListState = LazyListState()
     private val rowListStates = mutableMapOf<MediaCategory, LazyListState>()
 
@@ -60,7 +61,7 @@ class MoviesScreenState {
     var netflixMovies by mutableStateOf<List<TmdbItem>>(emptyList())
     var amazonMovies by mutableStateOf<List<TmdbItem>>(emptyList())
 
-    val listState = LazyListState()
+    val scrollState = ScrollState(0)
     val gridState = LazyGridState()
     private val rowListStates = mutableMapOf<MediaCategory, LazyListState>()
 
@@ -83,7 +84,7 @@ class TvShowsScreenState {
     var popularTv by mutableStateOf<List<TmdbItem>>(emptyList())
     var topRatedTv by mutableStateOf<List<TmdbItem>>(emptyList())
 
-    val listState = LazyListState()
+    val scrollState = ScrollState(0)
     val gridState = LazyGridState()
     private val rowListStates = mutableMapOf<MediaCategory, LazyListState>()
 
