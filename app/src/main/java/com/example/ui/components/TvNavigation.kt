@@ -15,13 +15,13 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -63,19 +63,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.ui.theme.CinemaDark
+import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaGold
-import com.example.ui.theme.CinemaRed
-import com.example.ui.theme.CinemaSurfaceVariant
-import com.example.ui.theme.FocusBorderGlow
-import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
 
 /**
- * Provides an action to reveal the hidden right-side TV navigation drawer when the user
- * presses D-Pad Right past the rightmost movie/series poster.
+ * Provides an action to reveal the floating translucent right-side TV navigation menu
+ * when pressing D-Pad Right past the rightmost movie/series poster, remembering the
+ * [FocusRequester] to restore when closing the menu.
  */
-val LocalOpenSideMenu = compositionLocalOf<(() -> Unit)?> { null }
+val LocalOpenSideMenu = compositionLocalOf<((FocusRequester?) -> Unit)?> { null }
 
 enum class AppDestination(val title: String, val icon: ImageVector) {
     HOME("الرئيسية", Icons.Default.Home),
@@ -104,13 +101,14 @@ fun TvRightSideDrawer(
         }
     }
 
-    // Use LTR for outer positioning so the drawer is ALWAYS pinned to the physical right edge
+    // Use LTR for outer positioning so the floating menu ALWAYS appears on the physical right edge
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-            // Slim width fitted snugly to "إعداد السيرفرات"
-            val drawerWidth = if (maxWidth >= 900.dp) 184.dp else 174.dp
+            // Narrower floating pill width sized cleanly to "إعداد السيرفرات"
+            val drawerWidth = if (maxWidth >= 900.dp) 168.dp else 158.dp
+            val cardShape = RoundedCornerShape(26.dp)
 
-            // Dimmed backdrop scrim while drawer is open
+            // Very light scrim so the content behind the translucent menu remains visible
             AnimatedVisibility(
                 visible = isOpen,
                 enter = fadeIn(),
@@ -120,7 +118,7 @@ fun TvRightSideDrawer(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.62f))
+                        .background(Color.Black.copy(alpha = 0.22f))
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -129,165 +127,170 @@ fun TvRightSideDrawer(
                 )
             }
 
-            // Sliding right-side navigation panel (no visible handle when collapsed)
+            // Floating translucent rounded navigation panel (reference-style)
             AnimatedVisibility(
                 visible = isOpen,
                 enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
-                modifier = Modifier.align(Alignment.CenterEnd)
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 14.dp, top = 16.dp, bottom = 16.dp)
             ) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
                             .width(drawerWidth)
-                            .fillMaxHeight()
-                            .background(
-                                Brush.horizontalGradient(
-                                    colors = listOf(
-                                        CinemaDark.copy(alpha = 0.98f),
-                                        CinemaDark.copy(alpha = 0.95f)
-                                    )
-                                )
-                            )
-                            .border(
-                                width = 1.dp,
-                                color = Color.White.copy(alpha = 0.12f)
-                            )
-                            .padding(horizontal = 10.dp, vertical = 18.dp)
-                            .testTag("right_side_drawer"),
-                        verticalArrangement = Arrangement.SpaceBetween
+                            .wrapContentHeight()
                     ) {
-                        Column {
-                            // Compact brand logo header (always reads CINEMA TV left-to-right)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 4.dp, vertical = 4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Tv,
-                                    contentDescription = null,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                    Row {
-                                        Text(
-                                            text = "CINEMA",
-                                            color = TextWhite,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 15.sp,
-                                            letterSpacing = 0.5.sp,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        Spacer(modifier = Modifier.width(3.dp))
-                                        Text(
-                                            text = "TV",
-                                            color = CinemaGold,
-                                            fontWeight = FontWeight.Black,
-                                            fontSize = 15.sp,
-                                            letterSpacing = 0.5.sp,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-
-                            Spacer(modifier = Modifier.height(10.dp))
-                            HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                            Spacer(modifier = Modifier.height(12.dp))
-
-                            // Compact navigation destination items
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                AppDestination.entries.forEachIndexed { index, dest ->
-                                    val isSelected = currentDestination == dest
-                                    var isFocused by remember { mutableStateOf(false) }
-                                    val requester = itemRequesters.getValue(dest)
-                                    val isFirst = index == 0
-                                    val isLast = index == AppDestination.entries.lastIndex
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(48.dp)
-                                            .focusRequester(requester)
-                                            .onPreviewKeyEvent { keyEvent ->
-                                                if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                                when (keyEvent.key) {
-                                                    Key.DirectionLeft -> {
-                                                        onDismiss()
-                                                        true
-                                                    }
-                                                    Key.DirectionRight -> true
-                                                    Key.DirectionUp -> isFirst
-                                                    Key.DirectionDown -> isLast
-                                                    else -> false
-                                                }
-                                            }
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                when {
-                                                    isSelected -> CinemaRed
-                                                    isFocused -> CinemaSurfaceVariant
-                                                    else -> Color.Transparent
-                                                }
-                                            )
-                                            .border(
-                                                width = if (isFocused) 2.dp else if (isSelected) 1.dp else 0.dp,
-                                                color = when {
-                                                    isFocused -> FocusBorderGlow
-                                                    isSelected -> CinemaGold
-                                                    else -> Color.Transparent
-                                                },
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                            .onFocusChanged {
-                                                if (it.isFocused && !isFocused) {
-                                                    NavigationSoundPlayer.playMove(fromFocusChange = true)
-                                                }
-                                                isFocused = it.isFocused
-                                            }
-                                            .clickable {
-                                                NavigationSoundPlayer.playClick()
-                                                onNavigate(dest)
-                                            }
-                                            .padding(horizontal = 10.dp)
-                                            .testTag("nav_item_${dest.name.lowercase()}")
-                                    ) {
-                                        Icon(
-                                            imageVector = dest.icon,
-                                            contentDescription = dest.title,
-                                            tint = if (isSelected || isFocused) TextWhite else TextGray,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = dest.title,
-                                            color = if (isSelected || isFocused) TextWhite else TextGray,
-                                            fontSize = 15.sp,
-                                            fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                        // Compact brand logo floating neatly above the rounded panel
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(bottom = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tv,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(19.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                Row {
+                                    Text(
+                                        text = "CINEMA",
+                                        color = TextWhite,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 15.sp,
+                                        letterSpacing = 0.6.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "TV",
+                                        color = CinemaGold,
+                                        fontWeight = FontWeight.Black,
+                                        fontSize = 15.sp,
+                                        letterSpacing = 0.6.sp,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                         }
 
-                        Text(
-                            text = "يسار أو رجوع للإغلاق",
-                            color = TextGray.copy(alpha = 0.7f),
-                            fontSize = 10.sp,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
+                        // Translucent rounded glass container
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(cardShape)
+                                .background(
+                                    Brush.verticalGradient(
+                                        colors = listOf(
+                                            Color(0xFF141824).copy(alpha = 0.72f),
+                                            Color(0xFF1A1D26).copy(alpha = 0.62f),
+                                            Color(0xFF12151E).copy(alpha = 0.68f)
+                                        )
+                                    )
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    shape = cardShape
+                                )
+                                .padding(horizontal = 9.dp, vertical = 12.dp)
+                                .testTag("right_side_drawer"),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            AppDestination.entries.forEachIndexed { index, dest ->
+                                val isSelected = currentDestination == dest
+                                var isFocused by remember { mutableStateOf(false) }
+                                val requester = itemRequesters.getValue(dest)
+                                val isFirst = index == 0
+                                val isLast = index == AppDestination.entries.lastIndex
+                                val itemShape = RoundedCornerShape(50)
+
+                                // Subtle dividers matching the floating card rhythm
+                                if (dest == AppDestination.EXTRACTOR) {
+                                    HorizontalDivider(
+                                        color = Color.White.copy(alpha = 0.18f),
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
+                                }
+
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .focusRequester(requester)
+                                        .onPreviewKeyEvent { keyEvent ->
+                                            if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                            when (keyEvent.key) {
+                                                Key.DirectionLeft -> {
+                                                    onDismiss()
+                                                    true
+                                                }
+                                                Key.DirectionRight -> true
+                                                Key.DirectionUp -> isFirst
+                                                Key.DirectionDown -> isLast
+                                                else -> false
+                                            }
+                                        }
+                                        .clip(itemShape)
+                                        .background(
+                                            when {
+                                                isFocused -> Color.White
+                                                isSelected -> Color.White.copy(alpha = 0.18f)
+                                                else -> Color.Transparent
+                                            }
+                                        )
+                                        .border(
+                                            width = if (isFocused) 1.5.dp else 0.dp,
+                                            color = if (isFocused) Color.White else Color.Transparent,
+                                            shape = itemShape
+                                        )
+                                        .onFocusChanged {
+                                            if (it.isFocused && !isFocused) {
+                                                NavigationSoundPlayer.playMove(fromFocusChange = true)
+                                            }
+                                            isFocused = it.isFocused
+                                        }
+                                        .clickable {
+                                            NavigationSoundPlayer.playClick(fromUiClick = true)
+                                            onNavigate(dest)
+                                        }
+                                        .padding(horizontal = 10.dp)
+                                        .testTag("nav_item_${dest.name.lowercase()}")
+                                ) {
+                                    val contentColor = when {
+                                        isFocused -> CinemaBlack
+                                        isSelected -> Color.White
+                                        else -> Color.White.copy(alpha = 0.88f)
+                                    }
+                                    Icon(
+                                        imageVector = dest.icon,
+                                        contentDescription = dest.title,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(7.dp))
+                                    Text(
+                                        text = dest.title,
+                                        color = contentColor,
+                                        fontSize = 14.sp,
+                                        fontWeight = if (isFocused || isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

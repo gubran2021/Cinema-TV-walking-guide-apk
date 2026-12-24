@@ -188,11 +188,15 @@ fun SearchScreen(
         ) {
             itemsIndexed(quickTags) { index, tag ->
                 var isTagFocused by remember { mutableStateOf(false) }
+                val isRightEdge = (isRtl && index == 0) || (!isRtl && index == quickTags.lastIndex)
+                val edgeRequester = remember(tag) { FocusRequester() }
                 Box(
                     modifier = Modifier
                         .then(
-                            if ((isRtl && index == 0) || (!isRtl && index == quickTags.lastIndex)) {
-                                Modifier.openSideMenuOnRightEdge(openSideMenu)
+                            if (isRightEdge) {
+                                Modifier
+                                    .focusRequester(edgeRequester)
+                                    .openSideMenuOnRightEdge(openSideMenu, edgeRequester)
                             } else {
                                 Modifier
                             }
@@ -279,6 +283,8 @@ fun SearchScreen(
                         items = state.searchResults.distinctBy { "${it.isTvShow}_${it.id}" },
                         key = { _, it -> "${it.isTvShow}_${it.id}" }
                     ) { index, item ->
+                        val isRightEdge = if (isRtl) index % colCount == 0 else index % colCount == colCount - 1
+                        val edgeRequester = remember(item.id) { FocusRequester() }
                         FocusableCard(
                             item = item,
                             onClick = {
@@ -287,8 +293,10 @@ fun SearchScreen(
                             },
                             modifier = Modifier
                                 .then(
-                                    if (if (isRtl) index % colCount == 0 else index % colCount == colCount - 1) {
-                                        Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                    if (isRightEdge) {
+                                        Modifier
+                                            .focusRequester(edgeRequester)
+                                            .openSideMenuOnRightEdge(openSideMenu, edgeRequester)
                                     } else {
                                         Modifier
                                     }

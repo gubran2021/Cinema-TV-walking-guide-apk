@@ -26,10 +26,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.MediaCategory
 import com.example.data.model.StreamServer
@@ -182,6 +185,20 @@ fun CinemaApp() {
     }
 
     var isSideMenuOpen by remember { mutableStateOf(false) }
+    var wasSideMenuOpen by remember { mutableStateOf(false) }
+    var sideMenuReturnFocusRequester by remember { mutableStateOf<FocusRequester?>(null) }
+
+    LaunchedEffect(isSideMenuOpen) {
+        if (wasSideMenuOpen && !isSideMenuOpen) {
+            val target = sideMenuReturnFocusRequester
+            if (target != null) {
+                withFrameNanos {}
+                withFrameNanos {}
+                runCatching { target.requestFocus() }
+            }
+        }
+        wasSideMenuOpen = isSideMenuOpen
+    }
 
     // When in PlayerScreen
     if (playerData != null) {
@@ -323,8 +340,11 @@ fun CinemaApp() {
         }
     }
 
-    val openSideMenu: () -> Unit = {
+    val openSideMenu: (FocusRequester?) -> Unit = { returnTarget ->
         if (!isSideMenuOpen) {
+            if (returnTarget != null) {
+                sideMenuReturnFocusRequester = returnTarget
+            }
             isSideMenuOpen = true
         }
     }
@@ -482,6 +502,9 @@ fun CinemaApp() {
                     tvShowsState.pendingRestore = false
                     favoritesState.pendingRestore = false
                     searchState.pendingRestore = false
+                    if (dest != currentDestination) {
+                        sideMenuReturnFocusRequester = null
+                    }
                     isSideMenuOpen = false
                     currentDestination = dest
                 },

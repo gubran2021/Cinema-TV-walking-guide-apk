@@ -50,7 +50,8 @@ fun Modifier.safeDpadVerticalFocus(
  * and invokes [onOpenSideMenu] to reveal the hidden right-side navigation drawer.
  */
 fun Modifier.openSideMenuOnRightEdge(
-    onOpenSideMenu: (() -> Unit)?
+    onOpenSideMenu: ((FocusRequester?) -> Unit)?,
+    returnTarget: FocusRequester? = null
 ): Modifier = if (onOpenSideMenu == null) {
     this
 } else {
@@ -59,7 +60,7 @@ fun Modifier.openSideMenuOnRightEdge(
             keyEvent.key == Key.DirectionRight &&
             keyEvent.nativeKeyEvent.repeatCount == 0
         ) {
-            onOpenSideMenu()
+            onOpenSideMenu(returnTarget)
             true
         } else {
             false

@@ -88,6 +88,7 @@ fun MediaRow(
 
     val anchorCardIndex = listState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
     val restoreCardRequester = remember(restoreFocusItemId) { FocusRequester() }
+    val rightEdgeRequester = remember { FocusRequester() }
     val openSideMenu = LocalOpenSideMenu.current
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
 
@@ -190,7 +191,9 @@ fun MediaRow(
                         )
                         .then(
                             if ((isRtl && index == 0) || (!isRtl && onSeeAllClick == null && index == items.lastIndex)) {
-                                Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                Modifier
+                                    .focusRequester(rightEdgeRequester)
+                                    .openSideMenuOnRightEdge(openSideMenu, rightEdgeRequester)
                             } else {
                                 Modifier
                             }
@@ -210,8 +213,13 @@ fun MediaRow(
                         modifier = Modifier
                             .focusRequester(seeAllFocusRequester)
                             .then(
-                                if (!isRtl) Modifier.openSideMenuOnRightEdge(openSideMenu)
-                                else Modifier
+                                if (!isRtl) {
+                                    Modifier
+                                        .focusRequester(rightEdgeRequester)
+                                        .openSideMenuOnRightEdge(openSideMenu, rightEdgeRequester)
+                                } else {
+                                    Modifier
+                                }
                             )
                             .safeDpadVerticalFocus(
                                 up = upFromCardsFocusRequester,

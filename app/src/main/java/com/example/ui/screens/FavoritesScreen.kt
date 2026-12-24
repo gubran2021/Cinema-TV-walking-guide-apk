@@ -231,6 +231,8 @@ fun FavoritesScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(favorites.distinctBy { it.id }, key = { _, it -> it.id }) { index, item ->
+                            val isRightEdge = if (isRtl) index % colCount == 0 else index % colCount == colCount - 1
+                            val edgeRequester = remember(item.id) { FocusRequester() }
                             FocusableCard(
                                 item = item.toTmdbItem(),
                                 onClick = {
@@ -240,8 +242,10 @@ fun FavoritesScreen(
                                 },
                                 modifier = Modifier
                                     .then(
-                                        if (if (isRtl) index % colCount == 0 else index % colCount == colCount - 1) {
-                                            Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                        if (isRightEdge) {
+                                            Modifier
+                                                .focusRequester(edgeRequester)
+                                                .openSideMenuOnRightEdge(openSideMenu, edgeRequester)
                                         } else {
                                             Modifier
                                         }
@@ -309,6 +313,8 @@ fun FavoritesScreen(
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(history.distinctBy { it.id }, key = { _, it -> it.id }) { index, h ->
+                            val isRightEdge = if (isRtl) index % colCount == 0 else index % colCount == colCount - 1
+                            val edgeRequester = remember(h.id) { FocusRequester() }
                             val tmdbItem = TmdbItem(
                                 id = h.id,
                                 title = if (!h.isTv) h.title else null,
@@ -325,8 +331,10 @@ fun FavoritesScreen(
                                 },
                                 modifier = Modifier
                                     .then(
-                                        if (if (isRtl) index % colCount == 0 else index % colCount == colCount - 1) {
-                                            Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                        if (isRightEdge) {
+                                            Modifier
+                                                .focusRequester(edgeRequester)
+                                                .openSideMenuOnRightEdge(openSideMenu, edgeRequester)
                                         } else {
                                             Modifier
                                         }

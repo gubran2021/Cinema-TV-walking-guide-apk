@@ -140,7 +140,7 @@ fun HeroCarouselBanner(
                         Key.DirectionRight -> {
                             if (isRtl && pagerState.currentPage == 0 && openSideMenu != null) {
                                 if (keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                    openSideMenu()
+                                    openSideMenu(playFocusRequester)
                                 }
                                 true
                             } else if (items.size > 1) {
@@ -148,7 +148,7 @@ fun HeroCarouselBanner(
                                 true
                             } else if (openSideMenu != null) {
                                 if (keyEvent.nativeKeyEvent.repeatCount == 0) {
-                                    openSideMenu()
+                                    openSideMenu(playFocusRequester)
                                 }
                                 true
                             } else {

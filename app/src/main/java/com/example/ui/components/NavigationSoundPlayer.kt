@@ -23,7 +23,8 @@ object NavigationSoundPlayer {
     private const val SAMPLE_RATE = 44100
     private const val DURATION_MS = 24
     private const val MIN_INTERVAL_MS = 65L
-    private const val MIN_CLICK_INTERVAL_MS = 80L
+    private const val MIN_CLICK_INTERVAL_MS = 180L
+    private const val KEY_TO_CLICK_SUPPRESS_MS = 650L
     private const val TICK_VOLUME = 1.0f
     private const val LEGACY_CACHE_FILE_NAME = "nav_tick_v1.wav"
     private const val PREV_CACHE_FILE_NAME = "nav_gtv_tick_v2.wav"
@@ -49,6 +50,9 @@ object NavigationSoundPlayer {
 
     @Volatile
     private var lastClickMs: Long = 0L
+
+    @Volatile
+    private var lastKeyClickMs: Long = 0L
 
     @Volatile
     private var hasUserNavigated: Boolean = false
@@ -143,16 +147,21 @@ object NavigationSoundPlayer {
     }
 
     /**
-     * Plays a crisp select/confirm click sound when pressing OK/Enter on a poster or control.
-     * Uses its own debounce window so pressing Right then OK immediately always plays both sounds.
+     * Plays a single crisp select/confirm click sound when pressing OK/Enter or tapping a poster.
+     * Suppresses Compose clickable callbacks triggered on key release right after dispatchKeyEvent
+     * so a single OK press never produces two sounds.
      */
-    fun playClick() {
+    fun playClick(fromUiClick: Boolean = false) {
         if (isInVideoPlayer) return
         hasUserNavigated = true
         val now = SystemClock.elapsedRealtime()
+        if (fromUiClick && now - lastKeyClickMs < KEY_TO_CLICK_SUPPRESS_MS) return
         if (now - lastClickMs < MIN_CLICK_INTERVAL_MS) return
 
         lastClickMs = now
+        if (!fromUiClick) {
+            lastKeyClickMs = now
+        }
         val pool = soundPool
         if (pool != null && isLoaded && tickSoundId != 0) {
             pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, 1.15f)

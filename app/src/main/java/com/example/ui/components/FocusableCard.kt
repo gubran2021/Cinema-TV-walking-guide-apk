@@ -79,7 +79,7 @@ fun FocusableCard(
                 isFocused = it.isFocused
             }
             .clickable {
-                NavigationSoundPlayer.playClick()
+                NavigationSoundPlayer.playClick(fromUiClick = true)
                 onClick()
             }
             .testTag("media_card_${item.id}"),
