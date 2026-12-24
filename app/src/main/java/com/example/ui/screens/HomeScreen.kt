@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -229,42 +230,46 @@ fun HomeScreen(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(scrollState)
-            ) {
-                // Top Hero Carousel (first 5 Now Playing movies, Watch Now only)
-                if (heroItems.isNotEmpty()) {
-                    var isHeroPlayFocused by remember { mutableStateOf(false) }
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val heroHeight = (maxWidth * 9f / 16f).coerceIn(370.dp, maxHeight)
 
-                    LaunchedEffect(isHeroPlayFocused) {
-                        if (!isHeroPlayFocused) return@LaunchedEffect
-                        // Match the same smooth scroll-to-top whether entering from above or below
-                        withFrameNanos {}
-                        withFrameNanos {}
-                        if (scrollState.value > 0) {
-                            scrollState.animateScrollTo(0)
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(scrollState)
+                ) {
+                    // Top Hero Carousel (full 16:9 banner image on the home screen)
+                    if (heroItems.isNotEmpty()) {
+                        var isHeroPlayFocused by remember { mutableStateOf(false) }
+
+                        LaunchedEffect(isHeroPlayFocused) {
+                            if (!isHeroPlayFocused) return@LaunchedEffect
+                            // Match the same smooth scroll-to-top whether entering from above or below
+                            withFrameNanos {}
+                            withFrameNanos {}
+                            if (scrollState.value > 0) {
+                                scrollState.animateScrollTo(0)
+                            }
+                            delay(150)
+                            if (isHeroPlayFocused && scrollState.value > 0) {
+                                scrollState.animateScrollTo(0)
+                            }
                         }
-                        delay(150)
-                        if (isHeroPlayFocused && scrollState.value > 0) {
-                            scrollState.animateScrollTo(0)
-                        }
+
+                        HeroCarouselBanner(
+                            items = heroItems,
+                            initialPage = state.lastHeroPage,
+                            onPageChanged = { page -> state.lastHeroPage = page },
+                            onPlayFocusChanged = { focused -> isHeroPlayFocused = focused },
+                            bannerHeight = heroHeight,
+                            playFocusRequester = heroFocusRequester,
+                            onPlayClick = { selectedHero ->
+                                state.lastFocusTarget = FocusTarget.Hero
+                                onPlayItem(selectedHero)
+                            },
+                            downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull()
+                        )
                     }
-
-                    HeroCarouselBanner(
-                        items = heroItems,
-                        initialPage = state.lastHeroPage,
-                        onPageChanged = { page -> state.lastHeroPage = page },
-                        onPlayFocusChanged = { focused -> isHeroPlayFocused = focused },
-                        playFocusRequester = heroFocusRequester,
-                        onPlayClick = { selectedHero ->
-                            state.lastFocusTarget = FocusTarget.Hero
-                            onPlayItem(selectedHero)
-                        },
-                        downFocusRequester = if (continueWatching.isNotEmpty()) cwFocusRequester else cardsRequesters.firstOrNull()
-                    )
-                }
 
                 // Netflix-style Continue Watching row
                 if (continueWatching.isNotEmpty()) {
@@ -316,6 +321,7 @@ fun HomeScreen(
                 }
 
                 Spacer(modifier = Modifier.height(48.dp))
+                }
             }
         }
     }

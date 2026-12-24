@@ -202,9 +202,9 @@ fun TvRightSideDrawer(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = cardShape
                                 )
-                                .padding(horizontal = 9.dp, vertical = 12.dp)
+                                .padding(horizontal = 9.dp, vertical = 38.dp)
                                 .testTag("right_side_drawer"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             AppDestination.entries.forEachIndexed { index, dest ->
                                 val isSelected = currentDestination == dest
@@ -226,7 +226,7 @@ fun TvRightSideDrawer(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(44.dp)
+                                        .height(46.dp)
                                         .focusRequester(requester)
                                         .onPreviewKeyEvent { keyEvent ->
                                             if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
