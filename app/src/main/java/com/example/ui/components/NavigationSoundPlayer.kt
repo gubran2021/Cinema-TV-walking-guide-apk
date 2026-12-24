@@ -23,6 +23,7 @@ object NavigationSoundPlayer {
     private const val SAMPLE_RATE = 44100
     private const val DURATION_MS = 24
     private const val MIN_INTERVAL_MS = 65L
+    private const val MIN_CLICK_INTERVAL_MS = 80L
     private const val TICK_VOLUME = 1.0f
     private const val LEGACY_CACHE_FILE_NAME = "nav_tick_v1.wav"
     private const val PREV_CACHE_FILE_NAME = "nav_gtv_tick_v2.wav"
@@ -45,6 +46,9 @@ object NavigationSoundPlayer {
 
     @Volatile
     private var lastPlayMs: Long = 0L
+
+    @Volatile
+    private var lastClickMs: Long = 0L
 
     @Volatile
     private var hasUserNavigated: Boolean = false
@@ -134,6 +138,27 @@ object NavigationSoundPlayer {
         } else {
             runCatching {
                 audioManager?.playSoundEffect(effectType, TICK_VOLUME)
+            }
+        }
+    }
+
+    /**
+     * Plays a crisp select/confirm click sound when pressing OK/Enter on a poster or control.
+     * Uses its own debounce window so pressing Right then OK immediately always plays both sounds.
+     */
+    fun playClick() {
+        if (isInVideoPlayer) return
+        hasUserNavigated = true
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastClickMs < MIN_CLICK_INTERVAL_MS) return
+
+        lastClickMs = now
+        val pool = soundPool
+        if (pool != null && isLoaded && tickSoundId != 0) {
+            pool.play(tickSoundId, TICK_VOLUME, TICK_VOLUME, 1, 0, 1.15f)
+        } else {
+            runCatching {
+                audioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, TICK_VOLUME)
             }
         }
     }

@@ -30,11 +30,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
-import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.MediaCategory
 import com.example.data.model.StreamServer
@@ -119,14 +114,22 @@ class MainActivity : ComponentActivity() {
             event.keyCode == KeyEvent.KEYCODE_DPAD_UP ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
             event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-        if (event.action == KeyEvent.ACTION_DOWN && (isDpad || event.keyCode == KeyEvent.KEYCODE_TAB)) {
-            val effect = when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP -> AudioManager.FX_FOCUS_NAVIGATION_UP
-                KeyEvent.KEYCODE_DPAD_DOWN -> AudioManager.FX_FOCUS_NAVIGATION_DOWN
-                KeyEvent.KEYCODE_DPAD_LEFT -> AudioManager.FX_FOCUS_NAVIGATION_LEFT
-                else -> AudioManager.FX_FOCUS_NAVIGATION_RIGHT
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (isDpad || event.keyCode == KeyEvent.KEYCODE_TAB) {
+                val effect = when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP -> AudioManager.FX_FOCUS_NAVIGATION_UP
+                    KeyEvent.KEYCODE_DPAD_DOWN -> AudioManager.FX_FOCUS_NAVIGATION_DOWN
+                    KeyEvent.KEYCODE_DPAD_LEFT -> AudioManager.FX_FOCUS_NAVIGATION_LEFT
+                    else -> AudioManager.FX_FOCUS_NAVIGATION_RIGHT
+                }
+                NavigationSoundPlayer.playMove(effectType = effect)
+            } else if (event.repeatCount == 0 &&
+                (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER)
+            ) {
+                NavigationSoundPlayer.playClick()
             }
-            NavigationSoundPlayer.playMove(effectType = effect)
         }
         return if (isDpad) {
             try {
@@ -338,28 +341,11 @@ fun CinemaApp() {
                 .background(CinemaBlack)
         ) {
             CompositionLocalProvider(LocalOpenSideMenu provides openSideMenu) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .onKeyEvent { keyEvent ->
-                            if (!isSideMenuOpen &&
-                                currentDestination != AppDestination.SEARCH &&
-                                currentDestination != AppDestination.EXTRACTOR &&
-                                keyEvent.type == KeyEventType.KeyDown &&
-                                keyEvent.key == Key.DirectionRight
-                            ) {
-                                openSideMenu()
-                                true
-                            } else {
-                                false
-                            }
-                        }
-                ) {
-                    AnimatedContent(
-                        targetState = currentDestination,
-                        transitionSpec = { fadeIn() togetherWith fadeOut() },
-                        label = "screen_transition"
-                    ) { dest ->
+                AnimatedContent(
+                    targetState = currentDestination,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "screen_transition"
+                ) { dest ->
                 when (dest) {
                     AppDestination.HOME -> HomeScreen(
                         repository = repository,
@@ -484,7 +470,6 @@ fun CinemaApp() {
                     )
                 }
             }
-                }
             }
 
             TvRightSideDrawer(
@@ -500,7 +485,6 @@ fun CinemaApp() {
                     isSideMenuOpen = false
                     currentDestination = dest
                 },
-                onOpen = openSideMenu,
                 onDismiss = { isSideMenuOpen = false }
             )
         }

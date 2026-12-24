@@ -49,8 +49,10 @@ import com.example.ui.components.openSideMenuOnRightEdge
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -179,6 +181,7 @@ fun SearchScreen(
         )
         Spacer(modifier = Modifier.height(6.dp))
         val openSideMenu = LocalOpenSideMenu.current
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
@@ -188,7 +191,7 @@ fun SearchScreen(
                 Box(
                     modifier = Modifier
                         .then(
-                            if (index == 0) {
+                            if ((isRtl && index == 0) || (!isRtl && index == quickTags.lastIndex)) {
                                 Modifier.openSideMenuOnRightEdge(openSideMenu)
                             } else {
                                 Modifier
@@ -284,7 +287,7 @@ fun SearchScreen(
                             },
                             modifier = Modifier
                                 .then(
-                                    if (index % colCount == 0) {
+                                    if (if (isRtl) index % colCount == 0 else index % colCount == colCount - 1) {
                                         Modifier.openSideMenuOnRightEdge(openSideMenu)
                                     } else {
                                         Modifier

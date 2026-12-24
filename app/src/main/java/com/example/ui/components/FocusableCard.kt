@@ -78,7 +78,10 @@ fun FocusableCard(
                 }
                 isFocused = it.isFocused
             }
-            .clickable(onClick = onClick)
+            .clickable {
+                NavigationSoundPlayer.playClick()
+                onClick()
+            }
             .testTag("media_card_${item.id}"),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(

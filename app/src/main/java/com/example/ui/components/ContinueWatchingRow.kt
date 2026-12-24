@@ -139,6 +139,7 @@ fun ContinueWatchingRow(
         Spacer(modifier = Modifier.height(6.dp))
 
         val openSideMenu = LocalOpenSideMenu.current
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
         LazyRow(
             state = listState,
             contentPadding = PaddingValues(horizontal = 24.dp),
@@ -153,7 +154,11 @@ fun ContinueWatchingRow(
                     modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester),
                     cardModifier = Modifier
                         .then(
-                            if (index == 0) Modifier.openSideMenuOnRightEdge(openSideMenu) else Modifier
+                            if ((isRtl && index == 0) || (!isRtl && index == items.lastIndex)) {
+                                Modifier.openSideMenuOnRightEdge(openSideMenu)
+                            } else {
+                                Modifier
+                            }
                         )
                         .then(
                             if (index == anchorCardIndex) Modifier.focusRequester(cardsFocusRequester) else Modifier
@@ -205,7 +210,10 @@ private fun ContinueWatchingCard(
                     }
                     isFocused = it.isFocused
                 }
-                .clickable { onClick() }
+                .clickable {
+                    NavigationSoundPlayer.playClick()
+                    onClick()
+                }
                 .testTag("continue_watching_card_${item.id}")
         ) {
             if (!item.fullImageUrl.isNullOrBlank()) {

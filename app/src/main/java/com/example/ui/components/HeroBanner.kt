@@ -139,13 +139,17 @@ fun HeroCarouselBanner(
                         }
                         Key.DirectionRight -> {
                             if (isRtl && pagerState.currentPage == 0 && openSideMenu != null) {
-                                openSideMenu()
+                                if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                    openSideMenu()
+                                }
                                 true
                             } else if (items.size > 1) {
                                 moveSlide(if (isRtl) -1 else 1)
                                 true
                             } else if (openSideMenu != null) {
-                                openSideMenu()
+                                if (keyEvent.nativeKeyEvent.repeatCount == 0) {
+                                    openSideMenu()
+                                }
                                 true
                             } else {
                                 false

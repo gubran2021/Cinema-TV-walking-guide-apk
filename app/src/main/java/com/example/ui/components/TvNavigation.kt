@@ -30,7 +30,6 @@ import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tv
-import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -47,7 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -61,6 +59,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -74,7 +73,7 @@ import com.example.ui.theme.TextWhite
 
 /**
  * Provides an action to reveal the hidden right-side TV navigation drawer when the user
- * presses D-Pad Right at the rightmost edge of any screen.
+ * presses D-Pad Right past the rightmost movie/series poster.
  */
 val LocalOpenSideMenu = compositionLocalOf<(() -> Unit)?> { null }
 
@@ -92,7 +91,6 @@ fun TvRightSideDrawer(
     isOpen: Boolean,
     currentDestination: AppDestination,
     onNavigate: (AppDestination) -> Unit,
-    onOpen: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -106,42 +104,11 @@ fun TvRightSideDrawer(
         }
     }
 
-    // Use LTR for outer positioning so the drawer and handle are ALWAYS pinned to the physical right edge
+    // Use LTR for outer positioning so the drawer is ALWAYS pinned to the physical right edge
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-            val drawerWidth = if (maxWidth >= 900.dp) 268.dp else 232.dp
-
-            // Subtle collapsed edge handle (touch/mouse trigger; ignored by D-Pad focus)
-            AnimatedVisibility(
-                visible = !isOpen,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier.align(Alignment.CenterEnd)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(20.dp)
-                        .height(88.dp)
-                        .clip(RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp))
-                        .background(CinemaDark.copy(alpha = 0.58f))
-                        .border(
-                            width = 1.dp,
-                            color = CinemaGold.copy(alpha = 0.35f),
-                            shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp)
-                        )
-                        .focusProperties { canFocus = false }
-                        .clickable { onOpen() }
-                        .testTag("side_menu_edge_handle"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronLeft,
-                        contentDescription = "فتح القائمة",
-                        tint = CinemaGold.copy(alpha = 0.85f),
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
+            // Slim width fitted snugly to "إعداد السيرفرات"
+            val drawerWidth = if (maxWidth >= 900.dp) 184.dp else 174.dp
 
             // Dimmed backdrop scrim while drawer is open
             AnimatedVisibility(
@@ -162,7 +129,7 @@ fun TvRightSideDrawer(
                 )
             }
 
-            // Sliding right-side navigation panel
+            // Sliding right-side navigation panel (no visible handle when collapsed)
             AnimatedVisibility(
                 visible = isOpen,
                 enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
@@ -186,43 +153,44 @@ fun TvRightSideDrawer(
                                 width = 1.dp,
                                 color = Color.White.copy(alpha = 0.12f)
                             )
-                            .padding(horizontal = 16.dp, vertical = 22.dp)
+                            .padding(horizontal = 10.dp, vertical = 18.dp)
                             .testTag("right_side_drawer"),
                         verticalArrangement = Arrangement.SpaceBetween
                     ) {
                         Column {
-                            // Brand logo header (always reads CINEMA TV left-to-right)
+                            // Compact brand logo header (always reads CINEMA TV left-to-right)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 8.dp, vertical = 6.dp)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Tv,
                                     contentDescription = null,
                                     tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(modifier = Modifier.width(10.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                     Row {
                                         Text(
                                             text = "CINEMA",
                                             color = TextWhite,
                                             fontWeight = FontWeight.Black,
-                                            fontSize = 22.sp,
-                                            letterSpacing = 1.sp,
+                                            fontSize = 15.sp,
+                                            letterSpacing = 0.5.sp,
                                             maxLines = 1,
                                             softWrap = false
                                         )
-                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Spacer(modifier = Modifier.width(3.dp))
                                         Text(
                                             text = "TV",
                                             color = CinemaGold,
                                             fontWeight = FontWeight.Black,
-                                            fontSize = 22.sp,
-                                            letterSpacing = 1.sp,
+                                            fontSize = 15.sp,
+                                            letterSpacing = 0.5.sp,
                                             maxLines = 1,
                                             softWrap = false
                                         )
@@ -230,12 +198,12 @@ fun TvRightSideDrawer(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(14.dp))
+                            Spacer(modifier = Modifier.height(10.dp))
                             HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
-                            Spacer(modifier = Modifier.height(16.dp))
+                            Spacer(modifier = Modifier.height(12.dp))
 
-                            // Navigation destination items
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Compact navigation destination items
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 AppDestination.entries.forEachIndexed { index, dest ->
                                     val isSelected = currentDestination == dest
                                     var isFocused by remember { mutableStateOf(false) }
@@ -247,7 +215,7 @@ fun TvRightSideDrawer(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(52.dp)
+                                            .height(48.dp)
                                             .focusRequester(requester)
                                             .onPreviewKeyEvent { keyEvent ->
                                                 if (keyEvent.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -262,7 +230,7 @@ fun TvRightSideDrawer(
                                                     else -> false
                                                 }
                                             }
-                                            .clip(RoundedCornerShape(12.dp))
+                                            .clip(RoundedCornerShape(10.dp))
                                             .background(
                                                 when {
                                                     isSelected -> CinemaRed
@@ -271,13 +239,13 @@ fun TvRightSideDrawer(
                                                 }
                                             )
                                             .border(
-                                                width = if (isFocused) 2.5.dp else if (isSelected) 1.5.dp else 0.dp,
+                                                width = if (isFocused) 2.dp else if (isSelected) 1.dp else 0.dp,
                                                 color = when {
                                                     isFocused -> FocusBorderGlow
                                                     isSelected -> CinemaGold
                                                     else -> Color.Transparent
                                                 },
-                                                shape = RoundedCornerShape(12.dp)
+                                                shape = RoundedCornerShape(10.dp)
                                             )
                                             .onFocusChanged {
                                                 if (it.isFocused && !isFocused) {
@@ -285,24 +253,28 @@ fun TvRightSideDrawer(
                                                 }
                                                 isFocused = it.isFocused
                                             }
-                                            .clickable { onNavigate(dest) }
-                                            .padding(horizontal = 14.dp)
+                                            .clickable {
+                                                NavigationSoundPlayer.playClick()
+                                                onNavigate(dest)
+                                            }
+                                            .padding(horizontal = 10.dp)
                                             .testTag("nav_item_${dest.name.lowercase()}")
                                     ) {
                                         Icon(
                                             imageVector = dest.icon,
                                             contentDescription = dest.title,
                                             tint = if (isSelected || isFocused) TextWhite else TextGray,
-                                            modifier = Modifier.size(23.dp)
+                                            modifier = Modifier.size(20.dp)
                                         )
-                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
                                         Text(
                                             text = dest.title,
                                             color = if (isSelected || isFocused) TextWhite else TextGray,
-                                            fontSize = 18.sp,
+                                            fontSize = 15.sp,
                                             fontWeight = if (isSelected || isFocused) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -310,10 +282,11 @@ fun TvRightSideDrawer(
                         }
 
                         Text(
-                            text = "اضغط يسار أو رجوع للإغلاق",
+                            text = "يسار أو رجوع للإغلاق",
                             color = TextGray.copy(alpha = 0.7f),
-                            fontSize = 12.sp,
-                            modifier = Modifier.padding(horizontal = 8.dp)
+                            fontSize = 10.sp,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 6.dp)
                         )
                     }
                 }

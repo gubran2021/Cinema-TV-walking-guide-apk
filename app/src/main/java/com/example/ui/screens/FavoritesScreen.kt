@@ -46,8 +46,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import com.example.ui.components.LocalOpenSideMenu
 import com.example.ui.components.openSideMenuOnRightEdge
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.TmdbItem
@@ -213,6 +215,7 @@ fun FavoritesScreen(
                 }
             } else {
                 val openSideMenu = LocalOpenSideMenu.current
+                val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -237,7 +240,7 @@ fun FavoritesScreen(
                                 },
                                 modifier = Modifier
                                     .then(
-                                        if (index % colCount == 0) {
+                                        if (if (isRtl) index % colCount == 0 else index % colCount == colCount - 1) {
                                             Modifier.openSideMenuOnRightEdge(openSideMenu)
                                         } else {
                                             Modifier
@@ -290,6 +293,7 @@ fun FavoritesScreen(
                 }
             } else {
                 val openSideMenu = LocalOpenSideMenu.current
+                val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
                 BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -321,7 +325,7 @@ fun FavoritesScreen(
                                 },
                                 modifier = Modifier
                                     .then(
-                                        if (index % colCount == 0) {
+                                        if (if (isRtl) index % colCount == 0 else index % colCount == colCount - 1) {
                                             Modifier.openSideMenuOnRightEdge(openSideMenu)
                                         } else {
                                             Modifier

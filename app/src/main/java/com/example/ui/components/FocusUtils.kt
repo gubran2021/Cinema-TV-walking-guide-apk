@@ -55,7 +55,10 @@ fun Modifier.openSideMenuOnRightEdge(
     this
 } else {
     this.onPreviewKeyEvent { keyEvent ->
-        if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
+        if (keyEvent.type == KeyEventType.KeyDown &&
+            keyEvent.key == Key.DirectionRight &&
+            keyEvent.nativeKeyEvent.repeatCount == 0
+        ) {
             onOpenSideMenu()
             true
         } else {
