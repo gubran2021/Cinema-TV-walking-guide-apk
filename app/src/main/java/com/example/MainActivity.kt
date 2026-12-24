@@ -25,10 +25,16 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import com.example.data.model.MediaCategory
 import com.example.data.model.StreamServer
@@ -36,8 +42,9 @@ import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.data.storage.FavoritesStorage
 import com.example.ui.components.AppDestination
+import com.example.ui.components.LocalOpenSideMenu
 import com.example.ui.components.NavigationSoundPlayer
-import com.example.ui.components.TvTopBar
+import com.example.ui.components.TvRightSideDrawer
 import com.example.ui.screens.CategoryAllScreen
 import com.example.ui.screens.ExtractorScreen
 import com.example.ui.screens.FavoritesScreen
@@ -171,11 +178,7 @@ fun CinemaApp() {
         }
     }
 
-    val isRestoringAnyFocus = homeState.pendingRestore ||
-        moviesState.pendingRestore ||
-        tvShowsState.pendingRestore ||
-        favoritesState.pendingRestore ||
-        searchState.pendingRestore
+    var isSideMenuOpen by remember { mutableStateOf(false) }
 
     // When in PlayerScreen
     if (playerData != null) {
@@ -311,25 +314,22 @@ fun CinemaApp() {
         }
     }
 
-    // Main Leanback TV Layout
+    if (isSideMenuOpen) {
+        BackHandler {
+            isSideMenuOpen = false
+        }
+    }
+
+    val openSideMenu: () -> Unit = {
+        if (!isSideMenuOpen) {
+            isSideMenuOpen = true
+        }
+    }
+
+    // Main Leanback TV Layout with hidden right-side navigation drawer
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = CinemaBlack,
-        topBar = {
-            TvTopBar(
-                currentDestination = currentDestination,
-                autoFocusHome = !isRestoringAnyFocus,
-                onNavigate = { dest ->
-                    selectedCategoryForAll = null
-                    homeState.pendingRestore = false
-                    moviesState.pendingRestore = false
-                    tvShowsState.pendingRestore = false
-                    favoritesState.pendingRestore = false
-                    searchState.pendingRestore = false
-                    currentDestination = dest
-                }
-            )
-        }
+        containerColor = CinemaBlack
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -337,11 +337,29 @@ fun CinemaApp() {
                 .padding(innerPadding)
                 .background(CinemaBlack)
         ) {
-            AnimatedContent(
-                targetState = currentDestination,
-                transitionSpec = { fadeIn() togetherWith fadeOut() },
-                label = "screen_transition"
-            ) { dest ->
+            CompositionLocalProvider(LocalOpenSideMenu provides openSideMenu) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .onKeyEvent { keyEvent ->
+                            if (!isSideMenuOpen &&
+                                currentDestination != AppDestination.SEARCH &&
+                                currentDestination != AppDestination.EXTRACTOR &&
+                                keyEvent.type == KeyEventType.KeyDown &&
+                                keyEvent.key == Key.DirectionRight
+                            ) {
+                                openSideMenu()
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                ) {
+                    AnimatedContent(
+                        targetState = currentDestination,
+                        transitionSpec = { fadeIn() togetherWith fadeOut() },
+                        label = "screen_transition"
+                    ) { dest ->
                 when (dest) {
                     AppDestination.HOME -> HomeScreen(
                         repository = repository,
@@ -466,6 +484,25 @@ fun CinemaApp() {
                     )
                 }
             }
+                }
+            }
+
+            TvRightSideDrawer(
+                isOpen = isSideMenuOpen,
+                currentDestination = currentDestination,
+                onNavigate = { dest ->
+                    selectedCategoryForAll = null
+                    homeState.pendingRestore = false
+                    moviesState.pendingRestore = false
+                    tvShowsState.pendingRestore = false
+                    favoritesState.pendingRestore = false
+                    searchState.pendingRestore = false
+                    isSideMenuOpen = false
+                    currentDestination = dest
+                },
+                onOpen = openSideMenu,
+                onDismiss = { isSideMenuOpen = false }
+            )
         }
     }
 }

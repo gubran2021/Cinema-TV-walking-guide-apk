@@ -138,6 +138,7 @@ fun ContinueWatchingRow(
 
         Spacer(modifier = Modifier.height(6.dp))
 
+        val openSideMenu = LocalOpenSideMenu.current
         LazyRow(
             state = listState,
             contentPadding = PaddingValues(horizontal = 24.dp),
@@ -151,6 +152,9 @@ fun ContinueWatchingRow(
                     onRemoveClick = { onRemoveClick(item) },
                     modifier = Modifier.safeDpadVerticalFocus(down = downFocusRequester),
                     cardModifier = Modifier
+                        .then(
+                            if (index == 0) Modifier.openSideMenuOnRightEdge(openSideMenu) else Modifier
+                        )
                         .then(
                             if (index == anchorCardIndex) Modifier.focusRequester(cardsFocusRequester) else Modifier
                         )

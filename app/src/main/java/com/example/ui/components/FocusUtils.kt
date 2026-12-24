@@ -44,3 +44,23 @@ fun Modifier.safeDpadVerticalFocus(
         else -> false
     }
 }
+
+/**
+ * Intercepts D-Pad Right presses on elements sitting at the physical right edge of a screen
+ * and invokes [onOpenSideMenu] to reveal the hidden right-side navigation drawer.
+ */
+fun Modifier.openSideMenuOnRightEdge(
+    onOpenSideMenu: (() -> Unit)?
+): Modifier = if (onOpenSideMenu == null) {
+    this
+} else {
+    this.onPreviewKeyEvent { keyEvent ->
+        if (keyEvent.type == KeyEventType.KeyDown && keyEvent.key == Key.DirectionRight) {
+            onOpenSideMenu()
+            true
+        } else {
+            false
+        }
+    }
+}
+

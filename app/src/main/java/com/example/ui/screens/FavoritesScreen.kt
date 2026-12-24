@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,7 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bookmark
@@ -43,6 +44,8 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import com.example.ui.components.LocalOpenSideMenu
+import com.example.ui.components.openSideMenuOnRightEdge
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -209,32 +212,48 @@ fun FavoritesScreen(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    state = state.favGridState,
-                    columns = GridCells.Adaptive(minSize = 135.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 30.dp),
+                val openSideMenu = LocalOpenSideMenu.current
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(favorites.distinctBy { it.id }, key = { it.id }) { item ->
-                        FocusableCard(
-                            item = item.toTmdbItem(),
-                            onClick = {
-                                state.lastFocusedTab = 0
-                                state.lastFocusedItemId = item.id
-                                onItemClick(item.toTmdbItem())
-                            },
-                            modifier = if (state.lastFocusedTab == 0 && state.lastFocusedItemId == item.id) {
-                                Modifier.focusRequester(restoreFocusRequester)
-                            } else {
-                                Modifier
-                            },
-                            width = 135,
-                            height = 210
-                        )
+                    val colCount = ((maxWidth.value + 14f) / (135f + 14f)).toInt().coerceAtLeast(1)
+                    LazyVerticalGrid(
+                        state = state.favGridState,
+                        columns = GridCells.Fixed(colCount),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 30.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(favorites.distinctBy { it.id }, key = { _, it -> it.id }) { index, item ->
+                            FocusableCard(
+                                item = item.toTmdbItem(),
+                                onClick = {
+                                    state.lastFocusedTab = 0
+                                    state.lastFocusedItemId = item.id
+                                    onItemClick(item.toTmdbItem())
+                                },
+                                modifier = Modifier
+                                    .then(
+                                        if (index % colCount == 0) {
+                                            Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .then(
+                                        if (state.lastFocusedTab == 0 && state.lastFocusedItemId == item.id) {
+                                            Modifier.focusRequester(restoreFocusRequester)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                width = 135,
+                                height = 210
+                            )
+                        }
                     }
                 }
             }
@@ -270,39 +289,55 @@ fun FavoritesScreen(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    state = state.histGridState,
-                    columns = GridCells.Adaptive(minSize = 135.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    contentPadding = PaddingValues(bottom = 30.dp),
+                val openSideMenu = LocalOpenSideMenu.current
+                BoxWithConstraints(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f)
                 ) {
-                    items(history.distinctBy { it.id }, key = { it.id }) { h ->
-                        val tmdbItem = TmdbItem(
-                            id = h.id,
-                            title = if (!h.isTv) h.title else null,
-                            name = if (h.isTv) h.title else null,
-                            posterPath = h.posterPath,
-                            mediaType = if (h.isTv) "tv" else "movie"
-                        )
-                        FocusableCard(
-                            item = tmdbItem,
-                            onClick = {
-                                state.lastFocusedTab = 1
-                                state.lastFocusedItemId = h.id
-                                onItemClick(tmdbItem)
-                            },
-                            modifier = if (state.lastFocusedTab == 1 && state.lastFocusedItemId == h.id) {
-                                Modifier.focusRequester(restoreFocusRequester)
-                            } else {
-                                Modifier
-                            },
-                            width = 135,
-                            height = 210
-                        )
+                    val colCount = ((maxWidth.value + 14f) / (135f + 14f)).toInt().coerceAtLeast(1)
+                    LazyVerticalGrid(
+                        state = state.histGridState,
+                        columns = GridCells.Fixed(colCount),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 30.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(history.distinctBy { it.id }, key = { _, it -> it.id }) { index, h ->
+                            val tmdbItem = TmdbItem(
+                                id = h.id,
+                                title = if (!h.isTv) h.title else null,
+                                name = if (h.isTv) h.title else null,
+                                posterPath = h.posterPath,
+                                mediaType = if (h.isTv) "tv" else "movie"
+                            )
+                            FocusableCard(
+                                item = tmdbItem,
+                                onClick = {
+                                    state.lastFocusedTab = 1
+                                    state.lastFocusedItemId = h.id
+                                    onItemClick(tmdbItem)
+                                },
+                                modifier = Modifier
+                                    .then(
+                                        if (index % colCount == 0) {
+                                            Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                                    .then(
+                                        if (state.lastFocusedTab == 1 && state.lastFocusedItemId == h.id) {
+                                            Modifier.focusRequester(restoreFocusRequester)
+                                        } else {
+                                            Modifier
+                                        }
+                                    ),
+                                width = 135,
+                                height = 210
+                            )
+                        }
                     }
                 }
             }

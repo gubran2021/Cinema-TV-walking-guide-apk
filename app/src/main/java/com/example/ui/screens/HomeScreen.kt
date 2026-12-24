@@ -213,12 +213,19 @@ fun HomeScreen(
             val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
 
             val target = state.lastFocusTarget
+            var didRequestInitialHeroFocus by remember { mutableStateOf(false) }
             LaunchedEffect(state.pendingRestore, target, heroItems.isNotEmpty()) {
                 if (state.pendingRestore && target is FocusTarget.Hero && heroItems.isNotEmpty()) {
                     withFrameNanos {}
                     withFrameNanos {}
                     runCatching { heroFocusRequester.requestFocus() }
                     state.pendingRestore = false
+                    didRequestInitialHeroFocus = true
+                } else if (!didRequestInitialHeroFocus && !state.pendingRestore && target == null && heroItems.isNotEmpty()) {
+                    withFrameNanos {}
+                    withFrameNanos {}
+                    runCatching { heroFocusRequester.requestFocus() }
+                    didRequestInitialHeroFocus = true
                 }
             }
 

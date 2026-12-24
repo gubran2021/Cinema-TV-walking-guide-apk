@@ -95,6 +95,7 @@ fun HeroCarouselBanner(
     val pagerState = rememberPagerState(initialPage = safeInitialPage, pageCount = { items.size })
     val coroutineScope = rememberCoroutineScope()
     val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val openSideMenu = LocalOpenSideMenu.current
     var isPlayFocused by remember { mutableStateOf(false) }
 
     LaunchedEffect(pagerState.currentPage) {
@@ -126,15 +127,29 @@ fun HeroCarouselBanner(
             .height(370.dp)
             .background(CinemaBlack)
             .onPreviewKeyEvent { keyEvent ->
-                if (keyEvent.type == KeyEventType.KeyDown && items.size > 1) {
+                if (keyEvent.type == KeyEventType.KeyDown) {
                     when (keyEvent.key) {
                         Key.DirectionLeft -> {
-                            moveSlide(if (isRtl) 1 else -1)
-                            true
+                            if (items.size > 1) {
+                                moveSlide(if (isRtl) 1 else -1)
+                                true
+                            } else {
+                                false
+                            }
                         }
                         Key.DirectionRight -> {
-                            moveSlide(if (isRtl) -1 else 1)
-                            true
+                            if (isRtl && pagerState.currentPage == 0 && openSideMenu != null) {
+                                openSideMenu()
+                                true
+                            } else if (items.size > 1) {
+                                moveSlide(if (isRtl) -1 else 1)
+                                true
+                            } else if (openSideMenu != null) {
+                                openSideMenu()
+                                true
+                            } else {
+                                false
+                            }
                         }
                         else -> false
                     }

@@ -5,6 +5,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,8 +19,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -43,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import com.example.ui.components.LocalOpenSideMenu
+import com.example.ui.components.openSideMenuOnRightEdge
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
@@ -175,14 +178,22 @@ fun SearchScreen(
             fontWeight = FontWeight.Medium
         )
         Spacer(modifier = Modifier.height(6.dp))
+        val openSideMenu = LocalOpenSideMenu.current
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            items(quickTags) { tag ->
+            itemsIndexed(quickTags) { index, tag ->
                 var isTagFocused by remember { mutableStateOf(false) }
                 Box(
                     modifier = Modifier
+                        .then(
+                            if (index == 0) {
+                                Modifier.openSideMenuOnRightEdge(openSideMenu)
+                            } else {
+                                Modifier
+                            }
+                        )
                         .clip(RoundedCornerShape(8.dp))
                         .background(CinemaSurfaceVariant)
                         .border(
@@ -247,34 +258,49 @@ fun SearchScreen(
                 }
             }
         } else {
-            LazyVerticalGrid(
-                state = state.gridState,
-                columns = GridCells.Adaptive(minSize = 135.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 30.dp),
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(
-                    items = state.searchResults.distinctBy { "${it.isTvShow}_${it.id}" },
-                    key = { "${it.isTvShow}_${it.id}" }
-                ) { item ->
-                    FocusableCard(
-                        item = item,
-                        onClick = {
-                            state.lastFocusedItemId = item.id
-                            onItemClick(item)
-                        },
-                        modifier = if (state.lastFocusedItemId == item.id) {
-                            Modifier.focusRequester(restoreFocusRequester)
-                        } else {
-                            Modifier
-                        },
-                        width = 135,
-                        height = 210
-                    )
+                val colCount = ((maxWidth.value + 14f) / (135f + 14f)).toInt().coerceAtLeast(1)
+                LazyVerticalGrid(
+                    state = state.gridState,
+                    columns = GridCells.Fixed(colCount),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    contentPadding = PaddingValues(bottom = 30.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    gridItemsIndexed(
+                        items = state.searchResults.distinctBy { "${it.isTvShow}_${it.id}" },
+                        key = { _, it -> "${it.isTvShow}_${it.id}" }
+                    ) { index, item ->
+                        FocusableCard(
+                            item = item,
+                            onClick = {
+                                state.lastFocusedItemId = item.id
+                                onItemClick(item)
+                            },
+                            modifier = Modifier
+                                .then(
+                                    if (index % colCount == 0) {
+                                        Modifier.openSideMenuOnRightEdge(openSideMenu)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .then(
+                                    if (state.lastFocusedItemId == item.id) {
+                                        Modifier.focusRequester(restoreFocusRequester)
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
+                            width = 135,
+                            height = 210
+                        )
+                    }
                 }
             }
         }
