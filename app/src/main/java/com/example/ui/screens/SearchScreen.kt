@@ -114,7 +114,6 @@ fun SearchScreen(
                     state.gridState.scrollToItem(targetIdx)
                 }
                 withFrameNanos {}
-                withFrameNanos {}
                 runCatching { restoreFocusRequester.requestFocus() }
                 state.pendingRestore = false
             }

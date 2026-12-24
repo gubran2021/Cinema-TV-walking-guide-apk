@@ -91,7 +91,6 @@ fun ContinueWatchingRow(
                 listState.scrollToItem(targetIdx)
             }
             withFrameNanos {}
-            withFrameNanos {}
             runCatching { restoreCardRequester.requestFocus() }
             onFocusRestored()
         }

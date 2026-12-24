@@ -20,6 +20,23 @@ import java.util.Locale
 class TmdbRepository(
     private val api: TmdbApiService = TmdbClient.apiService
 ) {
+    private val movieDetailsCache = object : LinkedHashMap<Int, MovieDetails>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, MovieDetails>?): Boolean = size > 40
+    }
+    private val tvDetailsCache = object : LinkedHashMap<Int, TvDetails>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, TvDetails>?): Boolean = size > 40
+    }
+    private val seasonDetailsCache = object : LinkedHashMap<String, TvSeasonDetails>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, TvSeasonDetails>?): Boolean = size > 40
+    }
+
+    fun getCachedMovieDetails(movieId: Int): MovieDetails? = synchronized(movieDetailsCache) {
+        movieDetailsCache[movieId]
+    }
+
+    fun getCachedTvDetails(tvId: Int): TvDetails? = synchronized(tvDetailsCache) {
+        tvDetailsCache[tvId]
+    }
     suspend fun getNowPlayingMovies(page: Int = 1): Result<List<TmdbItem>> = runCatching {
         withContext(Dispatchers.IO) {
             val res = api.getNowPlayingMovies(language = "ar-SA", page = page)
@@ -463,20 +480,30 @@ class TmdbRepository(
     }
 
     suspend fun getMovieDetails(movieId: Int): Result<MovieDetails> = runCatching {
+        getCachedMovieDetails(movieId)?.let { return@runCatching it }
         withContext(Dispatchers.IO) {
-            api.getMovieDetails(movieId = movieId, language = "ar-SA")
+            api.getMovieDetails(movieId = movieId, language = "ar-SA").also { details ->
+                synchronized(movieDetailsCache) { movieDetailsCache[movieId] = details }
+            }
         }
     }
 
     suspend fun getTvDetails(tvId: Int): Result<TvDetails> = runCatching {
+        getCachedTvDetails(tvId)?.let { return@runCatching it }
         withContext(Dispatchers.IO) {
-            api.getTvDetails(tvId = tvId, language = "ar-SA")
+            api.getTvDetails(tvId = tvId, language = "ar-SA").also { details ->
+                synchronized(tvDetailsCache) { tvDetailsCache[tvId] = details }
+            }
         }
     }
 
     suspend fun getSeasonDetails(tvId: Int, seasonNumber: Int): Result<TvSeasonDetails> = runCatching {
+        val key = "${tvId}_$seasonNumber"
+        synchronized(seasonDetailsCache) { seasonDetailsCache[key] }?.let { return@runCatching it }
         withContext(Dispatchers.IO) {
-            api.getSeasonDetails(tvId = tvId, seasonNumber = seasonNumber, language = "ar-SA")
+            api.getSeasonDetails(tvId = tvId, seasonNumber = seasonNumber, language = "ar-SA").also { details ->
+                synchronized(seasonDetailsCache) { seasonDetailsCache[key] = details }
+            }
         }
     }
 

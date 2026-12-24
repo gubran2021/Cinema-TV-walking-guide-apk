@@ -101,7 +101,6 @@ fun MediaRow(
                 listState.scrollToItem(endIndex)
             }
             withFrameNanos {}
-            withFrameNanos {}
             runCatching { seeAllFocusRequester.requestFocus() }
             onFocusRestored()
         } else if (restoreFocusItemId != null) {
@@ -111,7 +110,6 @@ fun MediaRow(
                 if (!isVisible) {
                     listState.scrollToItem(targetIdx)
                 }
-                withFrameNanos {}
                 withFrameNanos {}
                 runCatching { restoreCardRequester.requestFocus() }
                 onFocusRestored()

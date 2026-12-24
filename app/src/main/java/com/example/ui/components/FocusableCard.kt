@@ -96,10 +96,11 @@ fun FocusableCard(
         )
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Poster Image
-            if (!item.posterUrl.isNullOrBlank()) {
+            // Poster Image (w342 thumbnail cuts bitmap decode time & RAM in half on TV)
+            val cardImageUrl = item.thumbnailUrl ?: item.posterUrl
+            if (!cardImageUrl.isNullOrBlank()) {
                 AsyncImage(
-                    model = item.posterUrl,
+                    model = cardImageUrl,
                     contentDescription = item.displayTitle,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()

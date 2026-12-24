@@ -2,11 +2,13 @@ package com.example.ui.components
 
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.layout
 
 /**
  * Safely intercepts D-Pad Up/Down presses and moves focus to [up]/[down] only if
@@ -68,3 +70,22 @@ fun Modifier.openSideMenuOnRightEdge(
     }
 }
 
+/**
+ * Keeps a screen's composition, scroll states, and remembered objects alive in memory while
+ * skipping measurement, placement, drawing, and D-Pad focus participation when [hidden] is true.
+ * This makes returning from details/category/tab overlays instantaneous on Android TV.
+ */
+fun Modifier.keepAliveHidden(hidden: Boolean): Modifier = this
+    .layout { measurable, constraints ->
+        if (hidden) {
+            layout(0, 0) {}
+        } else {
+            val placeable = measurable.measure(constraints)
+            layout(placeable.width, placeable.height) {
+                placeable.place(0, 0)
+            }
+        }
+    }
+    .then(
+        if (hidden) Modifier.focusProperties { canFocus = false } else Modifier
+    )

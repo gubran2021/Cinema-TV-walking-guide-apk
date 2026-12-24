@@ -46,6 +46,9 @@ data class TmdbItem(
     val posterUrl: String?
         get() = posterPath?.let { "https://image.tmdb.org/t/p/w500$it" }
 
+    val thumbnailUrl: String?
+        get() = posterPath?.let { "https://image.tmdb.org/t/p/w342$it" }
+
     val backdropUrl: String?
         get() = backdropPath?.let { "https://image.tmdb.org/t/p/w1280$it" }
             ?: posterUrl

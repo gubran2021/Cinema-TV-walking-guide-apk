@@ -6,7 +6,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.NewReleases
@@ -165,14 +166,18 @@ fun MoviesScreen(
             val cardsRequesters = activeRows.map { cardsRequesterMap.getOrPut(it.category) { FocusRequester() } }
             val target = state.lastFocusTarget
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(state.scrollState)
+            LazyColumn(
+                state = state.listState,
+                modifier = Modifier.fillMaxSize()
             ) {
-                Spacer(modifier = Modifier.height(12.dp))
+                item(key = "movies_top_spacer") {
+                    Spacer(modifier = Modifier.height(12.dp))
+                }
 
-                activeRows.forEachIndexed { index, row ->
+                itemsIndexed(
+                    items = activeRows,
+                    key = { _, row -> row.category.name }
+                ) { index, row ->
                     val rowCardTargetId = (target as? FocusTarget.RowCard)
                         ?.takeIf { it.category == row.category }?.itemId
                     val rowSeeAllTarget = (target is FocusTarget.SeeAll) && target.category == row.category
@@ -202,7 +207,9 @@ fun MoviesScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(48.dp))
+                item(key = "movies_bottom_spacer") {
+                    Spacer(modifier = Modifier.height(48.dp))
+                }
             }
         }
     }

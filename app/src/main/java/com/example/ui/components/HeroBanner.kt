@@ -87,6 +87,7 @@ fun HeroCarouselBanner(
     initialPage: Int = 0,
     onPageChanged: (Int) -> Unit = {},
     onPlayFocusChanged: (Boolean) -> Unit = {},
+    isVisible: Boolean = true,
     playFocusRequester: FocusRequester = remember { FocusRequester() }
 ) {
     if (items.isEmpty()) return
@@ -110,9 +111,9 @@ fun HeroCarouselBanner(
         }
     }
 
-    // Gentle auto-advance only when user is not focused on the hero button
-    LaunchedEffect(items.size, isPlayFocused) {
-        if (items.size > 1 && !isPlayFocused) {
+    // Gentle auto-advance only when screen is visible and user is not focused on the hero button
+    LaunchedEffect(items.size, isPlayFocused, isVisible) {
+        if (isVisible && items.size > 1 && !isPlayFocused) {
             while (true) {
                 delay(7000)
                 val next = (pagerState.currentPage + 1) % items.size

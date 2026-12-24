@@ -86,9 +86,10 @@ fun CategoryAllScreen(
     onItemClick: (TmdbItem) -> Unit,
     onBack: () -> Unit,
     state: CategoryAllState = remember(category, initialItems) { CategoryAllState(initialItems) },
+    isVisible: Boolean = true,
     modifier: Modifier = Modifier
 ) {
-    BackHandler { onBack() }
+    BackHandler(enabled = isVisible) { onBack() }
 
     val coroutineScope = rememberCoroutineScope()
     val gridState = state.gridState
@@ -311,13 +312,11 @@ fun CategoryAllScreen(
                     gridState.scrollToItem(targetIdx)
                 }
                 withFrameNanos {}
-                withFrameNanos {}
                 runCatching { restoreFocusRequester.requestFocus() }
                 state.pendingRestore = false
                 didRequestInitialFocus = true
             }
         } else if (!didRequestInitialFocus && displayedItems.isNotEmpty() && !state.pendingRestore && targetId == null) {
-            withFrameNanos {}
             withFrameNanos {}
             runCatching { firstCardFocusRequester.requestFocus() }
             didRequestInitialFocus = true

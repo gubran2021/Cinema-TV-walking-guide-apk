@@ -96,32 +96,41 @@ fun MediaDetailsScreen(
     onItemClick: (TmdbItem) -> Unit
 ) {
     val context = LocalContext.current
-    var movieDetails by remember { mutableStateOf<MovieDetails?>(null) }
-    var tvDetails by remember { mutableStateOf<TvDetails?>(null) }
-    var isLoading by remember { mutableStateOf(true) }
+    val cachedMovie = remember(item.id, item.isTvShow) {
+        if (!item.isTvShow) repository.getCachedMovieDetails(item.id) else null
+    }
+    val cachedTv = remember(item.id, item.isTvShow) {
+        if (item.isTvShow) repository.getCachedTvDetails(item.id) else null
+    }
+    var movieDetails by remember(item.id) { mutableStateOf(cachedMovie) }
+    var tvDetails by remember(item.id) { mutableStateOf(cachedTv) }
+    var isLoading by remember(item.id) { mutableStateOf(cachedMovie == null && cachedTv == null) }
 
-    var selectedSeason by remember { mutableIntStateOf(1) }
-    var selectedEpisode by remember { mutableIntStateOf(1) }
-    var showEpisodePicker by remember { mutableStateOf(false) }
-    var showServerPicker by remember { mutableStateOf(false) }
-    var showExtractorDialog by remember { mutableStateOf(false) }
+    var selectedSeason by remember(item.id) { mutableIntStateOf(1) }
+    var selectedEpisode by remember(item.id) { mutableIntStateOf(1) }
+    var showEpisodePicker by remember(item.id) { mutableStateOf(false) }
+    var showServerPicker by remember(item.id) { mutableStateOf(false) }
+    var showExtractorDialog by remember(item.id) { mutableStateOf(false) }
     var activeServer by remember(favoriteServerId) {
         mutableStateOf(StreamServer.resolvePreferredServer(favoriteServerId))
     }
-    val playButtonFocusRequester = remember { FocusRequester() }
+    val playButtonFocusRequester = remember(item.id) { FocusRequester() }
 
     LaunchedEffect(item.id) {
         runCatching { playButtonFocusRequester.requestFocus() }
-        isLoading = true
         if (item.isTvShow) {
-            val result = repository.getTvDetails(item.id)
-            tvDetails = result.getOrNull()
+            if (tvDetails == null) {
+                isLoading = true
+                tvDetails = repository.getTvDetails(item.id).getOrNull()
+                isLoading = false
+            }
         } else {
-            val result = repository.getMovieDetails(item.id)
-            movieDetails = result.getOrNull()
+            if (movieDetails == null) {
+                isLoading = true
+                movieDetails = repository.getMovieDetails(item.id).getOrNull()
+                isLoading = false
+            }
         }
-        isLoading = false
-        runCatching { playButtonFocusRequester.requestFocus() }
     }
 
     val displayTitle = movieDetails?.displayTitle ?: tvDetails?.displayTitle ?: item.displayTitle
@@ -131,10 +140,12 @@ fun MediaDetailsScreen(
     val voteAverage = movieDetails?.voteAverage ?: tvDetails?.voteAverage ?: item.voteAverage
     val year = movieDetails?.releaseDate?.take(4) ?: tvDetails?.firstAirDate?.take(4) ?: item.year
     val genres = movieDetails?.genres ?: tvDetails?.genres ?: emptyList()
-    val similarItems = (movieDetails?.similar?.results ?: tvDetails?.similar?.results ?: emptyList())
-        .filter { it.posterPath != null }
+    val similarItems = remember(movieDetails, tvDetails) {
+        (movieDetails?.similar?.results ?: tvDetails?.similar?.results ?: emptyList())
+            .filter { it.posterPath != null }
+    }
 
-    val scrollState = rememberScrollState()
+    val scrollState = remember(item.id) { androidx.compose.foundation.ScrollState(0) }
 
     Box(
         modifier = Modifier
