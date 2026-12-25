@@ -48,6 +48,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +73,7 @@ import com.example.data.model.TvDetails
 import com.example.data.repository.TmdbRepository
 import com.example.ui.components.EpisodePickerModal
 import com.example.ui.components.MediaRow
+import com.example.ui.components.NavigationSoundPlayer
 import com.example.ui.components.ServerPickerModal
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaDark
@@ -93,7 +95,8 @@ fun MediaDetailsScreen(
     onBack: () -> Unit,
     onPlay: (season: Int, episode: Int, serverId: String?) -> Unit,
     onToggleFavorite: () -> Unit,
-    onItemClick: (TmdbItem) -> Unit
+    onItemClick: (TmdbItem) -> Unit,
+    isVisible: Boolean = true
 ) {
     val context = LocalContext.current
     val cachedMovie = remember(item.id, item.isTvShow) {
@@ -116,8 +119,21 @@ fun MediaDetailsScreen(
     }
     val playButtonFocusRequester = remember(item.id) { FocusRequester() }
 
+    LaunchedEffect(isVisible, item.id) {
+        if (isVisible) {
+            NavigationSoundPlayer.suppressFocusMoveSound()
+            withFrameNanos {}
+            NavigationSoundPlayer.suppressFocusMoveSound()
+            val focused = runCatching { playButtonFocusRequester.requestFocus() }.isSuccess
+            if (!focused) {
+                withFrameNanos {}
+                NavigationSoundPlayer.suppressFocusMoveSound()
+                runCatching { playButtonFocusRequester.requestFocus() }
+            }
+        }
+    }
+
     LaunchedEffect(item.id) {
-        runCatching { playButtonFocusRequester.requestFocus() }
         if (item.isTvShow) {
             if (tvDetails == null) {
                 isLoading = true
