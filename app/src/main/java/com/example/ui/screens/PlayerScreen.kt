@@ -139,7 +139,9 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.rtmp.RtmpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -148,6 +150,9 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -453,7 +458,7 @@ fun PlayerScreen(
         liveAiError = null
         isLoading = true
 
-        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTs = true)) {
             sniffedStream = NativeStreamSniffer.buildSniffedStream(
                 streamUrl = activeUrl,
                 pageUrl = activeUrl,
@@ -559,16 +564,32 @@ fun PlayerScreen(
                 .followRedirects(true)
                 .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
                 .build()
-            val dataSourceFactory = OkHttpDataSource.Factory(okHttp)
+            val okHttpDataSourceFactory = OkHttpDataSource.Factory(okHttp)
                 .setDefaultRequestProperties(headers)
+            val dataSourceFactory = if (NativeStreamSniffer.isRtmpStream(stream.streamUrl)) {
+                RtmpDataSource.Factory()
+            } else {
+                DefaultDataSource.Factory(context, okHttpDataSourceFactory)
+            }
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
+                .setTsExtractorFlags(
+                    DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                        DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS or
+                        DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+                )
+                .setTsExtractorTimestampSearchBytes(TsExtractor.DEFAULT_TIMESTAMP_SEARCH_BYTES * 3)
 
             // Real hardware-first MediaCodec selection (HW+/HW prefer SoC hardware decoders; SW prefers software)
             val codecSelector = MediaCodecHardwareHelper.buildSelector(
                 preferSoftware = hwAccelMode.preferSoftwareCodec
             )
 
+            // Keep EXTENSION_RENDERER_MODE_ON so FFmpeg software audio decoding seamlessly handles
+            // AC3, E-AC3, DTS, TrueHD, FLAC, ALAC, Opus, Vorbis, WMA, MP3, AAC, AMR, etc.
             val renderersFactory = DefaultRenderersFactory(context)
-                .setExtensionRendererMode(hwAccelMode.extensionMode)
+                .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setMediaCodecSelector(codecSelector)
                 .setEnableDecoderFallback(true)
                 .apply {
@@ -621,7 +642,7 @@ fun PlayerScreen(
             val player = ExoPlayer.Builder(context, renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1601,7 +1622,7 @@ fun PlayerScreen(
                         }
                     }
 
-                    if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+                    if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTs = true)) {
                         val headers = mapOf("Referer" to activeUrl)
                         lastLoadedWebUrl = activeUrl
                         loadUrl(activeUrl, headers)
@@ -1610,7 +1631,7 @@ fun PlayerScreen(
                 }
             },
             update = { wv ->
-                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
+                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTs = true) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     lastLoadedWebUrl = activeUrl
                     val headers = mapOf("Referer" to activeUrl)
@@ -2730,6 +2751,13 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = "الصيغ المدعومة (+ FFmpeg): HLS • DASH • SmoothStreaming • RTSP • RTMP • MP4 • MKV • WebM • AVI • FLV • MOV • TS/M2TS • MPG/VOB • OGG • MP3/AAC/AC3/E-AC3/DTS/TrueHD/FLAC/ALAC/Opus/WMA",
+                            color = CinemaCyan,
+                            fontSize = 10.sp,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             text = "معالجة ألوان GPU: ${hdrPreset.titleAr}",
                             color = TextWhite,
