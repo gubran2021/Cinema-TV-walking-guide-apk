@@ -87,7 +87,7 @@ class FavoritesStorage(context: Context) {
     private val _favoriteServerId = MutableStateFlow<String?>(prefs.getString("favorite_server_id", null))
     val favoriteServerId: StateFlow<String?> = _favoriteServerId.asStateFlow()
 
-    private val _hwAccelMode = MutableStateFlow(prefs.getString("hw_accel_mode", "HW_PLUS") ?: "HW_PLUS")
+    private val _hwAccelMode = MutableStateFlow(prefs.getString("hw_accel_mode", "AUTO") ?: "AUTO")
     val hwAccelMode: StateFlow<String> = _hwAccelMode.asStateFlow()
 
     private val storageExecutor = Executors.newSingleThreadExecutor()
