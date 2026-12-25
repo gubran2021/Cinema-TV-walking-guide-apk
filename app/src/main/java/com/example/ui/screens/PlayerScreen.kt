@@ -9,7 +9,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -73,7 +72,6 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SmartDisplay
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ZoomIn
@@ -145,8 +143,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
-import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -156,7 +152,6 @@ import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.data.model.StreamServer
-import com.example.player.MediaCodecHardwareHelper
 import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleLoadState
@@ -242,50 +237,10 @@ enum class VideoZoomMode(
     }
 }
 
-@OptIn(UnstableApi::class)
-enum class HardwareAccelMode(
-    val labelAr: String,
-    val badge: String,
-    val extensionMode: Int,
-    val asyncQueueing: Boolean,
-    val preferSoftwareCodec: Boolean
-) {
-    HW_PLUS(
-        labelAr = "تسريع عتاد فائق (HW+)",
-        badge = "HW+",
-        extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
-        asyncQueueing = true,
-        preferSoftwareCodec = false
-    ),
-    HW(
-        labelAr = "تسريع عتاد قياسي (HW)",
-        badge = "HW",
-        extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
-        asyncQueueing = false,
-        preferSoftwareCodec = false
-    ),
-    SW(
-        labelAr = "معالجة برمجية احتياطية (SW)",
-        badge = "SW",
-        extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
-        asyncQueueing = false,
-        preferSoftwareCodec = true
-    );
-
-    fun next(): HardwareAccelMode {
-        val all = entries
-        return all[(ordinal + 1) % all.size]
-    }
-}
-
 private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findHostActivity()
     else -> null
-}
-
-private fun isLikelySoftwareDecoder(codecName: String): Boolean {
-    return MediaCodecHardwareHelper.isLikelySoftwareDecoder(codecName)
 }
 
 @OptIn(UnstableApi::class)
@@ -301,8 +256,6 @@ fun PlayerScreen(
     favoriteServerId: String? = null,
     initialServerId: String? = null,
     initialPositionMs: Long = 0L,
-    initialHwAccelMode: String = HardwareAccelMode.HW_PLUS.name,
-    onSaveHwAccelMode: (String) -> Unit = {},
     onSaveProgress: (season: Int, episode: Int, positionMs: Long, durationMs: Long, serverId: String?) -> Unit = { _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
@@ -345,11 +298,6 @@ fun PlayerScreen(
     var showBufferingOverlay by remember { mutableStateOf(false) }
     var nativePlaybackStarted by remember { mutableStateOf(false) }
     var activeVideoResolution by remember { mutableStateOf<String?>(null) }
-    var activeVideoDecoderName by remember { mutableStateOf<String?>(null) }
-    var activeVideoDecoderIsHardware by remember { mutableStateOf<Boolean?>(null) }
-    var droppedVideoFrames by remember { mutableIntStateOf(0) }
-    val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
-    var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
     val sharedOkHttpClient = remember {
         OkHttpClient.Builder()
@@ -360,13 +308,6 @@ fun PlayerScreen(
             .followRedirects(true)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
-    }
-
-    // Hardware Acceleration Mode State (Default: HW+ with hardware-first MediaCodec + async queueing)
-    var hwAccelMode by remember(initialHwAccelMode) {
-        val initial = HardwareAccelMode.entries.firstOrNull { it.name == initialHwAccelMode }
-            ?: HardwareAccelMode.HW_PLUS
-        mutableStateOf(initial)
     }
 
     // Web Mode TV & Virtual Remote Pointer State
@@ -494,10 +435,6 @@ fun PlayerScreen(
         playbackPosMs = 0L
         hasBridgeTime = false
         activeVideoResolution = null
-        activeVideoDecoderName = null
-        activeVideoDecoderIsHardware = null
-        droppedVideoFrames = 0
-        pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
         hasEmbeddedSubtitles = false
         embeddedSubtitleLang = null
@@ -573,17 +510,10 @@ fun PlayerScreen(
         }
     }
 
-    // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured or HW mode changes
-    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode) {
+    // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured
+    LaunchedEffect(sniffedStream, preferBuiltInPlayer) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
-            // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
-            val existingPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: 0L
-            if (activePlayerStreamUrl == stream.streamUrl && existingPos >= 3_000L) {
-                pendingModeSwitchPosMs = existingPos
-            } else if (activePlayerStreamUrl != stream.streamUrl) {
-                pendingModeSwitchPosMs = 0L
-            }
             activePlayerStreamUrl = stream.streamUrl
 
             isUsingNativePlayer = true
@@ -606,22 +536,8 @@ fun PlayerScreen(
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
 
-            // Real hardware-first MediaCodec selection (HW+/HW prefer SoC hardware decoders; SW prefers software)
-            val codecSelector = MediaCodecHardwareHelper.buildSelector(
-                preferSoftware = hwAccelMode.preferSoftwareCodec
-            )
-
             val renderersFactory = DefaultRenderersFactory(context)
-                .setExtensionRendererMode(hwAccelMode.extensionMode)
-                .setMediaCodecSelector(codecSelector)
                 .setEnableDecoderFallback(true)
-                .apply {
-                    if (hwAccelMode.asyncQueueing && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        forceEnableMediaCodecAsynchronousQueueing()
-                    } else if (hwAccelMode.preferSoftwareCodec) {
-                        forceDisableMediaCodecAsynchronousQueueing()
-                    }
-                }
 
             // Preserve highest device-supported video resolution & bitrate smoothly without
             // non-seamless mid-playback decoder re-initializations or unstable quality oscillation.
@@ -678,27 +594,6 @@ fun PlayerScreen(
                 .apply {
                     setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 }
-
-            droppedVideoFrames = 0
-            player.addAnalyticsListener(object : AnalyticsListener {
-                override fun onVideoDecoderInitialized(
-                    eventTime: AnalyticsListener.EventTime,
-                    decoderName: String,
-                    initializedTimestampMs: Long,
-                    initializationDurationMs: Long
-                ) {
-                    activeVideoDecoderName = decoderName
-                    activeVideoDecoderIsHardware = !isLikelySoftwareDecoder(decoderName)
-                }
-
-                override fun onDroppedVideoFrames(
-                    eventTime: AnalyticsListener.EventTime,
-                    droppedFrames: Int,
-                    elapsedMs: Long
-                ) {
-                    droppedVideoFrames += droppedFrames
-                }
-            })
 
             val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
             if (!stream.mimeType.isNullOrBlank()) {
@@ -764,16 +659,7 @@ fun PlayerScreen(
                         nativeDurationMs = dur
                         isLoading = false
                         autoSwitchAttempts = 0
-                        if (pendingModeSwitchPosMs >= 3_000L) {
-                            val targetPos = if (dur > 0L) pendingModeSwitchPosMs.coerceAtMost(dur) else pendingModeSwitchPosMs
-                            player.seekTo(targetPos)
-                            playbackPosMs = targetPos
-                            hasAppliedInitialSeek = true
-                            pendingModeSwitchPosMs = 0L
-                            player.playWhenReady = true
-                            player.play()
-                            initialReadyHandled = true
-                        } else if (!hasAppliedInitialSeek && initialPositionMs >= 3_000L) {
+                        if (!hasAppliedInitialSeek && initialPositionMs >= 3_000L) {
                             val canResume = dur <= 0L || initialPositionMs < (dur * 0.95f).toLong()
                             if (canResume) {
                                 player.seekTo(initialPositionMs)
@@ -930,20 +816,6 @@ fun PlayerScreen(
         }
         nativePlayerView?.let { pv -> HdrColorEngine.applyToView(pv.videoSurfaceView ?: pv, hdrPreset) }
         triggerHudBanner("🎨 نمط التباين والألوان (GPU): ${hdrPreset.titleAr}")
-    }
-
-    fun cycleHardwareAccel() {
-        val nextMode = hwAccelMode.next()
-        val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
-        if (isUsingNativePlayer && currentPos >= 3_000L) {
-            pendingModeSwitchPosMs = currentPos
-        }
-        activeVideoDecoderName = null
-        activeVideoDecoderIsHardware = null
-        droppedVideoFrames = 0
-        hwAccelMode = nextMode
-        onSaveHwAccelMode(nextMode.name)
-        triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
     }
 
     fun toggleBuiltInVsWebMode() {
@@ -2098,26 +1970,6 @@ fun PlayerScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    var isHwFocused by remember { mutableStateOf(false) }
-                    Button(
-                        onClick = { cycleHardwareAccel() },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isHwFocused) CinemaGold else CinemaSurfaceVariant,
-                            contentColor = if (isHwFocused) CinemaBlack else if (hwAccelMode == HardwareAccelMode.SW) TextWhite else CinemaCyan
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .onFocusChanged { isHwFocused = it.isFocused }
-                            .border(1.5.dp, if (isHwFocused) FocusBorderGlow else Color.Transparent, RoundedCornerShape(8.dp))
-                            .testTag("btn_hw_accel")
-                    ) {
-                        Icon(Icons.Default.Speed, contentDescription = "تسريع العتاد", modifier = Modifier.size(15.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(hwAccelMode.badge, fontSize = 11.sp, fontWeight = FontWeight.Black)
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
                     var isHdrFocused by remember { mutableStateOf(false) }
                     Button(
                         onClick = { cycleHdrPreset() },
@@ -2798,40 +2650,6 @@ fun PlayerScreen(
                                 color = CinemaRed,
                                 fontSize = 11.sp,
                                 maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Text(
-                            text = "تسريع العتاد: ${hwAccelMode.labelAr}",
-                            color = CinemaCyan,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        if (!activeVideoDecoderName.isNullOrBlank()) {
-                            val typeLabel = when (activeVideoDecoderIsHardware) {
-                                true -> "عتاد فعلي (Hardware)"
-                                false -> "معالجة برمجية (Software)"
-                                null -> "غير محدد"
-                            }
-                            Text(
-                                text = "مفكّك MediaCodec الفعلي: $activeVideoDecoderName • $typeLabel",
-                                color = if (activeVideoDecoderIsHardware == true) CinemaCyan else CinemaGold,
-                                fontSize = 12.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "الإطارات المتساقطة: $droppedVideoFrames",
-                                color = if (droppedVideoFrames > 15) CinemaRed else TextGray,
-                                fontSize = 11.sp
-                            )
-                        }
-                        if (deviceHardwareCodecs.isNotEmpty()) {
-                            Text(
-                                text = "عتاد MediaCodec المدعوم: " + deviceHardwareCodecs.joinToString(" • ") { "${it.formatLabel} (${it.decoderName})" },
-                                color = TextGray,
-                                fontSize = 10.sp,
-                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
