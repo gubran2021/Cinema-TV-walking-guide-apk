@@ -23,13 +23,13 @@ enum class HdrColorPreset(
     FACE_CLARITY(
         titleAr = "توضيح الملامح والوجه فائق الوضوح",
         badge = "ملامح+",
-        saturation = 1.26f,
-        contrast = 1.34f,
-        brightnessOffset = 32f,
-        cssBrightness = 1.10f,
-        redGain = 1.06f,
-        greenGain = 1.01f,
-        blueGain = 0.98f,
+        saturation = 1.30f,
+        contrast = 1.44f,
+        brightnessOffset = 44f,
+        cssBrightness = 1.13f,
+        redGain = 1.07f,
+        greenGain = 1.02f,
+        blueGain = 0.97f,
         sharpenFace = true
     ),
     HDR_VIVID(
