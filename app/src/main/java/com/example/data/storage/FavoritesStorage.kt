@@ -9,6 +9,7 @@ import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.Executors
 
 data class SavedMediaItem(
     val id: Int,
@@ -85,6 +86,8 @@ class FavoritesStorage(context: Context) {
 
     private val _hwAccelMode = MutableStateFlow(prefs.getString("hw_accel_mode", "HW_PLUS") ?: "HW_PLUS")
     val hwAccelMode: StateFlow<String> = _hwAccelMode.asStateFlow()
+
+    private val storageExecutor = Executors.newSingleThreadExecutor()
 
     init {
         loadFavorites()
@@ -226,16 +229,22 @@ class FavoritesStorage(context: Context) {
     }
 
     private fun saveFavorites(list: List<SavedMediaItem>) {
-        runCatching {
-            val json = favoriteAdapter.toJson(list)
-            prefs.edit().putString("favorites_json", json).apply()
+        val snapshot = list.toList()
+        storageExecutor.execute {
+            runCatching {
+                val json = favoriteAdapter.toJson(snapshot)
+                prefs.edit().putString("favorites_json", json).apply()
+            }
         }
     }
 
     private fun saveHistory(list: List<HistoryItem>) {
-        runCatching {
-            val json = historyAdapter.toJson(list)
-            prefs.edit().putString("history_json", json).apply()
+        val snapshot = list.toList()
+        storageExecutor.execute {
+            runCatching {
+                val json = historyAdapter.toJson(snapshot)
+                prefs.edit().putString("history_json", json).apply()
+            }
         }
     }
 
