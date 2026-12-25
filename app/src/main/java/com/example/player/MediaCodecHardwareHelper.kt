@@ -64,49 +64,6 @@ object MediaCodecHardwareHelper {
     }
 
     /**
-     * Adaptive hardware-first selector: prefers SoC hardware decoders, demotes any codec
-     * dynamically blacklisted for choking or failing on the current stream, and keeps
-     * blacklisted codecs strictly as last-resort fallbacks so playback never crashes.
-     */
-    @OptIn(UnstableApi::class)
-    fun buildAdaptiveSelector(avoidedCodecs: Set<String>): MediaCodecSelector {
-        if (avoidedCodecs.isEmpty()) {
-            return buildSelector(preferSoftware = false)
-        }
-        val avoidedLower = avoidedCodecs.map { it.lowercase(Locale.ROOT) }.toSet()
-        return MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                mimeType,
-                requiresSecureDecoder,
-                requiresTunnelingDecoder
-            )
-            decoders.sortedBy { info ->
-                val isAvoided = info.name.lowercase(Locale.ROOT) in avoidedLower
-                when {
-                    !isAvoided && isHardwareDecoder(info) -> 0
-                    !isAvoided && !isLikelySoftwareDecoder(info.name) -> 1
-                    !isAvoided -> 2
-                    else -> 3
-                }
-            }
-        }
-    }
-
-    /**
-     * Checks whether there is at least one alternative decoder available for [mimeType]
-     * that is not already in [excludedCodecs].
-     */
-    @OptIn(UnstableApi::class)
-    fun hasAlternativeDecoder(mimeType: String?, excludedCodecs: Set<String>): Boolean {
-        if (mimeType.isNullOrBlank()) return false
-        val excludedLower = excludedCodecs.map { it.lowercase(Locale.ROOT) }.toSet()
-        return runCatching {
-            val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, false, false)
-            decoders.any { it.name.lowercase(Locale.ROOT) !in excludedLower }
-        }.getOrDefault(false)
-    }
-
-    /**
      * Queries the device's real MediaCodecList for hardware-accelerated video decoders.
      */
     fun queryDeviceHardwareCodecs(): List<HardwareCodecCapability> {

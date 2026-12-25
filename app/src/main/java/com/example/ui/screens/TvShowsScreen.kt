@@ -41,6 +41,7 @@ import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
 import com.example.ui.theme.TextGray
+import com.example.util.NetworkErrorFormatter
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 
@@ -100,11 +101,14 @@ fun TvShowsScreen(
                     val firstFailure = listOf(
                         rLatestAnimeTv, rNewStreaming, rAiringToday, rNewSeries, rPopular, rTopRated
                     ).firstNotNullOfOrNull { it.exceptionOrNull() }
-                    errorMessage = firstFailure?.localizedMessage ?: "تعذر تحميل قائمة المسلسلات، يرجى إعادة المحاولة"
+                    errorMessage = NetworkErrorFormatter.format(
+                        firstFailure,
+                        "تعذر تحميل قائمة المسلسلات، يرجى إعادة المحاولة"
+                    )
                 }
             }
         } catch (e: Exception) {
-            errorMessage = e.localizedMessage ?: "حدث خطأ أثناء تحميل المسلسلات"
+            errorMessage = NetworkErrorFormatter.format(e, "حدث خطأ أثناء تحميل المسلسلات")
         } finally {
             isLoading = false
         }

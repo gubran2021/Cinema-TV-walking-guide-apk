@@ -14,7 +14,6 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.LayoutInflater
-import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -51,7 +50,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -64,7 +62,6 @@ import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Mouse
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -124,7 +121,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -175,6 +171,7 @@ import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
 import com.example.ui.video.HdrColorEngine
 import com.example.ui.video.HdrColorPreset
+import com.example.util.NetworkErrorFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
@@ -182,7 +179,6 @@ import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.Locale
 import java.util.concurrent.TimeUnit
-import kotlin.math.roundToInt
 
 private const val WEB_TV_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
@@ -247,17 +243,8 @@ enum class HardwareAccelMode(
     val badge: String,
     val extensionMode: Int,
     val asyncQueueing: Boolean,
-    val preferSoftwareCodec: Boolean,
-    val isAdaptive: Boolean = false
+    val preferSoftwareCodec: Boolean
 ) {
-    AUTO(
-        labelAr = "فك ترميز تكيّفي تلقائي (Adaptive HW)",
-        badge = "AUTO",
-        extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
-        asyncQueueing = false,
-        preferSoftwareCodec = false,
-        isAdaptive = true
-    ),
     HW_PLUS(
         labelAr = "تسريع عتاد فائق (HW+)",
         badge = "HW+",
@@ -309,7 +296,7 @@ fun PlayerScreen(
     favoriteServerId: String? = null,
     initialServerId: String? = null,
     initialPositionMs: Long = 0L,
-    initialHwAccelMode: String = HardwareAccelMode.AUTO.name,
+    initialHwAccelMode: String = HardwareAccelMode.HW_PLUS.name,
     onSaveHwAccelMode: (String) -> Unit = {},
     onSaveProgress: (season: Int, episode: Int, positionMs: Long, durationMs: Long, serverId: String?) -> Unit = { _, _, _, _, _ -> },
     onBack: () -> Unit
@@ -357,12 +344,6 @@ fun PlayerScreen(
     var activeVideoDecoderIsHardware by remember { mutableStateOf<Boolean?>(null) }
     val droppedVideoFramesCounter = remember { IntArray(1) }
     val backgroundWebViewBlanked = remember { BooleanArray(1) }
-    val autoBlacklistedCodecs = remember { mutableSetOf<String>() }
-    val activeVideoMimeTypeRef = remember { arrayOfNulls<String>(1) }
-    val activeDecoderNameRef = remember { arrayOfNulls<String>(1) }
-    val adaptiveSwitchMeta = remember { LongArray(3) } // [0]=switchCount, [1]=windowStartMs, [2]=windowDrops
-    val adaptiveLastSwitchAtMs = remember { LongArray(1) }
-    var adaptiveSwitchTrigger by remember { mutableIntStateOf(0) }
     val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
@@ -377,18 +358,15 @@ fun PlayerScreen(
             .build()
     }
 
-    // Hardware Acceleration Mode State (Default: Adaptive Hardware Decoder AUTO)
+    // Hardware Acceleration Mode State (Default: HW+ with hardware-first MediaCodec + async queueing)
     var hwAccelMode by remember(initialHwAccelMode) {
         val initial = HardwareAccelMode.entries.firstOrNull { it.name == initialHwAccelMode }
-            ?: HardwareAccelMode.AUTO
+            ?: HardwareAccelMode.HW_PLUS
         mutableStateOf(initial)
     }
 
-    // Web Mode TV & Virtual Remote Pointer State
+    // Web Mode TV State
     var webModeTv by remember { mutableStateOf(true) }
-    var pointerMode by remember { mutableStateOf(false) }
-    var cursorXFraction by remember { mutableFloatStateOf(0.5f) }
-    var cursorYFraction by remember { mutableFloatStateOf(0.5f) }
 
     // GPU HDR Color Enhancement State (Default: Facial & Character Clarity)
     var hdrPreset by remember { mutableStateOf(HdrColorPreset.FACE_CLARITY) }
@@ -529,13 +507,6 @@ fun PlayerScreen(
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         droppedVideoFramesCounter[0] = 0
-        autoBlacklistedCodecs.clear()
-        activeVideoMimeTypeRef[0] = null
-        activeDecoderNameRef[0] = null
-        adaptiveSwitchMeta[0] = 0L
-        adaptiveSwitchMeta[1] = 0L
-        adaptiveSwitchMeta[2] = 0L
-        adaptiveLastSwitchAtMs[0] = 0L
         pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
         activeOnlineCueText = null
@@ -613,8 +584,8 @@ fun PlayerScreen(
         }
     }
 
-    // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured, HW mode changes, or Adaptive HW switches decoder
-    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode, adaptiveSwitchTrigger) {
+    // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured or HW mode changes
+    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
             // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
@@ -623,15 +594,8 @@ fun PlayerScreen(
                 pendingModeSwitchPosMs = existingPos
             } else if (activePlayerStreamUrl != stream.streamUrl) {
                 pendingModeSwitchPosMs = 0L
-                autoBlacklistedCodecs.clear()
-                adaptiveSwitchMeta[0] = 0L
-                adaptiveSwitchMeta[1] = 0L
-                adaptiveSwitchMeta[2] = 0L
             }
             activePlayerStreamUrl = stream.streamUrl
-            adaptiveLastSwitchAtMs[0] = SystemClock.elapsedRealtime()
-            adaptiveSwitchMeta[1] = adaptiveLastSwitchAtMs[0]
-            adaptiveSwitchMeta[2] = 0L
 
             isUsingNativePlayer = true
             webFallbackRevealed = false
@@ -653,13 +617,10 @@ fun PlayerScreen(
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
 
-            // Adaptive HW prefers SoC hardware decoders and dynamically demotes choking/failing codecs;
-            // HW+/HW strictly prefer hardware decoders; SW prefers software decoders.
-            val codecSelector = if (hwAccelMode.isAdaptive) {
-                MediaCodecHardwareHelper.buildAdaptiveSelector(autoBlacklistedCodecs.toSet())
-            } else {
-                MediaCodecHardwareHelper.buildSelector(preferSoftware = hwAccelMode.preferSoftwareCodec)
-            }
+            // Real hardware-first MediaCodec selection (HW+/HW prefer SoC hardware decoders; SW prefers software)
+            val codecSelector = MediaCodecHardwareHelper.buildSelector(
+                preferSoftware = hwAccelMode.preferSoftwareCodec
+            )
 
             // Avoid forcing async MediaCodec queueing on devices where it causes micro-pause / catch-up bursts;
             // Media3 automatically uses verified async queueing where supported by the SoC.
@@ -732,21 +693,12 @@ fun PlayerScreen(
 
             droppedVideoFramesCounter[0] = 0
             player.addAnalyticsListener(object : AnalyticsListener {
-                override fun onVideoInputFormatChanged(
-                    eventTime: AnalyticsListener.EventTime,
-                    format: androidx.media3.common.Format,
-                    decoderReuseEvaluation: androidx.media3.exoplayer.DecoderReuseEvaluation?
-                ) {
-                    activeVideoMimeTypeRef[0] = format.sampleMimeType
-                }
-
                 override fun onVideoDecoderInitialized(
                     eventTime: AnalyticsListener.EventTime,
                     decoderName: String,
                     initializedTimestampMs: Long,
                     initializationDurationMs: Long
                 ) {
-                    activeDecoderNameRef[0] = decoderName
                     activeVideoDecoderName = decoderName
                     activeVideoDecoderIsHardware = !isLikelySoftwareDecoder(decoderName)
                 }
@@ -758,45 +710,6 @@ fun PlayerScreen(
                 ) {
                     // Store in a non-Compose counter so dropping 1 frame never triggers a full-screen recomposition snowball
                     droppedVideoFramesCounter[0] += droppedFrames
-
-                    // Adaptive Hardware Decoder: switch to the next best decoder if a HW codec sustains heavy drops
-                    if (!hwAccelMode.isAdaptive || !nativePlaybackStarted) return
-                    val activeDecoder = activeDecoderNameRef[0] ?: return
-                    if (isLikelySoftwareDecoder(activeDecoder)) return
-                    if (adaptiveSwitchMeta[0] >= 2L) return
-
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - adaptiveLastSwitchAtMs[0] < 5_000L) return
-
-                    if (now - adaptiveSwitchMeta[1] > 10_000L) {
-                        adaptiveSwitchMeta[1] = now
-                        adaptiveSwitchMeta[2] = droppedFrames.toLong()
-                    } else {
-                        adaptiveSwitchMeta[2] += droppedFrames.toLong()
-                    }
-
-                    val burstRateFps = if (elapsedMs > 0L) (droppedFrames * 1000f) / elapsedMs else 0f
-                    val severeDrop = (droppedFrames >= 18 && burstRateFps >= 8f) || adaptiveSwitchMeta[2] >= 45L
-                    if (!severeDrop) return
-
-                    val candidateExclusions = autoBlacklistedCodecs.toSet() + activeDecoder
-                    if (!MediaCodecHardwareHelper.hasAlternativeDecoder(activeVideoMimeTypeRef[0], candidateExclusions)) {
-                        return
-                    }
-
-                    autoBlacklistedCodecs.add(activeDecoder)
-                    adaptiveSwitchMeta[0] += 1L
-                    adaptiveSwitchMeta[1] = now
-                    adaptiveSwitchMeta[2] = 0L
-                    adaptiveLastSwitchAtMs[0] = now
-                    val resumePos = player.currentPosition.coerceAtLeast(0L)
-                    if (resumePos >= 3_000L) {
-                        pendingModeSwitchPosMs = resumePos
-                    }
-                    mainHandler.post {
-                        triggerHudBanner("⚡ تكيّف تلقائي: الانتقال لمفكّك بديل لتثبيت السلاسة")
-                        adaptiveSwitchTrigger += 1
-                    }
                 }
             })
 
@@ -928,29 +841,6 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    val isDecoderError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES ||
-                        error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED
-                    val failingDecoder = activeDecoderNameRef[0]
-                    if (hwAccelMode.isAdaptive && isDecoderError && adaptiveSwitchMeta[0] < 2L && !failingDecoder.isNullOrBlank()) {
-                        val candidateExclusions = autoBlacklistedCodecs.toSet() + failingDecoder
-                        if (MediaCodecHardwareHelper.hasAlternativeDecoder(activeVideoMimeTypeRef[0], candidateExclusions)) {
-                            autoBlacklistedCodecs.add(failingDecoder)
-                            adaptiveSwitchMeta[0] += 1L
-                            adaptiveLastSwitchAtMs[0] = SystemClock.elapsedRealtime()
-                            val resumePos = player.currentPosition.coerceAtLeast(0L)
-                            if (resumePos >= 3_000L) {
-                                pendingModeSwitchPosMs = resumePos
-                            }
-                            mainHandler.post {
-                                triggerHudBanner("⚡ تكيّف تلقائي: استبدال المفكّك المتعثر تلقائياً...")
-                                adaptiveSwitchTrigger += 1
-                            }
-                            return
-                        }
-                    }
                     // Keep raw web page hidden behind a solid black screen and automatically advance to next server
                     isUsingNativePlayer = false
                     nativePlaybackStarted = false
@@ -1108,10 +998,6 @@ fun PlayerScreen(
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         droppedVideoFramesCounter[0] = 0
-        autoBlacklistedCodecs.clear()
-        adaptiveSwitchMeta[0] = 0L
-        adaptiveSwitchMeta[1] = 0L
-        adaptiveSwitchMeta[2] = 0L
         hwAccelMode = nextMode
         onSaveHwAccelMode(nextMode.name)
         triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
@@ -1126,21 +1012,6 @@ fun PlayerScreen(
             resumeBackgroundWebView(webViewInstance)
             webViewInstance?.reload()
             triggerHudBanner("🎬 المشغل المدمج مفعل")
-        }
-    }
-
-    fun togglePointerMode() {
-        if (isUsingNativePlayer) {
-            triggerHudBanner("🎬 أنت في المشغل المدمج — استخدم الأسهم للتقديم والترجيع")
-            return
-        }
-        pointerMode = !pointerMode
-        if (pointerMode) {
-            showControls = false
-            triggerHudBanner("🖱️ مؤشر الويب TV مفعل — حرّك بالأسهم واضغط OK للنقر")
-        } else {
-            showControls = true
-            triggerHudBanner("🎮 تم العودة لأزرار تحكم المشغل")
         }
     }
 
@@ -1168,19 +1039,6 @@ fun PlayerScreen(
                 null
             )
         }
-    }
-
-    fun dispatchWebViewTouchAtCursor() {
-        val wv = webViewInstance ?: return
-        val x = (cursorXFraction * wv.width).coerceIn(1f, (wv.width - 1).coerceAtLeast(1).toFloat())
-        val y = (cursorYFraction * wv.height).coerceIn(1f, (wv.height - 1).coerceAtLeast(1).toFloat())
-        val downTime = SystemClock.uptimeMillis()
-        val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
-        val upEvent = MotionEvent.obtain(downTime, downTime + 60, MotionEvent.ACTION_UP, x, y, 0)
-        wv.dispatchTouchEvent(downEvent)
-        wv.dispatchTouchEvent(upEvent)
-        downEvent.recycle()
-        upEvent.recycle()
     }
 
     // Reset track list when episode/title changes
@@ -1277,7 +1135,10 @@ fun PlayerScreen(
                 subtitleStatusLabel = "ترجمة ذكية AI متزامنة مع الصوت"
             }
         } else {
-            liveAiError = result.exceptionOrNull()?.localizedMessage ?: "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
+            liveAiError = NetworkErrorFormatter.format(
+                result.exceptionOrNull(),
+                "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
+            )
         }
     }
 
@@ -1361,13 +1222,13 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, pointerMode, isUsingNativePlayer) {
+    LaunchedEffect(showControls, isUsingNativePlayer) {
         if (showControls && isUsingNativePlayer) {
             exoPlayerInstance?.let { player ->
                 playbackPosMs = player.currentPosition.coerceAtLeast(0L)
             }
         }
-        if (showControls && !pointerMode) {
+        if (showControls) {
             delay(80)
             if (isUsingNativePlayer) {
                 runCatching { seekbarFocusRequester.requestFocus() }
@@ -1456,7 +1317,6 @@ fun PlayerScreen(
     BackHandler {
         when {
             customView != null -> customView = null
-            pointerMode -> togglePointerMode()
             showControls -> showControls = false
             else -> onBack()
         }
@@ -1467,39 +1327,12 @@ fun PlayerScreen(
             .fillMaxSize()
             .background(CinemaBlack)
             .focusRequester(playerFocusRequester)
-            .focusable(enabled = !showControls || pointerMode)
+            .focusable(enabled = !showControls)
             .onPreviewKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     val code = keyEvent.nativeKeyEvent.keyCode
                     if (showControls) {
                         interactionTick++
-                    }
-
-                    if (pointerMode && !isUsingNativePlayer) {
-                        when (code) {
-                            KeyEvent.KEYCODE_DPAD_UP -> {
-                                cursorYFraction = (cursorYFraction - 0.045f).coerceIn(0.02f, 0.98f)
-                                return@onPreviewKeyEvent true
-                            }
-                            KeyEvent.KEYCODE_DPAD_DOWN -> {
-                                cursorYFraction = (cursorYFraction + 0.045f).coerceIn(0.02f, 0.98f)
-                                return@onPreviewKeyEvent true
-                            }
-                            KeyEvent.KEYCODE_DPAD_LEFT -> {
-                                cursorXFraction = (cursorXFraction - 0.035f).coerceIn(0.02f, 0.98f)
-                                return@onPreviewKeyEvent true
-                            }
-                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                                cursorXFraction = (cursorXFraction + 0.035f).coerceIn(0.02f, 0.98f)
-                                return@onPreviewKeyEvent true
-                            }
-                            KeyEvent.KEYCODE_DPAD_CENTER,
-                            KeyEvent.KEYCODE_ENTER,
-                            KeyEvent.KEYCODE_BUTTON_A -> {
-                                dispatchWebViewTouchAtCursor()
-                                return@onPreviewKeyEvent true
-                            }
-                        }
                     }
 
                     // Global hardware remote shortcuts
@@ -1534,13 +1367,6 @@ fun PlayerScreen(
                         KeyEvent.KEYCODE_H,
                         KeyEvent.KEYCODE_0 -> {
                             cycleHdrPreset()
-                            return@onPreviewKeyEvent true
-                        }
-
-                        KeyEvent.KEYCODE_MENU,
-                        KeyEvent.KEYCODE_INFO,
-                        KeyEvent.KEYCODE_PROG_YELLOW -> {
-                            togglePointerMode()
                             return@onPreviewKeyEvent true
                         }
 
@@ -1590,17 +1416,13 @@ fun PlayerScreen(
                 }
                 false
             }
-            .pointerInput(pointerMode) {
+            .pointerInput(Unit) {
                 detectTapGestures {
-                    if (!pointerMode) {
-                        showControls = !showControls
-                    }
+                    showControls = !showControls
                 }
             }
             .testTag("player_screen_container")
     ) {
-        val containerWidthPx = with(LocalDensity.current) { maxWidth.toPx() }
-        val containerHeightPx = with(LocalDensity.current) { maxHeight.toPx() }
 
         // 1. INTEGRATED WEB VIEW ENGINE (always hidden behind solid black screen while forcing autoplay & extracting stream for built-in ExoPlayer)
         AndroidView(
@@ -2035,41 +1857,6 @@ fun PlayerScreen(
             }
         }
 
-        // Virtual TV Mouse Pointer (Web Mode TV)
-        if (pointerMode && !isUsingNativePlayer) {
-            val offsetX = (cursorXFraction * containerWidthPx).roundToInt() - 18
-            val offsetY = (cursorYFraction * containerHeightPx).roundToInt() - 18
-            Box(
-                modifier = Modifier
-                    .offset { IntOffset(offsetX, offsetY) }
-                    .size(36.dp)
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawCircle(color = CinemaGold.copy(alpha = 0.35f), radius = size.minDimension / 2f)
-                    drawCircle(color = CinemaGold, radius = 7.dp.toPx())
-                    drawCircle(color = Color.White, radius = 3.dp.toPx())
-                }
-            }
-
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(16.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(CinemaDark.copy(alpha = 0.9f))
-                    .border(1.dp, CinemaGold, RoundedCornerShape(10.dp))
-                    .clickable { togglePointerMode() }
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
-            ) {
-                Text(
-                    text = "🖱️ وضع المؤشر مفعل • OK للنقر • رجوع لإغلاق المؤشر",
-                    color = CinemaGold,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
         // TV REMOTE HUD BANNER
         AnimatedVisibility(
             visible = showRemoteBanner,
@@ -2126,7 +1913,7 @@ fun PlayerScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "CH+/CH- لقلب السيرفر • الأزرق/H لتبديل HDR • القائمة لمؤشر الويب TV",
+                        text = "CH+/CH- لقلب السيرفر • الأزرق/H لتبديل HDR",
                         color = CinemaGold,
                         fontSize = 11.sp
                     )
@@ -2136,7 +1923,7 @@ fun PlayerScreen(
 
         // TV / Touch Controller Overlay
         AnimatedVisibility(
-            visible = showControls && !pointerMode,
+            visible = showControls,
             enter = fadeIn(),
             exit = fadeOut()
         ) {
@@ -2237,33 +2024,6 @@ fun PlayerScreen(
 
                     Spacer(modifier = Modifier.width(8.dp))
 
-                    if (!isUsingNativePlayer) {
-                        var isPtrFocused by remember { mutableStateOf(false) }
-                        OutlinedButton(
-                            onClick = { togglePointerMode() },
-                            shape = RoundedCornerShape(8.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (isPtrFocused) CinemaGold else Color.Transparent,
-                                contentColor = if (isPtrFocused) CinemaBlack else CinemaGold
-                            ),
-                            modifier = Modifier
-                                .onFocusChanged { isPtrFocused = it.isFocused }
-                                .border(
-                                    1.5.dp,
-                                    if (isPtrFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.5f),
-                                    RoundedCornerShape(8.dp)
-                                )
-                                .testTag("btn_tv_pointer")
-                        ) {
-                            Icon(Icons.Default.Mouse, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("مؤشر الريموت", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                    }
-
-
-
                     var isZoomFocused by remember { mutableStateOf(false) }
                     Button(
                         onClick = { cycleVideoZoom() },
@@ -2289,12 +2049,7 @@ fun PlayerScreen(
                         onClick = { cycleHardwareAccel() },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isHwFocused) CinemaGold else CinemaSurfaceVariant,
-                            contentColor = when {
-                                isHwFocused -> CinemaBlack
-                                hwAccelMode == HardwareAccelMode.AUTO -> CinemaGold
-                                hwAccelMode == HardwareAccelMode.SW -> TextWhite
-                                else -> CinemaCyan
-                            }
+                            contentColor = if (isHwFocused) CinemaBlack else if (hwAccelMode == HardwareAccelMode.SW) TextWhite else CinemaCyan
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
@@ -3016,15 +2771,6 @@ fun PlayerScreen(
                                 text = "الإطارات المتساقطة: $currentDroppedFrames",
                                 color = if (currentDroppedFrames > 15) CinemaRed else TextGray,
                                 fontSize = 11.sp
-                            )
-                        }
-                        if (hwAccelMode.isAdaptive && autoBlacklistedCodecs.isNotEmpty()) {
-                            Text(
-                                text = "المفكّكات المستبعدة تكيّفياً: ${autoBlacklistedCodecs.joinToString(" • ")}",
-                                color = CinemaGold,
-                                fontSize = 10.sp,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (deviceHardwareCodecs.isNotEmpty()) {

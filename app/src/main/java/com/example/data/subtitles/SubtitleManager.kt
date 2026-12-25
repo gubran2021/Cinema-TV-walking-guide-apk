@@ -3,6 +3,7 @@ package com.example.data.subtitles
 import android.content.Context
 import android.util.Log
 import com.example.data.repository.TmdbRepository
+import com.example.util.NetworkErrorFormatter
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -516,8 +517,11 @@ class SubtitleManager(
                     )
                 )
             } else {
-                val reason = outcome.lastError ?: "تعذر إتمام الترجمة الفورية بالذكاء الاصطناعي"
-                emit(SubtitleLoadState.Unavailable(reason))
+            val reason = NetworkErrorFormatter.sanitizeMessage(
+                outcome.lastError,
+                "تعذر إتمام الترجمة الفورية بالذكاء الاصطناعي"
+            )
+            emit(SubtitleLoadState.Unavailable(reason))
             }
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Gemini subtitle translation timed out", e)
@@ -526,7 +530,7 @@ class SubtitleManager(
             throw e
         } catch (e: Exception) {
             Log.e(TAG, "Gemini subtitle translation failed", e)
-            emit(SubtitleLoadState.Unavailable(e.localizedMessage ?: "تعذر إتمام الترجمة الفورية"))
+            emit(SubtitleLoadState.Unavailable(NetworkErrorFormatter.format(e, "تعذر إتمام الترجمة الفورية")))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -655,14 +659,18 @@ class SubtitleManager(
                     )
                 )
             } else {
-                emit(SubtitleLoadState.Unavailable(outcome.lastError ?: "تعذر ترجمة الملف المختار"))
+                emit(
+                    SubtitleLoadState.Unavailable(
+                        NetworkErrorFormatter.sanitizeMessage(outcome.lastError, "تعذر ترجمة الملف المختار")
+                    )
+                )
             }
         } catch (e: TimeoutCancellationException) {
             emit(SubtitleLoadState.Unavailable("انتهت مهلة الترجمة الفورية"))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            emit(SubtitleLoadState.Unavailable(e.localizedMessage ?: "تعذر إتمام الترجمة"))
+            emit(SubtitleLoadState.Unavailable(NetworkErrorFormatter.format(e, "تعذر إتمام الترجمة")))
         }
     }.flowOn(Dispatchers.IO)
 
@@ -731,14 +739,14 @@ class SubtitleManager(
             } else {
                 val err = batchResult.exceptionOrNull()
                 if (err is CancellationException) throw err
-                val errMsg = err?.localizedMessage ?: "تعذرت ترجمة دفعة من الحوارات"
+                val errMsg = NetworkErrorFormatter.format(err, "تعذرت ترجمة دفعة من الحوارات")
                 lastError = errMsg
                 consecutiveFailures++
                 Log.e(TAG, "Batch $targetBatchIdx translation failed: $errMsg", err)
 
                 // Immediately abort on fatal App Check / HTTP 403 / 401 / 400 errors so error surfaces clearly
-                val lower = errMsg.lowercase(Locale.ROOT)
-                if ("app check" in lower || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(lower)) {
+                val rawLower = (err?.message ?: err?.localizedMessage).orEmpty().lowercase(Locale.ROOT)
+                if ("app check" in rawLower || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(rawLower)) {
                     break
                 }
                 // Stop retrying blindly after 3 consecutive failures

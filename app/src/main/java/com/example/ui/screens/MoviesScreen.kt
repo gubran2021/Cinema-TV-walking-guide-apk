@@ -43,6 +43,7 @@ import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
+import com.example.util.NetworkErrorFormatter
 import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
 import kotlinx.coroutines.async
@@ -104,11 +105,14 @@ fun MoviesScreen(
                     val firstFailure = listOf(
                         rNewStreaming, rNowPlaying, rPopular, rExclusive, rNetflix, rAmazon
                     ).firstNotNullOfOrNull { it.exceptionOrNull() }
-                    errorMessage = firstFailure?.localizedMessage ?: "تعذر تحميل قائمة الأفلام، يرجى إعادة المحاولة"
+                    errorMessage = NetworkErrorFormatter.format(
+                        firstFailure,
+                        "تعذر تحميل قائمة الأفلام، يرجى إعادة المحاولة"
+                    )
                 }
             }
         } catch (e: Exception) {
-            errorMessage = e.localizedMessage ?: "حدث خطأ أثناء تحميل الأفلام"
+            errorMessage = NetworkErrorFormatter.format(e, "حدث خطأ أثناء تحميل الأفلام")
         } finally {
             isLoading = false
         }

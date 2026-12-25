@@ -106,9 +106,10 @@ fun TvRightSideDrawer(
     // Use LTR for outer positioning so the floating menu ALWAYS appears on the physical right edge
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
         BoxWithConstraints(modifier = modifier.fillMaxSize()) {
-            // Narrower floating pill width sized cleanly to "إعداد السيرفرات"
             val drawerWidth = if (maxWidth >= 900.dp) 168.dp else 158.dp
             val cardShape = RoundedCornerShape(26.dp)
+            val extraHeight = (maxHeight - 380.dp).coerceAtLeast(24.dp)
+            val cardVerticalPadding = (extraHeight * 0.40f).coerceIn(48.dp, 92.dp)
 
             // Very light scrim so the content behind the translucent menu remains visible
             AnimatedVisibility(
@@ -136,7 +137,7 @@ fun TvRightSideDrawer(
                 exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 14.dp, top = 16.dp, bottom = 16.dp)
+                    .padding(end = 14.dp, top = 6.dp, bottom = 6.dp)
             ) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column(
@@ -204,9 +205,9 @@ fun TvRightSideDrawer(
                                     color = Color.White.copy(alpha = 0.16f),
                                     shape = cardShape
                                 )
-                                .padding(horizontal = 9.dp, vertical = 38.dp)
+                                .padding(horizontal = 9.dp, vertical = cardVerticalPadding)
                                 .testTag("right_side_drawer"),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             AppDestination.entries.forEachIndexed { index, dest ->
                                 val isSelected = currentDestination == dest

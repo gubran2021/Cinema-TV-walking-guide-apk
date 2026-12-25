@@ -55,6 +55,7 @@ import com.example.ui.theme.CinemaGold
 import com.example.ui.theme.CinemaRed
 import com.example.ui.theme.NetflixRed
 import com.example.ui.theme.TextGray
+import com.example.util.NetworkErrorFormatter
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -144,11 +145,14 @@ fun HomeScreen(
                         rLatestAnime, rLatestAnimeTv, rNewStreaming, rNowPlaying, rPopularM, rExclusiveM, rNetflixM, rAmazonM,
                         rNewStreamingTv, rAiringTv, rNewTv, rPopularTv, rTopTv
                     ).firstNotNullOfOrNull { it.exceptionOrNull() }
-                    errorMessage = firstFailure?.localizedMessage ?: "تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت وإعادة المحاولة"
+                    errorMessage = NetworkErrorFormatter.format(
+                        firstFailure,
+                        "تعذر الاتصال بالخادم، يرجى التحقق من الإنترنت وإعادة المحاولة"
+                    )
                 }
             }
         } catch (e: Exception) {
-            errorMessage = e.localizedMessage ?: "حدث خطأ أثناء تحميل البيانات"
+            errorMessage = NetworkErrorFormatter.format(e, "حدث خطأ أثناء تحميل البيانات")
         } finally {
             isLoading = false
         }
