@@ -346,7 +346,8 @@ fun PlayerScreen(
     var activeVideoResolution by remember { mutableStateOf<String?>(null) }
     var activeVideoDecoderName by remember { mutableStateOf<String?>(null) }
     var activeVideoDecoderIsHardware by remember { mutableStateOf<Boolean?>(null) }
-    var droppedVideoFrames by remember { mutableIntStateOf(0) }
+    val droppedVideoFramesCounter = remember { IntArray(1) }
+    val backgroundWebViewBlanked = remember { BooleanArray(1) }
     val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
@@ -398,6 +399,7 @@ fun PlayerScreen(
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var activeOnlineCueText by remember { mutableStateOf<String?>(null) }
     var subtitleStatusLabel by remember { mutableStateOf("جاري تجهيز الترجمة العربية...") }
     var playbackPosMs by remember { mutableLongStateOf(0L) }
     var isVideoPlaying by remember { mutableStateOf(true) }
@@ -444,28 +446,38 @@ fun PlayerScreen(
         }
     }
 
-    fun pauseBackgroundWebView(wv: WebView?) {
+    fun pauseBackgroundWebView(wv: WebView?, blankPage: Boolean = false) {
         wv ?: return
         runCatching {
-            wv.evaluateJavascript(
-                """
-                (function() {
-                    window.__cinemaNativeActive = true;
-                    if (window.__cinemaTimePoller) { clearInterval(window.__cinemaTimePoller); window.__cinemaTimePoller = null; }
-                    if (window.__cinemaAutoPlayLoop) { clearInterval(window.__cinemaAutoPlayLoop); window.__cinemaAutoPlayLoop = null; }
-                    if (window.__cinemaVideoObserver) { window.__cinemaVideoObserver.disconnect(); window.__cinemaVideoObserver = null; }
-                    document.querySelectorAll('video').forEach(function(v) {
-                        v.autoplay = false;
-                        v.pause();
-                        v.muted = true;
-                        v.style.setProperty('opacity', '0', 'important');
-                        v.style.setProperty('visibility', 'hidden', 'important');
-                    });
-                })();
-                """.trimIndent(),
-                null
-            )
+            if (blankPage && !backgroundWebViewBlanked[0]) {
+                backgroundWebViewBlanked[0] = true
+                lastLoadedWebUrl = null
+                wv.stopLoading()
+                wv.loadUrl("about:blank")
+                wv.clearHistory()
+                CookieManager.getInstance().flush()
+            } else if (!backgroundWebViewBlanked[0]) {
+                wv.evaluateJavascript(
+                    """
+                    (function() {
+                        window.__cinemaNativeActive = true;
+                        if (window.__cinemaTimePoller) { clearInterval(window.__cinemaTimePoller); window.__cinemaTimePoller = null; }
+                        if (window.__cinemaAutoPlayLoop) { clearInterval(window.__cinemaAutoPlayLoop); window.__cinemaAutoPlayLoop = null; }
+                        if (window.__cinemaVideoObserver) { window.__cinemaVideoObserver.disconnect(); window.__cinemaVideoObserver = null; }
+                        document.querySelectorAll('video').forEach(function(v) {
+                            v.autoplay = false;
+                            v.pause();
+                            v.muted = true;
+                            v.style.setProperty('opacity', '0', 'important');
+                            v.style.setProperty('visibility', 'hidden', 'important');
+                        });
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
             wv.setLayerType(View.LAYER_TYPE_NONE, null)
+            wv.visibility = View.GONE
             wv.onPause()
             wv.pauseTimers()
         }
@@ -474,9 +486,15 @@ fun PlayerScreen(
     fun resumeBackgroundWebView(wv: WebView?) {
         wv ?: return
         runCatching {
+            wv.visibility = View.VISIBLE
             wv.resumeTimers()
             wv.onResume()
-            wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
+            if (backgroundWebViewBlanked[0]) {
+                backgroundWebViewBlanked[0] = false
+                lastLoadedWebUrl = null
+            } else {
+                wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
+            }
         }
     }
 
@@ -495,9 +513,10 @@ fun PlayerScreen(
         activeVideoResolution = null
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
-        droppedVideoFrames = 0
+        droppedVideoFramesCounter[0] = 0
         pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
+        activeOnlineCueText = null
         hasEmbeddedSubtitles = false
         embeddedSubtitleLang = null
         embeddedCueRawText = null
@@ -648,16 +667,16 @@ fun PlayerScreen(
                 )
             }
 
-            // Generous jitter-free streaming buffer + instant back-buffer rewind
+            // Balanced jitter-free buffer that avoids excessive RAM/GC pauses on TV boxes
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 30_000,
-                    /* maxBufferMs = */ 120_000,
+                    /* minBufferMs = */ 25_000,
+                    /* maxBufferMs = */ 50_000,
                     /* bufferForPlaybackMs = */ 2_500,
                     /* bufferForPlaybackAfterRebufferMs = */ 5_000
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
-                .setBackBuffer(20_000, /* retainBackBufferFromKeyframe = */ true)
+                .setBackBuffer(10_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
 
             val audioAttributes = AudioAttributes.Builder()
@@ -672,13 +691,14 @@ fun PlayerScreen(
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
-                .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
+                .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+                .setUsePlatformDiagnostics(false)
                 .build()
                 .apply {
                     setSeekParameters(SeekParameters.CLOSEST_SYNC)
                 }
 
-            droppedVideoFrames = 0
+            droppedVideoFramesCounter[0] = 0
             player.addAnalyticsListener(object : AnalyticsListener {
                 override fun onVideoDecoderInitialized(
                     eventTime: AnalyticsListener.EventTime,
@@ -695,7 +715,8 @@ fun PlayerScreen(
                     droppedFrames: Int,
                     elapsedMs: Long
                 ) {
-                    droppedVideoFrames += droppedFrames
+                    // Store in a non-Compose counter so dropping 1 frame never triggers a full-screen recomposition snowball
+                    droppedVideoFramesCounter[0] += droppedFrames
                 }
             })
 
@@ -708,7 +729,10 @@ fun PlayerScreen(
             player.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
-                        activeVideoResolution = "${videoSize.width}×${videoSize.height}"
+                        val newRes = "${videoSize.width}×${videoSize.height}"
+                        if (newRes != activeVideoResolution) {
+                            activeVideoResolution = newRes
+                        }
                     }
                 }
 
@@ -732,8 +756,12 @@ fun PlayerScreen(
                             }
                         }
                     }
-                    hasEmbeddedSubtitles = foundText
-                    embeddedSubtitleLang = bestLang
+                    if (foundText != hasEmbeddedSubtitles) {
+                        hasEmbeddedSubtitles = foundText
+                    }
+                    if (bestLang != embeddedSubtitleLang) {
+                        embeddedSubtitleLang = bestLang
+                    }
                 }
 
                 override fun onCues(cueGroup: CueGroup) {
@@ -741,15 +769,20 @@ fun PlayerScreen(
                         .mapNotNull { it.text?.toString()?.trim() }
                         .filter { it.isNotBlank() }
                         .joinToString("\n")
-                    val cleaned = SubtitleManager.cleanSpokenLine(text)
-                    embeddedCueRawText = cleaned.ifBlank { null }
-                    if (cleaned.isNotBlank()) {
-                        embeddedCuePositionMs = player.currentPosition.coerceAtLeast(0L)
+                    val nextRaw = SubtitleManager.cleanSpokenLine(text).ifBlank { null }
+                    if (nextRaw != embeddedCueRawText) {
+                        embeddedCueRawText = nextRaw
+                        if (nextRaw != null) {
+                            embeddedCuePositionMs = player.currentPosition.coerceAtLeast(0L)
+                        }
                     }
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    nativeIsBuffering = playbackState == Player.STATE_BUFFERING
+                    val buffering = playbackState == Player.STATE_BUFFERING
+                    if (buffering != nativeIsBuffering) {
+                        nativeIsBuffering = buffering
+                    }
                     if (playbackState == Player.STATE_ENDED) {
                         if (isTv && !hasTriggeredAutoNext) {
                             hasTriggeredAutoNext = true
@@ -758,10 +791,22 @@ fun PlayerScreen(
                         }
                     }
                     if (playbackState == Player.STATE_READY) {
-                        nativePlaybackStarted = true
+                        if (!nativePlaybackStarted) {
+                            nativePlaybackStarted = true
+                            // Fully unload the hidden embed WebView once ExoPlayer is confirmed ready
+                            // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
+                            pauseBackgroundWebView(
+                                webViewInstance,
+                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl)
+                            )
+                        }
                         val dur = player.duration.coerceAtLeast(0L)
-                        nativeDurationMs = dur
-                        isLoading = false
+                        if (dur != nativeDurationMs) {
+                            nativeDurationMs = dur
+                        }
+                        if (isLoading) {
+                            isLoading = false
+                        }
                         autoSwitchAttempts = 0
                         if (pendingModeSwitchPosMs >= 3_000L) {
                             val targetPos = if (dur > 0L) pendingModeSwitchPosMs.coerceAtMost(dur) else pendingModeSwitchPosMs
@@ -811,7 +856,9 @@ fun PlayerScreen(
                     showBufferingOverlay = false
                     isLoading = true
                     sniffedStream = null
-                    resumeBackgroundWebView(webViewInstance)
+                    val wv = webViewInstance
+                    val needsManualReload = backgroundWebViewBlanked[0]
+                    resumeBackgroundWebView(wv)
                     val total = orderedServers.size
                     if (customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
                         autoSwitchAttempts += 1
@@ -821,10 +868,15 @@ fun PlayerScreen(
                         hasBridgeTime = false
                         triggerHudBanner("🔄 فشل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
                     } else {
-                        webViewInstance?.evaluateJavascript(
-                            "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
-                            null
-                        )
+                        if (needsManualReload && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+                            lastLoadedWebUrl = activeUrl
+                            wv?.loadUrl(activeUrl, mapOf("Referer" to activeUrl))
+                        } else {
+                            wv?.evaluateJavascript(
+                                "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
+                                null
+                            )
+                        }
                         triggerHudBanner("⚠️ تعذر التشغيل المباشر على هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
                     }
                 }
@@ -851,7 +903,7 @@ fun PlayerScreen(
         }
     }
 
-    // Poll exact playback time from ExoPlayer with low-overhead UI updates & infrequent saves for smooth pacing
+    // Poll ExoPlayer with zero unnecessary full-screen recompositions while controls are hidden
     LaunchedEffect(isUsingNativePlayer, exoPlayerInstance, season, episode, currentServer.id) {
         var lastEmittedPosMs = -1L
         var lastCueText: String? = null
@@ -871,15 +923,16 @@ fun PlayerScreen(
                 } else {
                     null
                 }
-                val shouldUpdateUiPos = showControls ||
-                    lastEmittedPosMs < 0L ||
-                    activeCueText != lastCueText ||
-                    kotlin.math.abs(pos - lastEmittedPosMs) >= 1_000L ||
-                    (isTv && nativeDurationMs > 5000L && pos >= nativeDurationMs - 3000L)
-                if (shouldUpdateUiPos) {
+                if (activeCueText != lastCueText) {
+                    activeOnlineCueText = activeCueText
+                    lastCueText = activeCueText
+                }
+                if (showControls && (lastEmittedPosMs < 0L || kotlin.math.abs(pos - lastEmittedPosMs) >= 400L)) {
                     playbackPosMs = pos
                     lastEmittedPosMs = pos
-                    lastCueText = activeCueText
+                } else if (lastEmittedPosMs < 0L) {
+                    playbackPosMs = pos
+                    lastEmittedPosMs = pos
                 }
                 if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 20_000L) {
                     lastSavedPositionMs = pos
@@ -891,7 +944,12 @@ fun PlayerScreen(
                     triggerHudBanner("⏭️ انتهت الحلقة — الانتقال تلقائياً إلى الحلقة $episode")
                 }
             }
-            delay(250)
+            val pollDelayMs = when {
+                showControls -> 250L
+                subtitlesEnabled && subtitleCues.isNotEmpty() -> 250L
+                else -> 500L
+            }
+            delay(pollDelayMs)
         }
     }
 
@@ -910,8 +968,9 @@ fun PlayerScreen(
 
     fun switchServer(delta: Int) {
         val total = orderedServers.size
-        if (tmdbId > 0 && playbackPosMs >= 3_000L) {
-            onSaveProgress(season, episode, playbackPosMs, nativeDurationMs, currentServer.id)
+        val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
+        if (tmdbId > 0 && currentPos >= 3_000L) {
+            onSaveProgress(season, episode, currentPos, nativeDurationMs, currentServer.id)
         }
         serverIndex = (serverIndex + delta + total) % total
         autoSwitchAttempts = 0
@@ -945,7 +1004,7 @@ fun PlayerScreen(
         }
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
-        droppedVideoFrames = 0
+        droppedVideoFramesCounter[0] = 0
         hwAccelMode = nextMode
         onSaveHwAccelMode(nextMode.name)
         triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
@@ -1163,11 +1222,11 @@ fun PlayerScreen(
         }
     }
 
-    // Fallback playback timer when in WebView mode without postMessage time updates
+    // Fallback playback timer when in WebView mode without postMessage time updates (idle during native playback)
     LaunchedEffect(isLoading, isVideoPlaying, hasBridgeTime, isUsingNativePlayer) {
-        while (true) {
-            delay(250)
-            if (!isUsingNativePlayer && !isLoading && isVideoPlaying && !hasBridgeTime) {
+        if (!isUsingNativePlayer && !isLoading && isVideoPlaying && !hasBridgeTime) {
+            while (true) {
+                delay(250)
                 playbackPosMs += 250L
             }
         }
@@ -1196,6 +1255,11 @@ fun PlayerScreen(
     }
 
     LaunchedEffect(showControls, pointerMode, isUsingNativePlayer) {
+        if (showControls && isUsingNativePlayer) {
+            exoPlayerInstance?.let { player ->
+                playbackPosMs = player.currentPosition.coerceAtLeast(0L)
+            }
+        }
         if (showControls && !pointerMode) {
             delay(80)
             if (isUsingNativePlayer) {
@@ -1208,9 +1272,13 @@ fun PlayerScreen(
         }
     }
 
-    val activeSubtitleCue = remember(subtitleCues, playbackPosMs, subtitleOffsetMs) {
-        val effectiveMs = (playbackPosMs + subtitleOffsetMs).coerceAtLeast(0L)
-        SubtitleParser.findActiveCue(subtitleCues, effectiveMs)
+    val activeSubtitleText = if (isUsingNativePlayer) {
+        activeOnlineCueText
+    } else {
+        remember(subtitleCues, playbackPosMs, subtitleOffsetMs) {
+            val effectiveMs = (playbackPosMs + subtitleOffsetMs).coerceAtLeast(0L)
+            SubtitleParser.findActiveCue(subtitleCues, effectiveMs)?.text
+        }
     }
 
     // Choose the sharpest dialogue-locked Arabic line:
@@ -1224,7 +1292,7 @@ fun PlayerScreen(
         embeddedCueRawText,
         liveAiArabicText,
         aiSmartSubtitlesEnabled,
-        activeSubtitleCue
+        activeSubtitleText
     ) {
         if (!subtitlesEnabled) return@remember null
         val rawEmbedded = embeddedCueRawText
@@ -1235,7 +1303,7 @@ fun PlayerScreen(
                 rawEmbedded
             aiSmartSubtitlesEnabled && (selectedSubtitleTrack == null) && !liveAiArabicText.isNullOrBlank() ->
                 liveAiArabicText
-            else -> activeSubtitleCue?.text?.takeIf { it.isNotBlank() }
+            else -> activeSubtitleText?.takeIf { it.isNotBlank() }
         }
     }
 
@@ -1436,6 +1504,7 @@ fun PlayerScreen(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
+                    visibility = if (isUsingNativePlayer || NativeStreamSniffer.isDirectMediaUrl(activeUrl)) View.GONE else View.VISIBLE
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -1724,8 +1793,13 @@ fun PlayerScreen(
                 }
             },
             update = { wv ->
+                val targetVis = if (isUsingNativePlayer) View.GONE else View.VISIBLE
+                if (wv.visibility != targetVis) {
+                    wv.visibility = targetVis
+                }
                 if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
+                    backgroundWebViewBlanked[0] = false
                     lastLoadedWebUrl = activeUrl
                     val headers = mapOf("Referer" to activeUrl)
                     wv.loadUrl(activeUrl, headers)
@@ -2825,9 +2899,10 @@ fun PlayerScreen(
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val currentDroppedFrames = droppedVideoFramesCounter[0]
                             Text(
-                                text = "الإطارات المتساقطة: $droppedVideoFrames",
-                                color = if (droppedVideoFrames > 15) CinemaRed else TextGray,
+                                text = "الإطارات المتساقطة: $currentDroppedFrames",
+                                color = if (currentDroppedFrames > 15) CinemaRed else TextGray,
                                 fontSize = 11.sp
                             )
                         }

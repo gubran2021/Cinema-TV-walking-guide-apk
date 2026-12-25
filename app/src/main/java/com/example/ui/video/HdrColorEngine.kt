@@ -130,7 +130,8 @@ object HdrColorEngine {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 view.setRenderEffect(null)
             }
-            view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            view.setLayerPaint(null)
+            view.setLayerType(View.LAYER_TYPE_NONE, null)
             return
         }
 
@@ -138,12 +139,13 @@ object HdrColorEngine {
         val filter = ColorMatrixColorFilter(colorMatrix)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            // Apply solely via RenderEffect on API 31+ so Paint doesn't double-apply the matrix
-            view.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // RenderEffect applies directly to the View's RenderNode without needing an extra LAYER_TYPE_HARDWARE FBO
+            view.setLayerPaint(null)
+            view.setLayerType(View.LAYER_TYPE_NONE, null)
             view.setRenderEffect(RenderEffect.createColorFilterEffect(filter))
         } else {
             val paint = Paint().apply {
-                isAntiAlias = true
+                isAntiAlias = false
                 isFilterBitmap = true
                 colorFilter = filter
             }

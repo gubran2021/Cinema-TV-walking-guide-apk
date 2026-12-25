@@ -81,6 +81,9 @@ class FavoritesStorage(context: Context) {
     private val _history = MutableStateFlow<List<HistoryItem>>(emptyList())
     val history: StateFlow<List<HistoryItem>> = _history.asStateFlow()
 
+    @Volatile
+    private var latestHistory: List<HistoryItem> = emptyList()
+
     private val _favoriteServerId = MutableStateFlow<String?>(prefs.getString("favorite_server_id", null))
     val favoriteServerId: StateFlow<String?> = _favoriteServerId.asStateFlow()
 
@@ -110,6 +113,7 @@ class FavoritesStorage(context: Context) {
         if (!json.isNullOrBlank()) {
             runCatching {
                 historyAdapter.fromJson(json)?.let {
+                    latestHistory = it
                     _history.value = it
                 }
             }
@@ -144,7 +148,7 @@ class FavoritesStorage(context: Context) {
     }
 
     fun addToHistory(item: TmdbItem, season: Int = 1, episode: Int = 1, serverId: String? = null) {
-        val current = _history.value.toMutableList()
+        val current = latestHistory.toMutableList()
         val existing = current.firstOrNull { it.id == item.id }
         val sameEpisode = existing != null &&
             existing.isTv == item.isTvShow &&
@@ -169,6 +173,7 @@ class FavoritesStorage(context: Context) {
         )
         // Keep last 30
         val trimmed = current.take(30)
+        latestHistory = trimmed
         _history.value = trimmed
         saveHistory(trimmed)
     }
@@ -183,10 +188,11 @@ class FavoritesStorage(context: Context) {
         durationMs: Long,
         posterPath: String? = null,
         backdropPath: String? = null,
-        serverId: String? = null
+        serverId: String? = null,
+        emitUiUpdate: Boolean = true
     ) {
         if (tmdbId <= 0 || positionMs < 3_000L) return
-        val current = _history.value.toMutableList()
+        val current = latestHistory.toMutableList()
         val existing = current.firstOrNull { it.id == tmdbId }
         current.removeAll { it.id == tmdbId }
         val safeDuration = if (durationMs > 0L) durationMs else (existing?.durationMs ?: 0L)
@@ -207,13 +213,20 @@ class FavoritesStorage(context: Context) {
             )
         )
         val trimmed = current.take(30)
-        _history.value = trimmed
+        latestHistory = trimmed
+        if (emitUiUpdate) {
+            _history.value = trimmed
+        }
         saveHistory(trimmed)
+    }
+
+    fun flushHistoryToUi() {
+        _history.value = latestHistory
     }
 
     fun getSavedPosition(tmdbId: Int, isTv: Boolean, season: Int = 1, episode: Int = 1): Long {
         if (tmdbId <= 0) return 0L
-        val existing = _history.value.firstOrNull { it.id == tmdbId } ?: return 0L
+        val existing = latestHistory.firstOrNull { it.id == tmdbId } ?: return 0L
         if (existing.isTv != isTv) return 0L
         if (isTv && (existing.season != season || existing.episode != episode)) return 0L
         if (existing.durationMs > 0L && existing.positionMs >= (existing.durationMs * 0.95f).toLong()) {
@@ -223,7 +236,8 @@ class FavoritesStorage(context: Context) {
     }
 
     fun removeFromHistory(id: Int) {
-        val current = _history.value.filterNot { it.id == id }
+        val current = latestHistory.filterNot { it.id == id }
+        latestHistory = current
         _history.value = current
         saveHistory(current)
     }

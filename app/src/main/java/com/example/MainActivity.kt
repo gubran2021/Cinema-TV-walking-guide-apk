@@ -603,10 +603,12 @@ fun CinemaApp() {
                         durationMs = durationMs,
                         posterPath = activePlayer.posterPath,
                         backdropPath = activePlayer.backdropPath,
-                        serverId = serverId
+                        serverId = serverId,
+                        emitUiUpdate = false
                     )
                 },
                 onBack = {
+                    storage.flushHistoryToUi()
                     NavigationSoundPlayer.suppressFocusMoveSound()
                     playerData = null
                     if (selectedItemForDetails == null && selectedCategoryForAll == null) {
