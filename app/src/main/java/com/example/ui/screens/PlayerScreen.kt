@@ -139,7 +139,10 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.rtmp.RtmpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -149,6 +152,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -524,7 +529,7 @@ fun PlayerScreen(
         liveAiError = null
         isLoading = true
 
-        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTransportStream = true)) {
             sniffedStream = NativeStreamSniffer.buildSniffedStream(
                 streamUrl = activeUrl,
                 pageUrl = activeUrl,
@@ -621,8 +626,16 @@ fun PlayerScreen(
                     put("Origin", stream.origin)
                 }
             }
-            val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
+            val okHttpDataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
+            val dataSourceFactory: DataSource.Factory = if (NativeStreamSniffer.isRtmpUrl(stream.streamUrl)) {
+                RtmpDataSource.Factory()
+            } else {
+                DefaultDataSource.Factory(context, okHttpDataSourceFactory)
+            }
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setTsExtractorFlags(DefaultTsPayloadReaderFactory.FLAG_ENABLE_HDMV_DTS_AUDIO_STREAMS)
 
             // Real hardware-first MediaCodec selection (HW+/HW prefer SoC hardware decoders; SW prefers software)
             val codecSelector = MediaCodecHardwareHelper.buildSelector(
@@ -687,7 +700,7 @@ fun PlayerScreen(
             val player = ExoPlayer.Builder(context, renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -797,7 +810,7 @@ fun PlayerScreen(
                             // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
                             pauseBackgroundWebView(
                                 webViewInstance,
-                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl)
+                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTransportStream = true)
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -868,7 +881,7 @@ fun PlayerScreen(
                         hasBridgeTime = false
                         triggerHudBanner("🔄 فشل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
                     } else {
-                        if (needsManualReload && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+                        if (needsManualReload && !NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTransportStream = true)) {
                             lastLoadedWebUrl = activeUrl
                             wv?.loadUrl(activeUrl, mapOf("Referer" to activeUrl))
                         } else {
@@ -1504,7 +1517,7 @@ fun PlayerScreen(
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
-                    visibility = if (isUsingNativePlayer || NativeStreamSniffer.isDirectMediaUrl(activeUrl)) View.GONE else View.VISIBLE
+                    visibility = if (isUsingNativePlayer || NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTransportStream = true)) View.GONE else View.VISIBLE
                     layoutParams = ViewGroup.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
@@ -1784,7 +1797,7 @@ fun PlayerScreen(
                         }
                     }
 
-                    if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+                    if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTransportStream = true)) {
                         val headers = mapOf("Referer" to activeUrl)
                         lastLoadedWebUrl = activeUrl
                         loadUrl(activeUrl, headers)
@@ -1797,7 +1810,7 @@ fun PlayerScreen(
                 if (wv.visibility != targetVis) {
                     wv.visibility = targetVis
                 }
-                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
+                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl, allowTransportStream = true) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     backgroundWebViewBlanked[0] = false
                     lastLoadedWebUrl = activeUrl
