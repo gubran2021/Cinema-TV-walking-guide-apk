@@ -17,7 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -103,12 +103,16 @@ fun InnerSourcesModal(
         runCatching { firstItemFocus.requestFocus() }
     }
 
-    val hasAnyContent = pageSubServers.isNotEmpty() || capturedStreams.isNotEmpty() || videoTracks.isNotEmpty()
+    val safeSubServers = remember(pageSubServers) { pageSubServers.distinctBy { it.id } }
+    val safeStreams = remember(capturedStreams) { capturedStreams.distinctBy { it.streamUrl } }
+    val safeVideoTracks = remember(videoTracks) { videoTracks.distinctBy { it.id } }
+    val hasAnyContent = safeSubServers.isNotEmpty() || safeStreams.isNotEmpty() || safeVideoTracks.isNotEmpty()
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
             modifier = Modifier
                 .fillMaxWidth(0.96f)
+                .heightIn(max = 520.dp)
                 .padding(12.dp),
             shape = RoundedCornerShape(16.dp),
             colors = CardDefaults.cardColors(containerColor = CinemaDark),
@@ -193,24 +197,28 @@ fun InnerSourcesModal(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 400.dp)
+                            .weight(1f, fill = false)
+                            .heightIn(max = 380.dp)
                     ) {
                         // 1. Real sub-servers detected inside the current embed page
-                        if (pageSubServers.isNotEmpty()) {
-                            item {
+                        if (safeSubServers.isNotEmpty()) {
+                            item(key = "hdr_sub_servers") {
                                 SectionHeader(
                                     icon = Icons.Default.Dns,
-                                    title = "سيرفرات داخل صفحة السيرفر (${pageSubServers.size})"
+                                    title = "سيرفرات داخل صفحة السيرفر (${safeSubServers.size})"
                                 )
                             }
-                            items(pageSubServers, key = { "sub_${it.id}" }) { sub ->
+                            itemsIndexed(
+                                items = safeSubServers,
+                                key = { idx, sub -> "sub_${idx}_${sub.id}" }
+                            ) { idx, sub ->
                                 val isActive = sub.id == activePageSubServerId || (activePageSubServerId == null && sub.isActive)
                                 InnerOptionRow(
                                     title = sub.label,
                                     subtitle = if (isActive) "مُفعّل حالياً" else "اضغط لسحب البث من هذا السيرفر الداخلي",
                                     badge = "داخلي",
                                     isSelected = isActive,
-                                    focusRequester = if (sub == pageSubServers.first()) firstItemFocus else null,
+                                    focusRequester = if (idx == 0) firstItemFocus else null,
                                     tag = "inner_sub_server_${sub.id}",
                                     onClick = {
                                         onSelectPageSubServer(sub)
@@ -221,14 +229,17 @@ fun InnerSourcesModal(
                         }
 
                         // 2. Real stream URLs / mirrors captured from the current server
-                        if (capturedStreams.isNotEmpty()) {
-                            item {
+                        if (safeStreams.isNotEmpty()) {
+                            item(key = "hdr_captured_streams") {
                                 SectionHeader(
                                     icon = Icons.Default.PlayArrow,
-                                    title = "البثوث والمرايا المسحوبة (${capturedStreams.size})"
+                                    title = "البثوث والمرايا المسحوبة (${safeStreams.size})"
                                 )
                             }
-                            items(capturedStreams.withIndex().toList(), key = { "strm_${it.index}_${it.value.streamUrl}" }) { (idx, stream) ->
+                            itemsIndexed(
+                                items = safeStreams,
+                                key = { idx, stream -> "strm_${idx}_${stream.streamUrl.hashCode()}" }
+                            ) { idx, stream ->
                                 val isActive = stream.streamUrl == activeStreamUrl
                                 val host = runCatching { Uri.parse(stream.streamUrl).host?.removePrefix("www.") }.getOrNull()
                                     ?.takeIf { it.isNotBlank() } ?: "بث مباشر"
@@ -239,7 +250,7 @@ fun InnerSourcesModal(
                                     subtitle = qualityHint,
                                     badge = formatBadge,
                                     isSelected = isActive,
-                                    focusRequester = if (pageSubServers.isEmpty() && idx == 0) firstItemFocus else null,
+                                    focusRequester = if (safeSubServers.isEmpty() && idx == 0) firstItemFocus else null,
                                     tag = "inner_stream_$idx",
                                     onClick = {
                                         onSelectStream(stream)
@@ -250,11 +261,11 @@ fun InnerSourcesModal(
                         }
 
                         // 3. Real video quality/track variants inside current ExoPlayer stream
-                        if (videoTracks.isNotEmpty()) {
-                            item {
+                        if (safeVideoTracks.isNotEmpty()) {
+                            item(key = "hdr_video_tracks") {
                                 SectionHeader(
                                     icon = Icons.Default.Tune,
-                                    title = "جودات البث الحالي (${videoTracks.size})"
+                                    title = "جودات البث الحالي (${safeVideoTracks.size})"
                                 )
                             }
                             item(key = "track_auto") {
@@ -263,7 +274,7 @@ fun InnerSourcesModal(
                                     subtitle = "يختار أفضل جودة تلقائياً حسب سرعة الإنترنت",
                                     badge = "AUTO",
                                     isSelected = selectedVideoTrackId == null,
-                                    focusRequester = if (pageSubServers.isEmpty() && capturedStreams.isEmpty()) firstItemFocus else null,
+                                    focusRequester = if (safeSubServers.isEmpty() && safeStreams.isEmpty()) firstItemFocus else null,
                                     tag = "inner_track_auto",
                                     onClick = {
                                         onSelectVideoTrack(null)
@@ -271,7 +282,10 @@ fun InnerSourcesModal(
                                     }
                                 )
                             }
-                            items(videoTracks, key = { "trk_${it.id}" }) { track ->
+                            itemsIndexed(
+                                items = safeVideoTracks,
+                                key = { idx, track -> "trk_${idx}_${track.id}" }
+                            ) { _, track ->
                                 InnerOptionRow(
                                     title = track.label,
                                     subtitle = track.detail,
