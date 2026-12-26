@@ -257,19 +257,59 @@ private val INNER_SERVER_SCANNER_JS = """
         return false;
     }
 
+    function isElementVisible(el) {
+        if (!el) return false;
+        var tag = (el.tagName || '').toLowerCase();
+        if (tag === 'option') {
+            var p = el.parentElement;
+            return !p || isElementVisible(p);
+        }
+        try {
+            var rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if (rect && rect.width > 0 && rect.height > 0) return true;
+        } catch (_) {}
+        return el.offsetParent !== null;
+    }
+
+    function extractDirectMediaUrl(el) {
+        if (!el || !el.getAttribute) return '';
+        var attrs = ['data-file', 'data-stream', 'data-src', 'data-url', 'data-link', 'data-hls', 'href'];
+        for (var i = 0; i < attrs.length; i++) {
+            var v = (el.getAttribute(attrs[i]) || '').trim();
+            if (/^https?:\/\//i.test(v) && /(\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|format=hls|mime=video|\/master\.txt)/i.test(v)) {
+                return v;
+            }
+        }
+        return '';
+    }
+
     function scanDoc(doc) {
         if (!doc) return;
-        var selector = '[data-server], [data-source], [data-mirror], [data-embed], [data-provider], [data-hash], .server-item, .server-btn, [role="tab"], button, [role="button"], li';
+        var selector = '[data-server], [data-source], [data-mirror], [data-embed], [data-provider], [data-hash], [data-url], [data-src], [data-link], [data-file], [data-stream], .server-item, .server-btn, [role="tab"], [role="option"], [role="menuitem"], select option, button, [role="button"], a[data-server], a[data-embed], li';
         var nodes = [];
         try { nodes = doc.querySelectorAll(selector); } catch (_) { return; }
         for (var i = 0; i < nodes.length && results.length < 18; i++) {
             try {
                 var el = nodes[i];
-                if (!el || (el.children && el.children.length > 4)) continue;
+                if (!el || (el.children && el.children.length > 6)) continue;
+                if (!isElementVisible(el)) continue;
+                var tag = (el.tagName || '').toLowerCase();
                 var rawText = (el.innerText || el.textContent || el.getAttribute('title') || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-                if (!rawText || rawText.length < 2 || rawText.length > 32) continue;
-                var hasDataAttr = el.hasAttribute && (el.hasAttribute('data-server') || el.hasAttribute('data-source') || el.hasAttribute('data-mirror') || el.hasAttribute('data-embed') || el.hasAttribute('data-provider'));
+                if (!rawText || rawText.length < 2 || rawText.length > 36) continue;
+                var directUrl = extractDirectMediaUrl(el);
+                var hasDataAttr = !!directUrl || (el.hasAttribute && (
+                    el.hasAttribute('data-server') || el.hasAttribute('data-source') ||
+                    el.hasAttribute('data-mirror') || el.hasAttribute('data-embed') ||
+                    el.hasAttribute('data-provider') || el.hasAttribute('data-url') ||
+                    el.hasAttribute('data-src') || el.hasAttribute('data-link')
+                ));
                 var inContainer = isInsideServerContainer(el);
+                if (tag === 'option') {
+                    var parentHint = el.parentElement ? ((el.parentElement.name || '') + ' ' + (el.parentElement.id || '') + ' ' + (el.parentElement.className || '') + ' ' + (el.parentElement.getAttribute('aria-label') || '')) : '';
+                    if (!/(server|source|mirror|provider|host|سيرفر|مصدر)/i.test(parentHint) && !kwRegex.test(rawText)) continue;
+                } else if (tag === 'li' && !hasDataAttr && !inContainer) {
+                    continue;
+                }
                 if (!hasDataAttr && !inContainer && !kwRegex.test(rawText)) continue;
                 if (!hasDataAttr && excludeRegex.test(rawText) && !/(server|srv|سيرفر|مصدر)/i.test(rawText)) continue;
                 var key = rawText.toLowerCase();
@@ -282,8 +322,10 @@ private val INNER_SERVER_SCANNER_JS = """
                 try { el.setAttribute('data-cinema-srv-id', id); } catch (_) {}
                 window.__cinemaInnerServerMap[id] = el;
                 var cls = (el.className || '').toString().toLowerCase();
-                var isActive = (el.getAttribute && el.getAttribute('aria-selected') === 'true') || cls.indexOf('active') !== -1 || cls.indexOf('selected') !== -1 || cls.indexOf('current') !== -1;
-                results.push({ id: id, label: rawText, active: !!isActive });
+                var isActive = (tag === 'option' && el.selected) ||
+                    (el.getAttribute && el.getAttribute('aria-selected') === 'true') ||
+                    cls.indexOf('active') !== -1 || cls.indexOf('selected') !== -1 || cls.indexOf('current') !== -1;
+                results.push({ id: id, label: rawText, active: !!isActive, directUrl: directUrl });
             } catch (_) {}
         }
     }
@@ -293,12 +335,55 @@ private val INNER_SERVER_SCANNER_JS = """
         try { if (fr.contentDocument) scanDoc(fr.contentDocument); } catch (_) {}
     });
 
+    function triggerRealClick(el) {
+        if (!el) return false;
+        var win = (el.ownerDocument && el.ownerDocument.defaultView) ? el.ownerDocument.defaultView : window;
+        var tag = (el.tagName || '').toLowerCase();
+        if (tag === 'option' && el.parentElement && (el.parentElement.tagName || '').toLowerCase() === 'select') {
+            try {
+                var sel = el.parentElement;
+                sel.value = el.value;
+                el.selected = true;
+                sel.dispatchEvent(new win.Event('input', { bubbles: true }));
+                sel.dispatchEvent(new win.Event('change', { bubbles: true }));
+                return true;
+            } catch (_) { return false; }
+        }
+        try { el.scrollIntoView({ block: 'nearest' }); } catch (_) {}
+        try { if (typeof el.focus === 'function') el.focus(); } catch (_) {}
+        var evOpts = { bubbles: true, cancelable: true, view: win };
+        try {
+            if (typeof win.PointerEvent === 'function') {
+                el.dispatchEvent(new win.PointerEvent('pointerdown', evOpts));
+                el.dispatchEvent(new win.PointerEvent('pointerup', evOpts));
+            }
+        } catch (_) {}
+        try {
+            el.dispatchEvent(new win.MouseEvent('mousedown', evOpts));
+            el.dispatchEvent(new win.MouseEvent('mouseup', evOpts));
+        } catch (_) {}
+        try {
+            el.click();
+            return true;
+        } catch (_) {
+            try {
+                el.dispatchEvent(new win.MouseEvent('click', evOpts));
+                return true;
+            } catch (__) {
+                return false;
+            }
+        }
+    }
+
     window.__cinemaClickInnerServer = function(targetId, targetLabel) {
         var el = window.__cinemaInnerServerMap && window.__cinemaInnerServerMap[targetId];
-        if (!el) {
+        if (el && el.isConnected === false) {
+            el = null;
+        }
+        if (!el && targetId) {
             el = document.querySelector('[data-cinema-srv-id="' + targetId + '"]');
         }
-        if (!el) {
+        if (!el && targetId) {
             document.querySelectorAll('iframe').forEach(function(fr) {
                 try {
                     if (!el && fr.contentDocument) {
@@ -313,10 +398,11 @@ private val INNER_SERVER_SCANNER_JS = """
                 if (!doc || el) return;
                 var nodes = [];
                 try {
-                    nodes = doc.querySelectorAll('[data-server], [data-source], [data-mirror], [data-embed], [data-provider], [data-hash], .server-item, .server-btn, [role="tab"], button, [role="button"], li');
+                    nodes = doc.querySelectorAll('[data-server], [data-source], [data-mirror], [data-embed], [data-provider], [data-hash], [data-url], [data-src], [data-link], .server-item, .server-btn, [role="tab"], [role="option"], [role="menuitem"], select option, button, [role="button"], a[data-server], a[data-embed], li');
                 } catch (_) { return; }
                 for (var i = 0; i < nodes.length; i++) {
                     var n = nodes[i];
+                    if (n.isConnected === false) continue;
                     var txt = (n.innerText || n.textContent || n.getAttribute('title') || n.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
                     if (txt && txt === wanted) {
                         el = n;
@@ -332,8 +418,7 @@ private val INNER_SERVER_SCANNER_JS = """
             }
         }
         if (el) {
-            try { el.scrollIntoView({ block: 'nearest' }); } catch (_) {}
-            try { el.click(); return true; } catch (_) {}
+            return triggerRealClick(el);
         }
         return false;
     };
@@ -346,9 +431,137 @@ private val INNER_SERVER_SCANNER_JS = """
 })();
 """.trimIndent()
 
+private val NETWORK_STREAM_HOOK_JS = """
+(function() {
+    var mediaUrlRegex = /https?:\/\/[^\s"'<>\\]+?\.(?:m3u8|mpd|mp4|mkv|webm)(?:\?[^\s"'<>\\]*)?/gi;
+    var reported = window.__cinemaReportedUrls || {};
+    window.__cinemaReportedUrls = reported;
+
+    function reportUrl(rawUrl, refUrl) {
+        if (!rawUrl || typeof rawUrl !== 'string') return;
+        var clean = rawUrl.replace(/\\\//g, '/').replace(/\\u0026/g, '&').trim();
+        if (!/^https?:\/\//i.test(clean)) return;
+        if (/(doubleclick|googlesyndication|popads|adservice|analytics|vtt|srt|\.jpg|\.png|\.webp|\.js|\.css)/i.test(clean)) return;
+        if (reported[clean]) return;
+        reported[clean] = true;
+        try {
+            if (window.AndroidPlayerBridge && window.AndroidPlayerBridge.reportDiscoveredStream) {
+                window.AndroidPlayerBridge.reportDiscoveredStream(clean, refUrl || location.href);
+            }
+        } catch (_) {}
+    }
+
+    function scanTextForStreams(text, refUrl) {
+        if (!text || typeof text !== 'string' || text.length > 250000) return;
+        var normalized = text.replace(/\\\//g, '/').replace(/\\u0026/g, '&');
+        var matches = normalized.match(mediaUrlRegex);
+        if (!matches) return;
+        for (var i = 0; i < matches.length && i < 12; i++) {
+            reportUrl(matches[i], refUrl);
+        }
+    }
+
+    function hookWindow(win) {
+        if (!win || win.__cinemaNetHooked) return;
+        win.__cinemaNetHooked = true;
+        var refHref = '';
+        try { refHref = win.location.href; } catch (_) {}
+
+        try {
+            if (typeof win.fetch === 'function') {
+                var origFetch = win.fetch;
+                win.fetch = function(input, init) {
+                    var reqUrl = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                    if (reqUrl && /(\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|format=hls)/i.test(reqUrl)) {
+                        reportUrl(reqUrl, refHref);
+                    }
+                    var p = origFetch.apply(this, arguments);
+                    try {
+                        p.then(function(resp) {
+                            try {
+                                if (resp && resp.clone) {
+                                    var ct = (resp.headers && resp.headers.get && resp.headers.get('content-type') || '').toLowerCase();
+                                    if (ct.indexOf('mpegurl') !== -1 || ct.indexOf('dash+xml') !== -1) {
+                                        reportUrl(resp.url || reqUrl, refHref);
+                                    } else if (ct.indexOf('json') !== -1 || ct.indexOf('text/') !== -1) {
+                                        resp.clone().text().then(function(t) { scanTextForStreams(t, refHref); }).catch(function(){});
+                                    }
+                                }
+                            } catch (_) {}
+                        }).catch(function(){});
+                    } catch (_) {}
+                    return p;
+                };
+            }
+        } catch (_) {}
+
+        try {
+            if (win.XMLHttpRequest && win.XMLHttpRequest.prototype) {
+                var origOpen = win.XMLHttpRequest.prototype.open;
+                var origSend = win.XMLHttpRequest.prototype.send;
+                win.XMLHttpRequest.prototype.open = function(method, url) {
+                    try {
+                        this.__cinemaUrl = typeof url === 'string' ? url : String(url || '');
+                        if (this.__cinemaUrl && /(\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|format=hls)/i.test(this.__cinemaUrl)) {
+                            reportUrl(this.__cinemaUrl, refHref);
+                        }
+                    } catch (_) {}
+                    return origOpen.apply(this, arguments);
+                };
+                win.XMLHttpRequest.prototype.send = function() {
+                    try {
+                        var xhr = this;
+                        xhr.addEventListener('load', function() {
+                            try {
+                                var ct = (xhr.getResponseHeader && xhr.getResponseHeader('content-type') || '').toLowerCase();
+                                if (ct.indexOf('mpegurl') !== -1 || ct.indexOf('dash+xml') !== -1) {
+                                    reportUrl(xhr.responseURL || xhr.__cinemaUrl, refHref);
+                                } else if ((xhr.responseType === '' || xhr.responseType === 'text') && xhr.responseText) {
+                                    scanTextForStreams(xhr.responseText, refHref);
+                                }
+                            } catch (_) {}
+                        });
+                    } catch (_) {}
+                    return origSend.apply(this, arguments);
+                };
+            }
+        } catch (_) {}
+
+        try {
+            if (win.performance && win.performance.getEntriesByType) {
+                var entries = win.performance.getEntriesByType('resource') || [];
+                for (var i = 0; i < entries.length; i++) {
+                    var name = entries[i] && entries[i].name;
+                    if (name && /(\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|format=hls)/i.test(name)) {
+                        reportUrl(name, refHref);
+                    }
+                }
+            }
+        } catch (_) {}
+
+        try {
+            if (win.document) {
+                win.document.querySelectorAll('video, source').forEach(function(el) {
+                    var src = el.currentSrc || el.src || el.getAttribute('src') || '';
+                    if (src && /^https?:\/\//i.test(src) && /(\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|format=hls)/i.test(src)) {
+                        reportUrl(src, refHref);
+                    }
+                });
+            }
+        } catch (_) {}
+    }
+
+    hookWindow(window);
+    document.querySelectorAll('iframe').forEach(function(fr) {
+        try { if (fr.contentWindow) hookWindow(fr.contentWindow); } catch (_) {}
+    });
+})();
+""".trimIndent()
+
 private class PlayerJsBridge(
     private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit,
-    private val onInnerServersFound: (List<PageSubServer>) -> Unit = {}
+    private val onInnerServersFound: (List<PageSubServer>) -> Unit = {},
+    private val onStreamDiscovered: (streamUrl: String, referer: String) -> Unit = { _, _ -> }
 ) {
     @JavascriptInterface
     fun reportPlayback(seconds: Double, playing: Boolean) {
@@ -388,13 +601,31 @@ private class PlayerJsBridge(
                     val obj = arr.optJSONObject(i) ?: continue
                     val id = obj.optString("id").trim()
                     val label = obj.optString("label").trim()
+                    val directUrl = obj.optString("directUrl").trim().takeIf { it.isNotBlank() }
                     if (id.isNotBlank() && label.isNotBlank() && seenIds.add(id)) {
-                        add(PageSubServer(id = id, label = label, isActive = obj.optBoolean("active", false)))
+                        add(
+                            PageSubServer(
+                                id = id,
+                                label = label,
+                                isActive = obj.optBoolean("active", false),
+                                directUrl = directUrl
+                            )
+                        )
                     }
                 }
             }
             if (list.isNotEmpty()) {
                 onInnerServersFound(list)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun reportDiscoveredStream(streamUrl: String, referer: String) {
+        runCatching {
+            val clean = streamUrl.trim()
+            if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) {
+                onStreamDiscovered(clean, referer.trim())
             }
         }
     }
@@ -596,6 +827,9 @@ fun PlayerScreen(
     var pendingSubServerClickId by remember { mutableStateOf<String?>(null) }
     var pendingSubServerClickLabel by remember { mutableStateOf<String?>(null) }
     var innerSourceSelectionActive by remember { mutableStateOf(false) }
+    var innerStreamNonce by remember { mutableIntStateOf(0) }
+    var previousStreamUrlBeforeSubSwitch by remember { mutableStateOf<String?>(null) }
+    var subSwitchRequestedAtMs by remember { mutableLongStateOf(0L) }
 
     // Ensure window hardware acceleration is explicitly enabled for smooth video rendering
     LaunchedEffect(context) {
@@ -710,13 +944,15 @@ fun PlayerScreen(
             wv.setLayerType(View.LAYER_TYPE_NONE, null)
             wv.visibility = View.GONE
             wv.onPause()
-            wv.pauseTimers()
+            // Do not call wv.pauseTimers(): it pauses JS timers globally across the whole WebView process
+            // and breaks React/Next.js/Promise handlers needed when switching internal sub-servers.
         }
     }
 
     fun resumeBackgroundWebView(wv: WebView?) {
         wv ?: return
         runCatching {
+            wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
             wv.visibility = View.VISIBLE
             wv.resumeTimers()
             wv.onResume()
@@ -724,7 +960,94 @@ fun PlayerScreen(
                 backgroundWebViewBlanked[0] = false
                 lastLoadedWebUrl = null
             } else {
-                wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
+                wv.evaluateJavascript(
+                    """
+                    (function() {
+                        window.__cinemaNativeActive = false;
+                        document.querySelectorAll('video').forEach(function(v) {
+                            try {
+                                v.autoplay = true;
+                                v.muted = true;
+                                v.style.removeProperty('opacity');
+                                v.style.removeProperty('visibility');
+                            } catch (_) {}
+                        });
+                    })();
+                    """.trimIndent(),
+                    null
+                )
+            }
+        }
+    }
+
+    fun dispatchSubServerClickWithRetry(
+        wv: WebView,
+        clickId: String,
+        clickLabel: String,
+        attempt: Int = 0
+    ) {
+        if (!isPlayerActive[0] || wv !== webViewInstance || backgroundWebViewBlanked[0]) return
+        val safeId = clickId.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+        val safeLabel = clickLabel.replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ")
+        runCatching {
+            wv.evaluateJavascript(INNER_SERVER_SCANNER_JS) {
+                if (!isPlayerActive[0] || wv !== webViewInstance || backgroundWebViewBlanked[0]) return@evaluateJavascript
+                runCatching {
+                    wv.evaluateJavascript(
+                        "(function(){ return (typeof window.__cinemaClickInnerServer === 'function') ? !!window.__cinemaClickInnerServer('$safeId', '$safeLabel') : false; })()"
+                    ) { result ->
+                        val clicked = result?.trim() == "true"
+                        if (clicked) {
+                            if (pendingSubServerClickId == clickId) {
+                                pendingSubServerClickId = null
+                                pendingSubServerClickLabel = null
+                            }
+                            runCatching {
+                                wv.evaluateJavascript(
+                                    """
+                                    (function() {
+                                        window.__cinemaNativeActive = false;
+                                        function wake(doc) {
+                                            if (!doc) return;
+                                            doc.querySelectorAll('video').forEach(function(v) {
+                                                try {
+                                                    v.autoplay = true;
+                                                    v.muted = true;
+                                                    v.style.removeProperty('opacity');
+                                                    v.style.removeProperty('visibility');
+                                                    if (v.paused && v.play) { v.play().catch(function(){}); }
+                                                } catch (_) {}
+                                            });
+                                        }
+                                        wake(document);
+                                        document.querySelectorAll('iframe').forEach(function(fr) {
+                                            try { if (fr.contentDocument) wake(fr.contentDocument); } catch (_) {}
+                                        });
+                                        if (typeof window.__cinemaForceAutoPlay === 'function') {
+                                            window.__cinemaForceAutoPlay();
+                                        }
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
+                            }
+                        } else if (attempt < 5) {
+                            mainHandler.postDelayed({
+                                dispatchSubServerClickWithRetry(wv, clickId, clickLabel, attempt + 1)
+                            }, 1_200L)
+                        } else {
+                            if (pendingSubServerClickId == clickId) {
+                                pendingSubServerClickId = null
+                                pendingSubServerClickLabel = null
+                            }
+                            if (innerSourceSelectionActive && !isUsingNativePlayer) {
+                                isLoading = false
+                                showControls = true
+                                triggerHudBanner("⚠️ لم يُعثر على زر السيرفر الداخلي بعد تحديث الصفحة — جرّب سيرفراً داخلياً آخر")
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -755,6 +1078,8 @@ fun PlayerScreen(
         pendingSubServerClickId = null
         pendingSubServerClickLabel = null
         innerSourceSelectionActive = false
+        previousStreamUrlBeforeSubSwitch = null
+        subSwitchRequestedAtMs = 0L
         activeOnlineCueText = null
         hasEmbeddedSubtitles = false
         embeddedSubtitleLang = null
@@ -874,7 +1199,7 @@ fun PlayerScreen(
     }
 
     // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured or HW mode changes
-    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode) {
+    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode, innerStreamNonce) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
             // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
@@ -1143,11 +1468,13 @@ fun PlayerScreen(
                     if (playbackState == Player.STATE_READY) {
                         if (!nativePlaybackStarted) {
                             nativePlaybackStarted = true
-                            // Fully unload the hidden embed WebView once ExoPlayer is confirmed ready
-                            // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
+                            // Keep the embed WebView warm (paused & muted, not blanked) whenever internal sub-servers
+                            // exist or Vidly Pro is active, so switching sub-servers stays instant on the live DOM.
                             pauseBackgroundWebView(
                                 webViewInstance,
-                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isVidlyServer
+                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) &&
+                                    !isVidlyServer &&
+                                    pageSubServers.isEmpty()
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -1876,6 +2203,42 @@ fun PlayerScreen(
                                         }
                                     }
                                 }
+                            },
+                            onStreamDiscovered = { discoveredUrl, refUrl ->
+                                if (preferBuiltInPlayer && NativeStreamSniffer.isDirectMediaUrl(discoveredUrl)) {
+                                    val captured = NativeStreamSniffer.buildSniffedStream(
+                                        streamUrl = discoveredUrl,
+                                        pageUrl = refUrl.ifBlank { activeUrl },
+                                        requestHeaders = null,
+                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    )
+                                    mainHandler.post {
+                                        if (!isPlayerActive[0]) return@post
+                                        if (capturedStreams.none { it.streamUrl == captured.streamUrl }) {
+                                            capturedStreams = (capturedStreams + captured)
+                                                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                                .take(20)
+                                        }
+                                        val awaitingNewAfterSubSwitch = innerSourceSelectionActive &&
+                                            previousStreamUrlBeforeSubSwitch != null &&
+                                            captured.streamUrl == previousStreamUrlBeforeSubSwitch &&
+                                            (System.currentTimeMillis() - subSwitchRequestedAtMs) < 6_000L
+                                        val latest = sniffedStream
+                                        if (!awaitingNewAfterSubSwitch && pendingSubServerClickId == null && !nativePlaybackStarted && (
+                                            latest == null || (
+                                                !isUsingNativePlayer &&
+                                                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
+                                                )
+                                            )
+                                        ) {
+                                            if (previousStreamUrlBeforeSubSwitch != null && captured.streamUrl != previousStreamUrlBeforeSubSwitch) {
+                                                previousStreamUrlBeforeSubSwitch = null
+                                                subSwitchRequestedAtMs = 0L
+                                            }
+                                            sniffedStream = captured
+                                        }
+                                    }
+                                }
                             }
                         ),
                         "AndroidPlayerBridge"
@@ -1940,6 +2303,9 @@ fun PlayerScreen(
                             if (!isUsingNativePlayer) {
                                 isLoading = true
                             }
+                            if (view != null && url != null && url != "about:blank") {
+                                runCatching { view.evaluateJavascript(NETWORK_STREAM_HOOK_JS, null) }
+                            }
                         }
 
                         override fun shouldInterceptRequest(
@@ -1963,14 +2329,22 @@ fun PlayerScreen(
                                             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                                             .take(20)
                                     }
+                                    val awaitingNewAfterSubSwitch = innerSourceSelectionActive &&
+                                        previousStreamUrlBeforeSubSwitch != null &&
+                                        captured.streamUrl == previousStreamUrlBeforeSubSwitch &&
+                                        (System.currentTimeMillis() - subSwitchRequestedAtMs) < 6_000L
                                     val latest = sniffedStream
-                                    if (pendingSubServerClickId == null && !nativePlaybackStarted && (
+                                    if (!awaitingNewAfterSubSwitch && pendingSubServerClickId == null && !nativePlaybackStarted && (
                                         latest == null || (
                                             !isUsingNativePlayer &&
                                                 NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
                                             )
                                         )
                                     ) {
+                                        if (previousStreamUrlBeforeSubSwitch != null && captured.streamUrl != previousStreamUrlBeforeSubSwitch) {
+                                            previousStreamUrlBeforeSubSwitch = null
+                                            subSwitchRequestedAtMs = 0L
+                                        }
                                         sniffedStream = captured
                                     }
                                 }
@@ -1982,6 +2356,7 @@ fun PlayerScreen(
                             view?.let { wv ->
                                 fun safeScan() {
                                     if (isPlayerActive[0] && wv === webViewInstance && !backgroundWebViewBlanked[0]) {
+                                        runCatching { wv.evaluateJavascript(NETWORK_STREAM_HOOK_JS, null) }
                                         runCatching { wv.evaluateJavascript(INNER_SERVER_SCANNER_JS, null) }
                                     }
                                 }
@@ -1992,21 +2367,8 @@ fun PlayerScreen(
                                 val clickLabel = pendingSubServerClickLabel
                                 if (!clickId.isNullOrBlank()) {
                                     mainHandler.postDelayed({
-                                        if (pendingSubServerClickId == clickId) {
-                                            pendingSubServerClickId = null
-                                            pendingSubServerClickLabel = null
-                                        }
-                                        if (isPlayerActive[0] && wv === webViewInstance && !backgroundWebViewBlanked[0]) {
-                                            val safeId = clickId.replace("'", "\\'").replace("\n", " ")
-                                            val safeLabel = (clickLabel ?: "").replace("'", "\\'").replace("\n", " ")
-                                            runCatching {
-                                                wv.evaluateJavascript(
-                                                    "if (typeof window.__cinemaClickInnerServer === 'function') window.__cinemaClickInnerServer('$safeId', '$safeLabel');",
-                                                    null
-                                                )
-                                            }
-                                        }
-                                    }, 1_600L)
+                                        dispatchSubServerClickWithRetry(wv, clickId, clickLabel ?: "", 0)
+                                    }, 1_000L)
                                 }
                             }
                             if (isUsingNativePlayer) {
@@ -3289,6 +3651,8 @@ fun PlayerScreen(
                     innerSourceSelectionActive = true
                     pendingSubServerClickId = null
                     pendingSubServerClickLabel = null
+                    previousStreamUrlBeforeSubSwitch = null
+                    subSwitchRequestedAtMs = 0L
                     val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
                     if (currentPos >= 3_000L) {
                         pendingModeSwitchPosMs = currentPos
@@ -3297,6 +3661,7 @@ fun PlayerScreen(
                     isLoading = true
                     nativePlaybackStarted = false
                     sniffedStream = selectedStream
+                    innerStreamNonce += 1
                     triggerHudBanner("🎬 تم التبديل إلى مصدر داخلي داخل نفس السيرفر")
                 },
                 onSelectVideoTrack = { option ->
@@ -3342,33 +3707,48 @@ fun PlayerScreen(
                     }
                     activePageSubServerId = sub.id
                     selectedVideoTrackId = null
-                    runCatching { exoPlayerInstance?.stop() }
-                    isUsingNativePlayer = false
-                    nativePlaybackStarted = false
-                    nativeIsBuffering = false
-                    showBufferingOverlay = false
-                    isLoading = true
-                    sniffedStream = null
-                    val wv = webViewInstance
-                    val wasBlanked = backgroundWebViewBlanked[0]
-                    resumeBackgroundWebView(wv)
-                    if (wasBlanked && wv != null && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-                        pendingSubServerClickId = sub.id
-                        pendingSubServerClickLabel = sub.label
-                        loadUrlInWebView(wv, activeUrl)
-                    } else if (isPlayerActive[0] && wv != null) {
+                    // Fast path: if the sub-server element directly holds a playable media URL, load it in ExoPlayer immediately
+                    val directUrl = sub.directUrl
+                    if (!directUrl.isNullOrBlank() && NativeStreamSniffer.isDirectMediaUrl(directUrl)) {
                         pendingSubServerClickId = null
                         pendingSubServerClickLabel = null
-                        val safeId = sub.id.replace("'", "\\'").replace("\n", " ")
-                        val safeLabel = sub.label.replace("'", "\\'").replace("\n", " ")
-                        runCatching {
-                            wv.evaluateJavascript(
-                                "window.__cinemaNativeActive = false; if (typeof window.__cinemaClickInnerServer === 'function') window.__cinemaClickInnerServer('$safeId', '$safeLabel');",
-                                null
-                            )
+                        previousStreamUrlBeforeSubSwitch = null
+                        subSwitchRequestedAtMs = 0L
+                        isLoading = true
+                        nativePlaybackStarted = false
+                        sniffedStream = NativeStreamSniffer.buildSniffedStream(
+                            streamUrl = directUrl,
+                            pageUrl = activeUrl,
+                            requestHeaders = null,
+                            userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                        )
+                        innerStreamNonce += 1
+                        triggerHudBanner("🎬 تم تشغيل السيرفر الداخلي: ${sub.label}")
+                    } else {
+                        previousStreamUrlBeforeSubSwitch = activePlayerStreamUrl
+                        subSwitchRequestedAtMs = System.currentTimeMillis()
+                        runCatching { exoPlayerInstance?.stop() }
+                        isUsingNativePlayer = false
+                        nativePlaybackStarted = false
+                        nativeIsBuffering = false
+                        showBufferingOverlay = false
+                        isLoading = true
+                        sniffedStream = null
+                        val wv = webViewInstance
+                        val wasBlanked = backgroundWebViewBlanked[0]
+                        resumeBackgroundWebView(wv)
+                        if (wasBlanked && wv != null && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+                            pendingSubServerClickId = sub.id
+                            pendingSubServerClickLabel = sub.label
+                            loadUrlInWebView(wv, activeUrl)
+                        } else if (isPlayerActive[0] && wv != null) {
+                            pendingSubServerClickId = sub.id
+                            pendingSubServerClickLabel = sub.label
+                            runCatching { wv.evaluateJavascript(NETWORK_STREAM_HOOK_JS, null) }
+                            dispatchSubServerClickWithRetry(wv, sub.id, sub.label, 0)
                         }
+                        triggerHudBanner("🔄 جاري سحب البث من: ${sub.label} (داخل نفس السيرفر)")
                     }
-                    triggerHudBanner("🔄 جاري سحب البث من: ${sub.label} (داخل نفس السيرفر)")
                 },
                 onRescan = {
                     val wv = webViewInstance
