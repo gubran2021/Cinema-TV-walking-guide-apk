@@ -61,28 +61,20 @@ object StreamExtractor {
             val response = httpClient.newCall(request).execute()
             val body = response.body?.string() ?: return@runCatching null
 
-            // Look for .m3u8 or .mp4 in page source, skipping blocked release types
-            val candidates = mutableListOf<String>()
-
+            // Look for .m3u8 or .mp4 in page source
             val m3u8Pattern = Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*")
             val m3u8Matcher = m3u8Pattern.matcher(body)
-            while (m3u8Matcher.find()) {
-                val match = m3u8Matcher.group(0) ?: continue
-                if (!NativeStreamSniffer.isBadQuality(match)) {
-                    candidates.add(match)
-                }
+            if (m3u8Matcher.find()) {
+                return@runCatching m3u8Matcher.group(0)
             }
 
             val mp4Pattern = Pattern.compile("https?://[^\"'\\s]+\\.mp4[^\"'\\s]*")
             val mp4Matcher = mp4Pattern.matcher(body)
-            while (mp4Matcher.find()) {
-                val match = mp4Matcher.group(0) ?: continue
-                if (!NativeStreamSniffer.isBadQuality(match)) {
-                    candidates.add(match)
-                }
+            if (mp4Matcher.find()) {
+                return@runCatching mp4Matcher.group(0)
             }
 
-            candidates.maxByOrNull { NativeStreamSniffer.streamQualityScore(it) }
+            null
         }.getOrNull()
     }
 }

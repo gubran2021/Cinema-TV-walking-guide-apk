@@ -180,7 +180,6 @@ import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.concurrent.TimeUnit
 
@@ -607,16 +606,7 @@ fun PlayerScreen(
         liveAiError = null
         isLoading = true
 
-        val directBadReason = if (NativeStreamSniffer.isCandidateMediaOrStreamUrl(activeUrl)) {
-            NativeStreamSniffer.badQualityReason(activeUrl)
-        } else {
-            null
-        }
-        if (directBadReason != null) {
-            sniffedStream = null
-            isLoading = false
-            triggerHudBanner("🚫 تم منع تشغيل نسخة غير مقبولة ($directBadReason)")
-        } else if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
             sniffedStream = NativeStreamSniffer.buildSniffedStream(
                 streamUrl = activeUrl,
                 pageUrl = activeUrl,
@@ -1701,33 +1691,11 @@ fun PlayerScreen(
                             }
                         }
 
-                        private var lastBlockedQualityBannerMs: Long = 0L
-
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            if (NativeStreamSniffer.isCandidateMediaOrStreamUrl(reqUrl)) {
-                                val badReason = NativeStreamSniffer.badQualityReason(reqUrl)
-                                if (badReason != null) {
-                                    val now = SystemClock.elapsedRealtime()
-                                    if (now - lastBlockedQualityBannerMs >= 4_000L) {
-                                        lastBlockedQualityBannerMs = now
-                                        mainHandler.post {
-                                            triggerHudBanner("🚫 تم منع نسخة ($badReason) — جاري البحث عن نسخة بديلة")
-                                        }
-                                    }
-                                    return WebResourceResponse(
-                                        "text/plain",
-                                        "UTF-8",
-                                        403,
-                                        "Blocked Release Type",
-                                        emptyMap(),
-                                        ByteArrayInputStream(ByteArray(0))
-                                    )
-                                }
-                            }
                             // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs before native playback locks in
                             if (preferBuiltInPlayer && !nativePlaybackStarted &&
                                 NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)

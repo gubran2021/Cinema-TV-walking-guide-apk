@@ -2,7 +2,6 @@ package com.example.data.subtitles
 
 import android.content.Context
 import android.util.Log
-import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.repository.TmdbRepository
 import com.example.util.NetworkErrorFormatter
 import com.google.firebase.Firebase
@@ -440,7 +439,6 @@ class SubtitleManager(
                 (l == "ara" || l == "ar" || l.contains("arab")) &&
                     !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
             }
-            .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
             .firstOrNull()
 
@@ -469,16 +467,10 @@ class SubtitleManager(
                 (l == "eng" || l == "en" || l.contains("english")) &&
                     !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
             }
-            .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
             .firstOrNull()
-            ?: stremioTracks
-                .filter { !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") }
-                .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
-                .sortedByDescending { rankReleaseQuality(it.fileName) }
-                .firstOrNull()
+            ?: stremioTracks.firstOrNull { !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") }
             ?: fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
-                .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
                 .sortedByDescending { rankReleaseQuality(it.fileName) }
                 .firstOrNull()
 
@@ -571,7 +563,6 @@ class SubtitleManager(
         val imdbId = tmdbRepository.getImdbId(tmdbId, isTv) ?: return@withContext embeddedOption
 
         val restArabic = fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
-            .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
             .map {
                 it.copy(sourceName = "OpenSubtitles Arabic", requiresAiTranslation = false)
@@ -582,7 +573,6 @@ class SubtitleManager(
             (l == "ara" || l == "ar" || l.contains("arab")) &&
                 !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
         }
-            .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
             .map { it.copy(sourceName = "Stremio Arabic", requiresAiTranslation = false) }
 
@@ -592,7 +582,6 @@ class SubtitleManager(
                 !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
         }
             .ifEmpty { fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng") }
-            .let { list -> list.filterNot { NativeStreamSniffer.isBadQuality(it.fileName) }.ifEmpty { list } }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
             .take(4)
             .map {
@@ -1028,7 +1017,7 @@ class SubtitleManager(
             if (lower.contains("bluray") || lower.contains("brrip") || lower.contains("bdrip")) score += 4
             if (lower.contains("1080p") || lower.contains("2160p") || lower.contains("4k")) score += 2
             if (lower.contains("sdh") || lower.contains(".hi.")) score -= 2
-            if (NativeStreamSniffer.isBadQuality(fileName)) score -= 50
+            if (lower.contains("cam") || lower.contains("ts.") || lower.contains("hdcam")) score -= 6
             return score
         }
 
