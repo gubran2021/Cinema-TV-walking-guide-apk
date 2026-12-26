@@ -72,6 +72,7 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.SmartDisplay
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Subtitles
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.ZoomIn
 import androidx.compose.material3.Button
@@ -192,31 +193,8 @@ private fun isVidlyProUrl(url: String): Boolean {
     return url.contains("vidly.pro/", ignoreCase = true)
 }
 
-private fun isVidyStUrl(url: String): Boolean {
-    return url.contains("vidy.st/", ignoreCase = true)
-}
-
-private fun isIframeWrapperUrl(url: String): Boolean {
-    return isVidlyProUrl(url) || isVidyStUrl(url)
-}
-
-private fun getIframeBaseUrl(url: String): String {
-    return when {
-        isVidyStUrl(url) -> "https://vidy.st/"
-        else -> "https://vidly.pro/"
-    }
-}
-
-private fun getIframeAllowAttr(url: String): String {
-    return when {
-        isVidyStUrl(url) -> "encrypted-media; autoplay *; fullscreen *"
-        else -> "autoplay; encrypted-media; picture-in-picture"
-    }
-}
-
-private fun buildEmbedIframeHtml(streamUrl: String): String {
+private fun buildVidlyIframeHtml(streamUrl: String): String {
     val safeUrl = streamUrl.replace("\"", "&quot;")
-    val allowAttr = getIframeAllowAttr(streamUrl)
     return """
         <!DOCTYPE html>
         <html>
@@ -246,7 +224,7 @@ private fun buildEmbedIframeHtml(streamUrl: String): String {
             height="100%"
             frameborder="0"
             allowfullscreen
-            allow="$allowAttr"
+            allow="autoplay; encrypted-media; picture-in-picture"
           ></iframe>
         </body>
         </html>
@@ -299,6 +277,25 @@ enum class VideoZoomMode(
     STRETCH("تمدد كامل", "تمدد", AspectRatioFrameLayout.RESIZE_MODE_FILL, 1.0f);
 
     fun next(): VideoZoomMode {
+        val all = entries
+        return all[(ordinal + 1) % all.size]
+    }
+}
+
+enum class VideoQualityMode(
+    val labelAr: String,
+    val badge: String,
+    val maxWidth: Int,
+    val maxHeight: Int,
+    val forceHighest: Boolean
+) {
+    AUTO("جودة تلقائية ذكية (Auto)", "Auto", Int.MAX_VALUE, Int.MAX_VALUE, false),
+    HIGHEST("أعلى جودة متاحة (MAX)", "MAX", Int.MAX_VALUE, Int.MAX_VALUE, true),
+    HD_1080("1080p FHD", "1080p", 1920, 1080, false),
+    HD_720("720p HD", "720p", 1280, 720, false),
+    SD_480("480p SD", "480p", 854, 480, false);
+
+    fun next(): VideoQualityMode {
         val all = entries
         return all[(ordinal + 1) % all.size]
     }
@@ -384,12 +381,12 @@ fun PlayerScreen(
         mutableIntStateOf(startIndex)
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
-    val isIframeServer = if (!customStreamUrl.isNullOrBlank()) {
-        isIframeWrapperUrl(customStreamUrl)
+    val isVidlyServer = if (!customStreamUrl.isNullOrBlank()) {
+        isVidlyProUrl(customStreamUrl)
     } else {
-        currentServer.id == "vidly" || currentServer.id == "vidy"
+        currentServer.id == "vidly"
     }
-    val latestIsIframeServer by rememberUpdatedState(isIframeServer)
+    val latestIsVidly by rememberUpdatedState(isVidlyServer)
 
     var season by remember { mutableIntStateOf(initialSeason) }
     var episode by remember { mutableIntStateOf(initialEpisode) }
@@ -446,6 +443,10 @@ fun PlayerScreen(
 
     // Video Zoom Mode State
     var zoomMode by remember { mutableStateOf(VideoZoomMode.FIT) }
+
+    // Quality & Server Auto State (both default to ON for fast stream reception on any server)
+    var videoQualityMode by remember { mutableStateOf(VideoQualityMode.AUTO) }
+    var autoServerEnabled by remember { mutableStateOf(true) }
 
     // Ensure window hardware acceleration is explicitly enabled for smooth video rendering
     LaunchedEffect(context) {
@@ -514,10 +515,10 @@ fun PlayerScreen(
 
     fun loadUrlInWebView(wv: WebView, url: String) {
         lastLoadedWebUrl = url
-        if (isIframeWrapperUrl(url)) {
+        if (isVidlyProUrl(url)) {
             wv.loadDataWithBaseURL(
-                getIframeBaseUrl(url),
-                buildEmbedIframeHtml(url),
+                "https://vidly.pro/",
+                buildVidlyIframeHtml(url),
                 "text/html",
                 "UTF-8",
                 null
@@ -621,15 +622,15 @@ fun PlayerScreen(
         }
     }
 
-    // Keep background web player permanently hidden behind a solid black screen, retry autoplay, and auto-switch server if current server doesn't start
-    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer) {
+    // Keep background web player permanently hidden behind a solid black screen, retry autoplay (including same-origin iframes), and auto-switch server fast if current server doesn't start
+    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, autoServerEnabled) {
         if (!isUsingNativePlayer) {
             var elapsedMs = 0L
             while (!isUsingNativePlayer && sniffedStream == null) {
-                delay(2_500L)
-                elapsedMs += 2_500L
+                delay(1_500L)
+                elapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    if (customStreamUrl.isNullOrBlank() && elapsedMs >= 20_000L) {
+                    if (autoServerEnabled && customStreamUrl.isNullOrBlank() && elapsedMs >= 12_000L) {
                         val total = orderedServers.size
                         if (autoSwitchAttempts < total - 1) {
                             autoSwitchAttempts += 1
@@ -639,24 +640,32 @@ fun PlayerScreen(
                             isLoading = true
                             hasBridgeTime = false
                             webFallbackRevealed = false
-                            triggerHudBanner("🔄 لم يعمل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
+                            triggerHudBanner("🔄 Server Auto — انتقال سريع إلى: ${nextServer.name}")
                             break
-                        } else if (elapsedMs == 20_000L) {
-                            triggerHudBanner("⚠️ تعذر التشغيل على جميع السيرفرات، جرّب إعادة المحاولة")
+                        } else if (elapsedMs == 12_000L) {
+                            triggerHudBanner("⚠️ تعذر استقبال البث تلقائياً من جميع السيرفرات، جرّب إعادة المحاولة")
                         }
                     }
                     webViewInstance?.evaluateJavascript(
                         """
                         (function() {
                             if (window.__cinemaNativeActive) return;
-                            document.querySelectorAll('video').forEach(function(v) {
-                                v.autoplay = true;
-                                v.playsInline = true;
-                                v.muted = true;
-                                v.style.setProperty('opacity', '0', 'important');
-                                v.style.setProperty('visibility', 'hidden', 'important');
-                                v.style.setProperty('background', '#000', 'important');
-                                if (v.paused) { v.play().catch(function(){}); }
+                            function nudgeDoc(doc) {
+                                if (!doc) return;
+                                doc.querySelectorAll('video').forEach(function(v) {
+                                    try {
+                                        v.autoplay = true;
+                                        v.playsInline = true;
+                                        v.muted = true;
+                                        if (v.paused) { v.play().catch(function(){}); }
+                                    } catch (_) {}
+                                });
+                            }
+                            nudgeDoc(document);
+                            document.querySelectorAll('iframe').forEach(function(fr) {
+                                try {
+                                    if (fr.contentDocument) nudgeDoc(fr.contentDocument);
+                                } catch (_) {}
                             });
                             if (typeof window.__cinemaForceAutoPlay === 'function') {
                                 window.__cinemaForceAutoPlay();
@@ -665,6 +674,31 @@ fun PlayerScreen(
                         """.trimIndent(),
                         null
                     )
+                }
+            }
+        }
+    }
+
+    // Watchdog: if ExoPlayer received a stream URL but stays stuck buffering without reaching STATE_READY, auto-switch server
+    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled) {
+        if (isUsingNativePlayer && !nativePlaybackStarted && !activePlayerStreamUrl.isNullOrBlank() && autoServerEnabled && customStreamUrl.isNullOrBlank()) {
+            delay(14_000L)
+            if (isUsingNativePlayer && !nativePlaybackStarted) {
+                val total = orderedServers.size
+                if (autoSwitchAttempts < total - 1) {
+                    exoPlayerInstance?.stop()
+                    isUsingNativePlayer = false
+                    nativeIsBuffering = false
+                    showBufferingOverlay = false
+                    sniffedStream = null
+                    autoSwitchAttempts += 1
+                    val nextIdx = (serverIndex + 1) % total
+                    val nextServer = orderedServers[nextIdx]
+                    serverIndex = nextIdx
+                    isLoading = true
+                    hasBridgeTime = false
+                    resumeBackgroundWebView(webViewInstance)
+                    triggerHudBanner("🔄 تأخر استجابة البث — انتقال تلقائي إلى: ${nextServer.name}")
                 }
             }
         }
@@ -687,16 +721,12 @@ fun PlayerScreen(
             webFallbackRevealed = false
             nativeIsBuffering = true
 
-            // Keep iframe-wrapped WebView timers/observers warm until ExoPlayer hits STATE_READY so master playlists
-            // aren't cut off mid-handshake; mute WebView videos immediately to prevent audio overlap.
-            if (isIframeServer) {
-                webViewInstance?.evaluateJavascript(
-                    "document.querySelectorAll('video').forEach(function(v){ v.muted = true; });",
-                    null
-                )
-            } else {
-                pauseBackgroundWebView(webViewInstance)
-            }
+            // Keep background WebView timers/observers warm until ExoPlayer hits STATE_READY so master playlists
+            // aren't cut off mid-handshake on any server; mute WebView videos immediately to prevent audio overlap.
+            webViewInstance?.evaluateJavascript(
+                "document.querySelectorAll('video').forEach(function(v){ v.muted = true; });",
+                null
+            )
 
             // Release previous player and build fresh ExoPlayer reusing shared OkHttp connection pool
             exoPlayerInstance?.release()
@@ -744,20 +774,20 @@ fun PlayerScreen(
                     }
                 }
 
-            // Preserve highest device-supported video resolution & bitrate smoothly without
-            // non-seamless mid-playback decoder resets or quality oscillation.
+            // Quality Auto ABR: start fast on any server, ramp up quickly to HD/FHD/4K when bandwidth allows,
+            // and step down promptly to avoid buffering stalls.
             val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 15_000,
-                /* maxDurationForQualityDecreaseMs = */ 30_000,
-                /* minDurationToRetainAfterDiscardMs = */ 30_000,
-                /* bandwidthFraction = */ 0.70f
+                /* minDurationForQualityIncreaseMs = */ 6_000,
+                /* maxDurationForQualityDecreaseMs = */ 15_000,
+                /* minDurationToRetainAfterDiscardMs = */ 15_000,
+                /* bandwidthFraction = */ 0.75f
             )
             val trackSelector = DefaultTrackSelector(context, adaptiveSelectionFactory).apply {
                 setParameters(
                     buildUponParameters()
-                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                        .setMaxVideoSize(videoQualityMode.maxWidth, videoQualityMode.maxHeight)
                         .setMaxVideoBitrate(Int.MAX_VALUE)
-                        .setForceHighestSupportedBitrate(true)
+                        .setForceHighestSupportedBitrate(videoQualityMode.forceHighest)
                         .setAllowVideoMixedMimeTypeAdaptiveness(false)
                         .setAllowVideoNonSeamlessAdaptiveness(false)
                         .setAllowAudioMixedMimeTypeAdaptiveness(true)
@@ -770,13 +800,13 @@ fun PlayerScreen(
                 )
             }
 
-            // Balanced jitter-free buffer that avoids excessive RAM/GC pauses on TV boxes
+            // Fast startup buffer (1.5s first frame) with generous steady-state buffer to eliminate stutters
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 25_000,
+                    /* minBufferMs = */ 20_000,
                     /* maxBufferMs = */ 50_000,
-                    /* bufferForPlaybackMs = */ 2_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 5_000
+                    /* bufferForPlaybackMs = */ 1_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 3_500
                 )
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(10_000, /* retainBackBufferFromKeyframe = */ true)
@@ -900,7 +930,7 @@ fun PlayerScreen(
                             // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
                             pauseBackgroundWebView(
                                 webViewInstance,
-                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isIframeServer
+                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isVidlyServer
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -963,13 +993,13 @@ fun PlayerScreen(
                     val needsManualReload = backgroundWebViewBlanked[0]
                     resumeBackgroundWebView(wv)
                     val total = orderedServers.size
-                    if (customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
+                    if (autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
                         autoSwitchAttempts += 1
                         val nextIdx = (serverIndex + 1) % total
                         val nextServer = orderedServers[nextIdx]
                         serverIndex = nextIdx
                         hasBridgeTime = false
-                        triggerHudBanner("🔄 فشل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
+                        triggerHudBanner("🔄 Server Auto — انتقال تلقائي إلى: ${nextServer.name}")
                     } else {
                         if (needsManualReload && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
                             wv?.let { loadUrlInWebView(it, activeUrl) }
@@ -1110,6 +1140,30 @@ fun PlayerScreen(
         hwAccelMode = nextMode
         onSaveHwAccelMode(nextMode.name)
         triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
+    }
+
+    fun cycleVideoQuality() {
+        val nextQuality = videoQualityMode.next()
+        videoQualityMode = nextQuality
+        val selector = exoPlayerInstance?.trackSelector as? DefaultTrackSelector
+        selector?.setParameters(
+            selector.buildUponParameters()
+                .setMaxVideoSize(nextQuality.maxWidth, nextQuality.maxHeight)
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setForceHighestSupportedBitrate(nextQuality.forceHighest)
+        )
+        triggerHudBanner("📶 الجودة: ${nextQuality.labelAr}")
+    }
+
+    fun toggleServerAuto() {
+        autoServerEnabled = !autoServerEnabled
+        triggerHudBanner(
+            if (autoServerEnabled) {
+                "🔄 التبديل التلقائي للسيرفر (Server Auto): مفعّل"
+            } else {
+                "🔒 التبديل التلقائي للسيرفر (Server Auto): متوقف"
+            }
+        )
     }
 
     fun toggleBuiltInVsWebMode() {
@@ -1533,7 +1587,7 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro & Vidy while sniffing stream into ExoPlayer)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -1597,7 +1651,7 @@ fun PlayerScreen(
                         }
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
-                            if (latestIsIframeServer && request != null) {
+                            if (latestIsVidly && request != null) {
                                 val protectedMedia = request.resources.filter {
                                     it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                                 }
@@ -1680,10 +1734,10 @@ fun PlayerScreen(
                                 pauseBackgroundWebView(view)
                                 return
                             }
-                            if (latestIsIframeServer) {
+                            if (latestIsVidly) {
                                 runCatching { CookieManager.getInstance().flush() }
                                 // Same-origin iframe wrapper: nudge playback without hiding inner iframe/video with CSS
-                                // so Vidly Pro / Vidy initializes normally and triggers the real media request for ExoPlayer.
+                                // so Vidly Pro initializes normally and triggers the real media request for ExoPlayer.
                                 view?.evaluateJavascript(
                                     """
                                     (function() {
@@ -2082,7 +2136,11 @@ fun PlayerScreen(
                     CircularProgressIndicator(color = CinemaGold, strokeWidth = 3.5.dp)
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = if (isUsingNativePlayer) "جاري تحميل البث في المشغل المدمج..." else "جاري الاتصال واستخراج البث من: ${currentServer.name}...",
+                        text = when {
+                            isUsingNativePlayer -> "جاري تشغيل البث (${videoQualityMode.badge}) في المشغل المدمج..."
+                            autoServerEnabled -> "جاري استقبال البث تلقائياً (Quality & Server Auto) من: ${currentServer.name}..."
+                            else -> "جاري الاتصال واستخراج البث من: ${currentServer.name}..."
+                        },
                         color = TextWhite,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
@@ -2230,6 +2288,70 @@ fun PlayerScreen(
                         Icon(Icons.Default.Speed, contentDescription = "تسريع العتاد", modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(hwAccelMode.badge, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    var isQualityFocused by remember { mutableStateOf(false) }
+                    Button(
+                        onClick = { cycleVideoQuality() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isQualityFocused) CinemaGold else CinemaSurfaceVariant,
+                            contentColor = if (isQualityFocused) CinemaBlack else if (videoQualityMode == VideoQualityMode.AUTO) CinemaCyan else CinemaGold
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .onFocusChanged { isQualityFocused = it.isFocused }
+                            .border(
+                                1.5.dp,
+                                if (isQualityFocused) FocusBorderGlow else if (videoQualityMode == VideoQualityMode.AUTO) CinemaCyan.copy(alpha = 0.6f) else Color.Transparent,
+                                RoundedCornerShape(8.dp)
+                            )
+                            .testTag("btn_video_quality")
+                    ) {
+                        Icon(Icons.Default.Tune, contentDescription = "جودة الفيديو", modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(videoQualityMode.badge, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                    }
+
+                    Spacer(modifier = Modifier.width(6.dp))
+
+                    var isServerAutoFocused by remember { mutableStateOf(false) }
+                    Button(
+                        onClick = { toggleServerAuto() },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = when {
+                                isServerAutoFocused -> CinemaGold
+                                autoServerEnabled -> CinemaCyan.copy(alpha = 0.22f)
+                                else -> CinemaSurfaceVariant
+                            },
+                            contentColor = when {
+                                isServerAutoFocused -> CinemaBlack
+                                autoServerEnabled -> CinemaCyan
+                                else -> TextGray
+                            }
+                        ),
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier
+                            .onFocusChanged { isServerAutoFocused = it.isFocused }
+                            .border(
+                                1.5.dp,
+                                when {
+                                    isServerAutoFocused -> FocusBorderGlow
+                                    autoServerEnabled -> CinemaCyan
+                                    else -> Color.Transparent
+                                },
+                                RoundedCornerShape(8.dp)
+                            )
+                            .testTag("btn_server_auto")
+                    ) {
+                        Icon(Icons.Default.Dns, contentDescription = "تبديل السيرفر التلقائي", modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (autoServerEnabled) "S-Auto" else "S-يدوي",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Black
+                        )
                     }
 
                     Spacer(modifier = Modifier.width(6.dp))
@@ -2814,6 +2936,7 @@ fun PlayerScreen(
                 favoriteServerId = favoriteServerId,
                 onSelectServer = { server ->
                     serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
+                    autoSwitchAttempts = 0
                     isLoading = true
                     hasBridgeTime = false
                     isUsingNativePlayer = false
