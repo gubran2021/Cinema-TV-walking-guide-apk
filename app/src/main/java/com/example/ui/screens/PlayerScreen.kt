@@ -61,7 +61,9 @@ import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
+import androidx.media3.common.TrackSelectionOverride
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
@@ -161,7 +163,11 @@ import com.example.data.subtitles.SubtitleLoadState
 import com.example.data.subtitles.SubtitleManager
 import com.example.data.subtitles.SubtitleParser
 import com.example.ui.components.ServerPickerModal
+import com.example.ui.components.StreamQualityModal
 import com.example.ui.components.SubtitlePickerModal
+import com.example.ui.components.VideoQualityTrack
+import com.example.ui.components.formatBitrateMbps
+import com.example.ui.components.formatStreamProtocolBadge
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaDark
@@ -401,6 +407,7 @@ fun PlayerScreen(
     // Integrated Built-in ExoPlayer vs Web TV Mode State
     var preferBuiltInPlayer by remember { mutableStateOf(true) }
     var sniffedStream by remember { mutableStateOf<SniffedStream?>(null) }
+    var discoveredStreams by remember { mutableStateOf<List<SniffedStream>>(emptyList()) }
     var isUsingNativePlayer by remember { mutableStateOf(false) }
     var webFallbackRevealed by remember { mutableStateOf(false) }
     var exoPlayerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
@@ -410,6 +417,10 @@ fun PlayerScreen(
     var showBufferingOverlay by remember { mutableStateOf(false) }
     var nativePlaybackStarted by remember { mutableStateOf(false) }
     var activeVideoResolution by remember { mutableStateOf<String?>(null) }
+    var activeVideoBitrateBps by remember { mutableIntStateOf(0) }
+    var availableQualityTracks by remember { mutableStateOf<List<VideoQualityTrack>>(emptyList()) }
+    var manualQualityTrackId by remember { mutableStateOf<String?>(null) }
+    var showStreamQualityModal by remember { mutableStateOf(false) }
     var activeVideoDecoderName by remember { mutableStateOf<String?>(null) }
     var activeVideoDecoderIsHardware by remember { mutableStateOf<Boolean?>(null) }
     val droppedVideoFramesCounter = remember { IntArray(1) }
@@ -593,6 +604,10 @@ fun PlayerScreen(
         playbackPosMs = 0L
         hasBridgeTime = false
         activeVideoResolution = null
+        activeVideoBitrateBps = 0
+        availableQualityTracks = emptyList()
+        manualQualityTrackId = null
+        discoveredStreams = emptyList()
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         droppedVideoFramesCounter[0] = 0
@@ -607,12 +622,14 @@ fun PlayerScreen(
         isLoading = true
 
         if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-            sniffedStream = NativeStreamSniffer.buildSniffedStream(
+            val direct = NativeStreamSniffer.buildSniffedStream(
                 streamUrl = activeUrl,
                 pageUrl = activeUrl,
                 requestHeaders = null,
                 userAgent = WEB_TV_USER_AGENT
             )
+            sniffedStream = direct
+            discoveredStreams = listOf(direct)
         } else {
             sniffedStream = null
             webViewInstance?.let { wv ->
@@ -872,8 +889,36 @@ fun PlayerScreen(
                 override fun onTracksChanged(tracks: Tracks) {
                     var foundText = false
                     var bestLang: String? = null
-                    for (group in tracks.groups) {
-                        if (group.type == C.TRACK_TYPE_TEXT) {
+                    var selectedBitrate = 0
+                    val extractedVideoTracks = mutableListOf<VideoQualityTrack>()
+
+                    tracks.groups.forEachIndexed { groupIndex, group ->
+                        if (group.type == C.TRACK_TYPE_VIDEO) {
+                            for (i in 0 until group.length) {
+                                val fmt = group.getTrackFormat(i)
+                                val isSupported = group.isTrackSupported(i)
+                                val isSelected = group.isTrackSelected(i)
+                                if (isSelected && fmt.bitrate > 0) {
+                                    selectedBitrate = fmt.bitrate
+                                }
+                                if (fmt.width > 0 || fmt.height > 0 || fmt.bitrate > 0) {
+                                    extractedVideoTracks.add(
+                                        VideoQualityTrack(
+                                            id = "${groupIndex}_${i}_${fmt.width}x${fmt.height}_${fmt.bitrate}",
+                                            groupIndex = groupIndex,
+                                            trackIndex = i,
+                                            width = fmt.width,
+                                            height = fmt.height,
+                                            bitrateBps = fmt.bitrate,
+                                            frameRate = fmt.frameRate,
+                                            codecs = fmt.codecs,
+                                            isSelected = isSelected,
+                                            isSupported = isSupported
+                                        )
+                                    )
+                                }
+                            }
+                        } else if (group.type == C.TRACK_TYPE_TEXT) {
                             for (i in 0 until group.length) {
                                 if (group.isTrackSupported(i)) {
                                     foundText = true
@@ -889,6 +934,19 @@ fun PlayerScreen(
                             }
                         }
                     }
+
+                    val sortedTracks = extractedVideoTracks
+                        .sortedWith(
+                            compareByDescending<VideoQualityTrack> { it.height }
+                                .thenByDescending { it.width }
+                                .thenByDescending { it.bitrateBps }
+                        )
+                        .distinctBy { "${it.width}x${it.height}_${it.bitrateBps / 100_000}" }
+                    availableQualityTracks = sortedTracks
+                    if (selectedBitrate > 0) {
+                        activeVideoBitrateBps = selectedBitrate
+                    }
+
                     if (foundText != hasEmbeddedSubtitles) {
                         hasEmbeddedSubtitles = foundText
                     }
@@ -1142,17 +1200,74 @@ fun PlayerScreen(
         triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
     }
 
-    fun cycleVideoQuality() {
-        val nextQuality = videoQualityMode.next()
-        videoQualityMode = nextQuality
+    fun applyQualityMode(mode: VideoQualityMode) {
+        videoQualityMode = mode
+        manualQualityTrackId = null
         val selector = exoPlayerInstance?.trackSelector as? DefaultTrackSelector
         selector?.setParameters(
             selector.buildUponParameters()
-                .setMaxVideoSize(nextQuality.maxWidth, nextQuality.maxHeight)
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .setMaxVideoSize(mode.maxWidth, mode.maxHeight)
                 .setMaxVideoBitrate(Int.MAX_VALUE)
-                .setForceHighestSupportedBitrate(nextQuality.forceHighest)
+                .setForceHighestSupportedBitrate(mode.forceHighest)
         )
-        triggerHudBanner("📶 الجودة: ${nextQuality.labelAr}")
+        triggerHudBanner("📶 الجودة: ${mode.labelAr}")
+    }
+
+    fun applySpecificQualityTrack(track: VideoQualityTrack?) {
+        val player = exoPlayerInstance
+        val selector = player?.trackSelector as? DefaultTrackSelector
+        if (track == null) {
+            manualQualityTrackId = null
+            selector?.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(videoQualityMode.maxWidth, videoQualityMode.maxHeight)
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
+                    .setForceHighestSupportedBitrate(videoQualityMode.forceHighest)
+            )
+            triggerHudBanner("📶 تم تفعيل الجودة التلقائية (Auto ABR)")
+            return
+        }
+        val group = player?.currentTracks?.groups?.getOrNull(track.groupIndex)
+        if (group != null && group.type == C.TRACK_TYPE_VIDEO && selector != null) {
+            manualQualityTrackId = track.id
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                    .setMaxVideoBitrate(Int.MAX_VALUE)
+                    .setForceHighestSupportedBitrate(false)
+                    .setOverrideForType(
+                        TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex)
+                    )
+            )
+            triggerHudBanner("📶 تم اختيار الجودة: ${track.tierLabel}")
+        }
+    }
+
+    fun switchToDiscoveredStream(stream: SniffedStream) {
+        if (sniffedStream?.streamUrl == stream.streamUrl) {
+            showStreamQualityModal = false
+            return
+        }
+        val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
+        if (isUsingNativePlayer && currentPos >= 3_000L) {
+            pendingModeSwitchPosMs = currentPos
+        }
+        availableQualityTracks = emptyList()
+        manualQualityTrackId = null
+        activeVideoBitrateBps = 0
+        activeVideoResolution = null
+        nativePlaybackStarted = false
+        sniffedStream = stream
+        showStreamQualityModal = false
+        val proto = formatStreamProtocolBadge(stream.streamUrl, stream.mimeType)
+        triggerHudBanner("📡 تم التبديل إلى بث $proto")
+    }
+
+    fun cycleVideoQuality() {
+        applyQualityMode(videoQualityMode.next())
     }
 
     fun toggleServerAuto() {
@@ -1378,8 +1493,8 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, showServerPicker, showSubtitlePicker, interactionTick) {
-        if (showControls && !showServerPicker && !showSubtitlePicker) {
+    LaunchedEffect(showControls, showServerPicker, showSubtitlePicker, showStreamQualityModal, interactionTick) {
+        if (showControls && !showServerPicker && !showSubtitlePicker && !showStreamQualityModal) {
             delay(8000)
             showControls = false
         }
@@ -1696,29 +1811,25 @@ fun PlayerScreen(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs before native playback locks in
-                            if (preferBuiltInPlayer && !nativePlaybackStarted &&
-                                NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)
-                            ) {
-                                val current = sniffedStream
-                                val canUpgrade = current == null || (
-                                    !isUsingNativePlayer &&
-                                        NativeStreamSniffer.streamQualityScore(reqUrl) > NativeStreamSniffer.streamQualityScore(current.streamUrl)
-                                    )
-                                if (canUpgrade) {
-                                    val captured = NativeStreamSniffer.buildSniffedStream(
-                                        streamUrl = reqUrl,
-                                        pageUrl = activeUrl,
-                                        requestHeaders = request.requestHeaders,
-                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
-                                    )
-                                    mainHandler.post {
+                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs and collect all discovered streams
+                            if (NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
+                                val captured = NativeStreamSniffer.buildSniffedStream(
+                                    streamUrl = reqUrl,
+                                    pageUrl = activeUrl,
+                                    requestHeaders = request.requestHeaders,
+                                    userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                )
+                                mainHandler.post {
+                                    if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                        discoveredStreams = (discoveredStreams + captured)
+                                            .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                            .take(20)
+                                    }
+                                    if (preferBuiltInPlayer && !nativePlaybackStarted) {
                                         val latest = sniffedStream
-                                        if (!nativePlaybackStarted && (
-                                            latest == null || (
-                                                !isUsingNativePlayer &&
-                                                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
-                                                )
+                                        if (latest == null || (
+                                            !isUsingNativePlayer &&
+                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
                                             )
                                         ) {
                                             sniffedStream = captured
@@ -2209,6 +2320,33 @@ fun PlayerScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
+                            val liveStreamSummary = buildList {
+                                val activeProto = sniffedStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
+                                if (!activeProto.isNullOrBlank()) add(activeProto)
+                                val selectedTrackBadge = availableQualityTracks.firstOrNull { it.isSelected }?.badge
+                                when {
+                                    !activeVideoResolution.isNullOrBlank() -> add(activeVideoResolution!!)
+                                    !selectedTrackBadge.isNullOrBlank() -> add(selectedTrackBadge)
+                                }
+                                if (activeVideoBitrateBps > 0) add(formatBitrateMbps(activeVideoBitrateBps))
+                            }.joinToString(" • ")
+                            if (liveStreamSummary.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(CinemaGold.copy(alpha = 0.16f))
+                                        .border(1.dp, CinemaGold.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
+                                        .padding(horizontal = 6.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = liveStreamSummary,
+                                        color = CinemaGold,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Black,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                             Text(
                                 text = "• $subtitleStatusLabel",
                                 color = CinemaCyan,
@@ -2292,26 +2430,32 @@ fun PlayerScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
+                    val selectedQualityTrackBadge = availableQualityTracks.firstOrNull { it.isSelected }?.badge
+                    val qualityButtonLabel = when {
+                        manualQualityTrackId != null && !selectedQualityTrackBadge.isNullOrBlank() -> selectedQualityTrackBadge
+                        !selectedQualityTrackBadge.isNullOrBlank() -> "${videoQualityMode.badge} • $selectedQualityTrackBadge"
+                        else -> videoQualityMode.badge
+                    }
                     var isQualityFocused by remember { mutableStateOf(false) }
                     Button(
-                        onClick = { cycleVideoQuality() },
+                        onClick = { showStreamQualityModal = true },
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isQualityFocused) CinemaGold else CinemaSurfaceVariant,
-                            contentColor = if (isQualityFocused) CinemaBlack else if (videoQualityMode == VideoQualityMode.AUTO) CinemaCyan else CinemaGold
+                            contentColor = if (isQualityFocused) CinemaBlack else if (manualQualityTrackId == null && videoQualityMode == VideoQualityMode.AUTO) CinemaCyan else CinemaGold
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .onFocusChanged { isQualityFocused = it.isFocused }
                             .border(
                                 1.5.dp,
-                                if (isQualityFocused) FocusBorderGlow else if (videoQualityMode == VideoQualityMode.AUTO) CinemaCyan.copy(alpha = 0.6f) else Color.Transparent,
+                                if (isQualityFocused) FocusBorderGlow else if (manualQualityTrackId == null && videoQualityMode == VideoQualityMode.AUTO) CinemaCyan.copy(alpha = 0.6f) else CinemaGold.copy(alpha = 0.5f),
                                 RoundedCornerShape(8.dp)
                             )
                             .testTag("btn_video_quality")
                     ) {
-                        Icon(Icons.Default.Tune, contentDescription = "جودة الفيديو", modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.HighQuality, contentDescription = "البث والجودات", modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(videoQualityMode.badge, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                        Text(qualityButtonLabel, fontSize = 11.sp, fontWeight = FontWeight.Black)
                     }
 
                     Spacer(modifier = Modifier.width(6.dp))
@@ -2881,6 +3025,50 @@ fun PlayerScreen(
                                     )
                                 }
                             }
+
+                            // Dedicated Stream & Qualities Box right beside Servers
+                            var isStreamBoxFocused by remember { mutableStateOf(false) }
+                            val activeStreamBadge = buildList {
+                                val proto = sniffedStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
+                                if (!proto.isNullOrBlank()) add(proto)
+                                val qBadge = availableQualityTracks.firstOrNull { it.isSelected }?.badge ?: videoQualityMode.badge
+                                add(qBadge)
+                            }.joinToString(" • ")
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (isStreamBoxFocused) CinemaGold else CinemaSurfaceVariant
+                                    )
+                                    .border(
+                                        width = if (isStreamBoxFocused) 2.dp else 1.dp,
+                                        color = if (isStreamBoxFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isStreamBoxFocused = it.isFocused }
+                                    .clickable { showStreamQualityModal = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("btn_show_streams_qualities_box"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.HighQuality,
+                                        contentDescription = "البث والجودات",
+                                        tint = if (isStreamBoxFocused) CinemaBlack else CinemaCyan,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "البث والجودات: $activeStreamBadge",
+                                        color = if (isStreamBoxFocused) CinemaBlack else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
 
                         if (isTv) {
@@ -2968,6 +3156,31 @@ fun PlayerScreen(
                     triggerHudBanner("💬 تم إيقاف الترجمة")
                 },
                 onDismiss = { showSubtitlePicker = false }
+            )
+        }
+
+        if (showStreamQualityModal) {
+            StreamQualityModal(
+                serverName = currentServer.name,
+                activeStream = sniffedStream,
+                discoveredStreams = discoveredStreams,
+                activeResolution = activeVideoResolution,
+                activeBitrateBps = activeVideoBitrateBps,
+                activeDecoderName = activeVideoDecoderName,
+                activeDecoderIsHardware = activeVideoDecoderIsHardware,
+                isUsingNativePlayer = isUsingNativePlayer,
+                qualityMode = videoQualityMode,
+                qualityTracks = availableQualityTracks,
+                manualTrackSelectedId = manualQualityTrackId,
+                onSelectQualityMode = { mode -> applyQualityMode(mode) },
+                onSelectQualityTrack = { track -> applySpecificQualityTrack(track) },
+                onSelectStream = { stream -> switchToDiscoveredStream(stream) },
+                onCopyStreamUrl = { url ->
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("Stream URL", url))
+                    Toast.makeText(context, "تم نسخ رابط البث", Toast.LENGTH_SHORT).show()
+                },
+                onDismiss = { showStreamQualityModal = false }
             )
         }
 
@@ -3080,10 +3293,28 @@ fun PlayerScreen(
                         )
                         if (!activeVideoResolution.isNullOrBlank()) {
                             Text(
-                                text = "الدقة الفعلية: $activeVideoResolution",
+                                text = "الدقة الفعلية: $activeVideoResolution" +
+                                    if (activeVideoBitrateBps > 0) " • ${formatBitrateMbps(activeVideoBitrateBps)}" else "",
                                 color = CinemaGold,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                        if (availableQualityTracks.isNotEmpty()) {
+                            val listSummary = availableQualityTracks.joinToString(" • ") { it.badge }
+                            Text(
+                                text = "الجودات المتاحة في البث (${availableQualityTracks.size}): $listSummary",
+                                color = CinemaCyan,
+                                fontSize = 11.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (discoveredStreams.isNotEmpty()) {
+                            Text(
+                                text = "عدد روابط البث المكتشفة: ${discoveredStreams.size}",
+                                color = TextGray,
+                                fontSize = 11.sp
                             )
                         }
                         Spacer(modifier = Modifier.height(8.dp))
