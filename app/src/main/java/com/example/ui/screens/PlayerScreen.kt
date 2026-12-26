@@ -372,6 +372,10 @@ fun PlayerScreen(
     initialPositionMs: Long = 0L,
     initialHwAccelMode: String = HardwareAccelMode.HW_PLUS.name,
     onSaveHwAccelMode: (String) -> Unit = {},
+    initialVideoQualityMode: String = VideoQualityMode.AUTO.name,
+    initialPreferredQualityHeight: Int = 0,
+    onSaveVideoQualityMode: (String) -> Unit = {},
+    onSavePreferredQualityHeight: (Int) -> Unit = {},
     onSaveProgress: (season: Int, episode: Int, positionMs: Long, durationMs: Long, serverId: String?) -> Unit = { _, _, _, _, _ -> },
     onBack: () -> Unit
 ) {
@@ -459,8 +463,15 @@ fun PlayerScreen(
     // Video Zoom Mode State
     var zoomMode by remember { mutableStateOf(VideoZoomMode.FIT) }
 
-    // Quality & Server Auto State (both default to ON for fast stream reception on any server)
-    var videoQualityMode by remember { mutableStateOf(VideoQualityMode.AUTO) }
+    // Quality & Server Auto State (quality is persisted across app restarts)
+    var videoQualityMode by remember(initialVideoQualityMode) {
+        val initial = VideoQualityMode.entries.firstOrNull { it.name == initialVideoQualityMode }
+            ?: VideoQualityMode.AUTO
+        mutableStateOf(initial)
+    }
+    var preferredQualityHeight by remember(initialPreferredQualityHeight) {
+        mutableIntStateOf(initialPreferredQualityHeight)
+    }
     var autoServerEnabled by remember { mutableStateOf(true) }
 
     // Ensure window hardware acceleration is explicitly enabled for smooth video rendering
@@ -513,6 +524,7 @@ fun PlayerScreen(
 
     val playerFocusRequester = remember { FocusRequester() }
     val seekbarFocusRequester = remember { FocusRequester() }
+    val qualityButtonFocusRequester = remember { FocusRequester() }
     val controlsEntryFocusRequester = remember { FocusRequester() }
 
     fun triggerHudBanner(message: String) {
@@ -892,6 +904,7 @@ fun PlayerScreen(
             }
 
             var initialReadyHandled = false
+            var appliedSavedTrackQuality = false
             player.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
                     if (videoSize.width > 0 && videoSize.height > 0) {
@@ -961,6 +974,32 @@ fun PlayerScreen(
                     availableQualityTracks = sortedTracks
                     if (selectedBitrate > 0) {
                         activeVideoBitrateBps = selectedBitrate
+                    }
+
+                    // Restore previously saved exact video quality track height once per stream
+                    val targetHeight = preferredQualityHeight
+                    if (!appliedSavedTrackQuality && targetHeight > 0 && sortedTracks.isNotEmpty()) {
+                        val supported = sortedTracks.filter { it.isSupported && it.height > 0 }
+                        val matched = supported.firstOrNull { it.height == targetHeight }
+                            ?: supported.filter { it.height <= targetHeight }.maxByOrNull { it.height }
+                            ?: supported.minByOrNull { kotlin.math.abs(it.height - targetHeight) }
+                        if (matched != null) {
+                            val group = tracks.groups.getOrNull(matched.groupIndex)
+                            if (group != null && group.type == C.TRACK_TYPE_VIDEO) {
+                                appliedSavedTrackQuality = true
+                                manualQualityTrackId = matched.id
+                                trackSelector.setParameters(
+                                    trackSelector.buildUponParameters()
+                                        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                                        .setMaxVideoBitrate(Int.MAX_VALUE)
+                                        .setForceHighestSupportedBitrate(false)
+                                        .setOverrideForType(
+                                            TrackSelectionOverride(group.mediaTrackGroup, matched.trackIndex)
+                                        )
+                                )
+                            }
+                        }
                     }
 
                     if (foundText != hasEmbeddedSubtitles) {
@@ -1218,7 +1257,10 @@ fun PlayerScreen(
 
     fun applyQualityMode(mode: VideoQualityMode) {
         videoQualityMode = mode
+        preferredQualityHeight = 0
         manualQualityTrackId = null
+        onSaveVideoQualityMode(mode.name)
+        onSavePreferredQualityHeight(0)
         val selector = exoPlayerInstance?.trackSelector as? DefaultTrackSelector
         selector?.setParameters(
             selector.buildUponParameters()
@@ -1227,27 +1269,44 @@ fun PlayerScreen(
                 .setMaxVideoBitrate(Int.MAX_VALUE)
                 .setForceHighestSupportedBitrate(mode.forceHighest)
         )
-        triggerHudBanner("📶 الجودة: ${mode.labelAr}")
+        triggerHudBanner("📶 تم حفظ الجودة: ${mode.labelAr}")
     }
 
     fun applySpecificQualityTrack(track: VideoQualityTrack?) {
         val player = exoPlayerInstance
         val selector = player?.trackSelector as? DefaultTrackSelector
         if (track == null) {
+            videoQualityMode = VideoQualityMode.AUTO
+            preferredQualityHeight = 0
             manualQualityTrackId = null
+            onSaveVideoQualityMode(VideoQualityMode.AUTO.name)
+            onSavePreferredQualityHeight(0)
             selector?.setParameters(
                 selector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-                    .setMaxVideoSize(videoQualityMode.maxWidth, videoQualityMode.maxHeight)
+                    .setMaxVideoSize(VideoQualityMode.AUTO.maxWidth, VideoQualityMode.AUTO.maxHeight)
                     .setMaxVideoBitrate(Int.MAX_VALUE)
-                    .setForceHighestSupportedBitrate(videoQualityMode.forceHighest)
+                    .setForceHighestSupportedBitrate(VideoQualityMode.AUTO.forceHighest)
             )
-            triggerHudBanner("📶 تم تفعيل الجودة التلقائية (Auto ABR)")
+            triggerHudBanner("📶 تم حفظ الجودة التلقائية (Auto ABR)")
             return
         }
         val group = player?.currentTracks?.groups?.getOrNull(track.groupIndex)
         if (group != null && group.type == C.TRACK_TYPE_VIDEO && selector != null) {
             manualQualityTrackId = track.id
+            if (track.height > 0) {
+                preferredQualityHeight = track.height
+                onSavePreferredQualityHeight(track.height)
+            }
+            val mappedMode = when {
+                track.height >= 1400 -> VideoQualityMode.HIGHEST
+                track.height >= 1000 -> VideoQualityMode.HD_1080
+                track.height >= 680 -> VideoQualityMode.HD_720
+                track.height >= 460 -> VideoQualityMode.SD_480
+                else -> videoQualityMode
+            }
+            videoQualityMode = mappedMode
+            onSaveVideoQualityMode(mappedMode.name)
             selector.setParameters(
                 selector.buildUponParameters()
                     .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
@@ -1258,7 +1317,7 @@ fun PlayerScreen(
                         TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex)
                     )
             )
-            triggerHudBanner("📶 تم اختيار الجودة: ${track.tierLabel}")
+            triggerHudBanner("📶 تم حفظ الجودة: ${track.tierLabel}")
         }
     }
 
@@ -2401,6 +2460,7 @@ fun PlayerScreen(
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
+                            .focusRequester(qualityButtonFocusRequester)
                             .onFocusChanged { isQualityFocused = it.isFocused }
                             .border(
                                 1.5.dp,
@@ -2561,6 +2621,11 @@ fun PlayerScreen(
                                                     }
                                                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                                                         seekNativeBy(10_000L)
+                                                        interactionTick++
+                                                        true
+                                                    }
+                                                    KeyEvent.KEYCODE_DPAD_UP -> {
+                                                        runCatching { qualityButtonFocusRequester.requestFocus() }
                                                         interactionTick++
                                                         true
                                                     }

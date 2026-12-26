@@ -90,6 +90,12 @@ class FavoritesStorage(context: Context) {
     private val _hwAccelMode = MutableStateFlow(prefs.getString("hw_accel_mode", "HW_PLUS") ?: "HW_PLUS")
     val hwAccelMode: StateFlow<String> = _hwAccelMode.asStateFlow()
 
+    private val _videoQualityMode = MutableStateFlow(prefs.getString("video_quality_mode", "AUTO") ?: "AUTO")
+    val videoQualityMode: StateFlow<String> = _videoQualityMode.asStateFlow()
+
+    private val _preferredQualityHeight = MutableStateFlow(prefs.getInt("preferred_quality_height", 0))
+    val preferredQualityHeight: StateFlow<Int> = _preferredQualityHeight.asStateFlow()
+
     private val storageExecutor = Executors.newSingleThreadExecutor()
 
     init {
@@ -275,5 +281,15 @@ class FavoritesStorage(context: Context) {
     fun setHwAccelMode(modeName: String) {
         _hwAccelMode.value = modeName
         prefs.edit().putString("hw_accel_mode", modeName).apply()
+    }
+
+    fun setVideoQualityMode(modeName: String) {
+        _videoQualityMode.value = modeName
+        prefs.edit().putString("video_quality_mode", modeName).apply()
+    }
+
+    fun setPreferredQualityHeight(height: Int) {
+        _preferredQualityHeight.value = height
+        prefs.edit().putInt("preferred_quality_height", height).apply()
     }
 }
