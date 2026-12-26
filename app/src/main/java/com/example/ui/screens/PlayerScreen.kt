@@ -317,10 +317,13 @@ fun PlayerScreen(
         mutableIntStateOf(startIndex)
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
-    val isXpassServer = customStreamUrl.isNullOrBlank() && currentServer.id == "xpass"
+    val isVidlyServer = customStreamUrl.isNullOrBlank() && currentServer.id == "vidly"
 
     var season by remember { mutableIntStateOf(initialSeason) }
     var episode by remember { mutableIntStateOf(initialEpisode) }
+    var vidlyUseEmbedFallback by remember(tmdbId, season, episode, currentServer.id, customStreamUrl) {
+        mutableStateOf(false)
+    }
     var showServerPicker by remember { mutableStateOf(false) }
     var showExtractorInfo by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
@@ -388,8 +391,6 @@ fun PlayerScreen(
 
     // Automatic Server Failover State
     var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
-    var xpassRetryCount by remember(tmdbId, season, episode, currentServer.id, customStreamUrl) { mutableIntStateOf(0) }
-    var xpassResumePosMs by remember(tmdbId, season, episode, currentServer.id, customStreamUrl) { mutableLongStateOf(0L) }
     var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
 
     // Mandatory Arabic Subtitles State
@@ -434,9 +435,15 @@ fun PlayerScreen(
         showRemoteBanner = true
     }
 
-    val activeUrl = remember(customStreamUrl, currentServer, tmdbId, season, episode, isTv) {
+    val activeUrl = remember(customStreamUrl, currentServer, tmdbId, season, episode, isTv, vidlyUseEmbedFallback) {
         if (!customStreamUrl.isNullOrBlank()) {
             customStreamUrl
+        } else if (currentServer.id == "vidly" && vidlyUseEmbedFallback) {
+            if (isTv) {
+                "https://vidly.pro/embed/tv/$tmdbId/$season/$episode"
+            } else {
+                "https://vidly.pro/embed/movie/$tmdbId"
+            }
         } else {
             currentServer.getStreamUrl(tmdbId, season, episode, isTv)
         }
@@ -546,32 +553,25 @@ fun PlayerScreen(
                 delay(2_500L)
                 elapsedMs += 2_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
+                    if (isVidlyServer && !vidlyUseEmbedFallback && elapsedMs >= 10_000L) {
+                        vidlyUseEmbedFallback = true
+                        triggerHudBanner("🔄 جاري تجربة المسار البديل لسيرفر Vidly Pro...")
+                        break
+                    }
                     if (customStreamUrl.isNullOrBlank() && elapsedMs >= 20_000L) {
-                        if (isXpassServer) {
-                            if (elapsedMs == 20_000L) {
-                                triggerHudBanner("🔒 سيرفر XPass مثبّت — جاري إعادة محاولة تحميل البث...")
-                                webViewInstance?.let { wv ->
-                                    if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-                                        lastLoadedWebUrl = activeUrl
-                                        wv.loadUrl(activeUrl, mapOf("Referer" to activeUrl))
-                                    }
-                                }
-                            }
-                        } else {
-                            val total = orderedServers.size
-                            if (autoSwitchAttempts < total - 1) {
-                                autoSwitchAttempts += 1
-                                val nextIdx = (serverIndex + 1) % total
-                                val nextServer = orderedServers[nextIdx]
-                                serverIndex = nextIdx
-                                isLoading = true
-                                hasBridgeTime = false
-                                webFallbackRevealed = false
-                                triggerHudBanner("🔄 لم يعمل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
-                                break
-                            } else if (elapsedMs == 20_000L) {
-                                triggerHudBanner("⚠️ تعذر التشغيل على جميع السيرفرات، جرّب إعادة المحاولة")
-                            }
+                        val total = orderedServers.size
+                        if (autoSwitchAttempts < total - 1) {
+                            autoSwitchAttempts += 1
+                            val nextIdx = (serverIndex + 1) % total
+                            val nextServer = orderedServers[nextIdx]
+                            serverIndex = nextIdx
+                            isLoading = true
+                            hasBridgeTime = false
+                            webFallbackRevealed = false
+                            triggerHudBanner("🔄 لم يعمل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
+                            break
+                        } else if (elapsedMs == 20_000L) {
+                            triggerHudBanner("⚠️ تعذر التشغيل على جميع السيرفرات، جرّب إعادة المحاولة")
                         }
                     }
                     webViewInstance?.evaluateJavascript(
@@ -603,12 +603,10 @@ fun PlayerScreen(
     LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
-            // Preserve exact playback position when seamlessly switching Hardware Acceleration mode or refreshing XPass link
+            // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
             val existingPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: 0L
             if (activePlayerStreamUrl == stream.streamUrl && existingPos >= 3_000L) {
                 pendingModeSwitchPosMs = existingPos
-            } else if (isXpassServer && xpassResumePosMs >= 3_000L) {
-                pendingModeSwitchPosMs = xpassResumePosMs
             } else if (activePlayerStreamUrl != stream.streamUrl) {
                 pendingModeSwitchPosMs = 0L
             }
@@ -618,13 +616,20 @@ fun PlayerScreen(
             webFallbackRevealed = false
             nativeIsBuffering = true
 
-            // Silence and fully pause background WebView once stream is handed off to Native Built-in Player
-            pauseBackgroundWebView(webViewInstance)
+            // Keep Vidly WebView timers/observers warm until ExoPlayer hits STATE_READY so master playlists
+            // aren't cut off mid-handshake; mute WebView videos immediately to prevent audio overlap.
+            if (isVidlyServer) {
+                webViewInstance?.evaluateJavascript(
+                    "document.querySelectorAll('video').forEach(function(v){ v.muted = true; });",
+                    null
+                )
+            } else {
+                pauseBackgroundWebView(webViewInstance)
+            }
 
             // Release previous player and build fresh ExoPlayer reusing shared OkHttp connection pool
             exoPlayerInstance?.release()
 
-            // Forward WebView session cookies so servers validating cookies/tokens (e.g. XPass) don't drop mid-playback
             val cookieHeader = runCatching {
                 val cm = CookieManager.getInstance()
                 listOf(stream.streamUrl, stream.referer, activeUrl)
@@ -640,6 +645,7 @@ fun PlayerScreen(
             val headers = buildMap {
                 put("Referer", stream.referer)
                 put("User-Agent", stream.userAgent)
+                put("Accept", "*/*")
                 if (!stream.origin.isNullOrBlank()) {
                     put("Origin", stream.origin)
                 }
@@ -823,7 +829,7 @@ fun PlayerScreen(
                             // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
                             pauseBackgroundWebView(
                                 webViewInstance,
-                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isXpassServer
+                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isVidlyServer
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -840,7 +846,6 @@ fun PlayerScreen(
                             playbackPosMs = targetPos
                             hasAppliedInitialSeek = true
                             pendingModeSwitchPosMs = 0L
-                            xpassResumePosMs = 0L
                             player.playWhenReady = true
                             player.play()
                             initialReadyHandled = true
@@ -875,36 +880,6 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    val failedPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
-                    if (isXpassServer) {
-                        // Lock XPass: never leave XPass or close playback; refresh stream link and resume
-                        exoPlayerInstance?.stop()
-                        if (failedPos >= 3_000L) {
-                            xpassResumePosMs = failedPos
-                        }
-                        isUsingNativePlayer = false
-                        nativePlaybackStarted = false
-                        webFallbackRevealed = false
-                        nativeIsBuffering = false
-                        showBufferingOverlay = false
-                        sniffedStream = null
-                        val wv = webViewInstance
-                        resumeBackgroundWebView(wv)
-                        if (xpassRetryCount < 3) {
-                            xpassRetryCount += 1
-                            isLoading = true
-                            if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-                                lastLoadedWebUrl = activeUrl
-                                wv?.loadUrl(activeUrl, mapOf("Referer" to activeUrl))
-                            }
-                            triggerHudBanner("🔒 سيرفر XPass مثبّت — جاري تحديث الرابط ($xpassRetryCount/3) والمتابعة...")
-                        } else {
-                            isLoading = false
-                            triggerHudBanner("🔒 سيرفر XPass مثبّت — توقف البث، اختر إعادة التحميل أو بدّل السيرفر يدوياً")
-                        }
-                        return
-                    }
-
                     // Keep raw web page hidden behind a solid black screen and automatically advance to next server
                     isUsingNativePlayer = false
                     nativePlaybackStarted = false
@@ -916,6 +891,13 @@ fun PlayerScreen(
                     val wv = webViewInstance
                     val needsManualReload = backgroundWebViewBlanked[0]
                     resumeBackgroundWebView(wv)
+                    if (isVidlyServer && !vidlyUseEmbedFallback) {
+                        exoPlayerInstance?.stop()
+                        vidlyUseEmbedFallback = true
+                        hasBridgeTime = false
+                        triggerHudBanner("🔄 جاري تجربة المسار البديل لسيرفر Vidly Pro...")
+                        return
+                    }
                     val total = orderedServers.size
                     if (customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
                         autoSwitchAttempts += 1
@@ -947,14 +929,6 @@ fun PlayerScreen(
         } else if (!preferBuiltInPlayer) {
             preferBuiltInPlayer = true
             webFallbackRevealed = false
-        }
-    }
-
-    // Reset XPass retry counter only once playback runs stably for 15 seconds
-    LaunchedEffect(isXpassServer, isUsingNativePlayer, isVideoPlaying) {
-        if (isXpassServer && isUsingNativePlayer && isVideoPlaying && xpassRetryCount > 0) {
-            delay(15_000L)
-            xpassRetryCount = 0
         }
     }
 
@@ -1032,10 +1006,6 @@ fun PlayerScreen(
     }
 
     fun switchServer(delta: Int) {
-        if (isXpassServer) {
-            triggerHudBanner("🔒 سيرفر XPass مثبّت — افتح قائمة السيرفرات لتغييره يدوياً")
-            return
-        }
         val total = orderedServers.size
         val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
         if (tmdbId > 0 && currentPos >= 3_000L) {
@@ -1578,13 +1548,8 @@ fun PlayerScreen(
                                     view?.destroy()
                                 }
                                 if (!isUsingNativePlayer) {
-                                    if (isXpassServer) {
-                                        isLoading = false
-                                        triggerHudBanner("🔒 توقف محرك الويب في XPass — السيرفر مثبّت ولن يتم الانتقال لغيره")
-                                    } else {
-                                        switchServer(1)
-                                        triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
-                                    }
+                                    switchServer(1)
+                                    triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
                                 }
                             }
                             return true
@@ -1602,7 +1567,9 @@ fun PlayerScreen(
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
                             // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs before native playback locks in
-                            if (preferBuiltInPlayer && !nativePlaybackStarted && NativeStreamSniffer.isDirectMediaUrl(reqUrl)) {
+                            if (preferBuiltInPlayer && !nativePlaybackStarted &&
+                                NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)
+                            ) {
                                 val current = sniffedStream
                                 val canUpgrade = current == null || (
                                     !isUsingNativePlayer &&
@@ -2659,11 +2626,7 @@ fun PlayerScreen(
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = if (isXpassServer) {
-                                            "السيرفرات: 🔒 ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})"
-                                        } else {
-                                            "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})"
-                                        },
+                                        text = "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})",
                                         color = if (isServersBoxFocused) Color.White else TextWhite,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
@@ -2725,9 +2688,6 @@ fun PlayerScreen(
                 favoriteServerId = favoriteServerId,
                 onSelectServer = { server ->
                     serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
-                    autoSwitchAttempts = 0
-                    xpassRetryCount = 0
-                    xpassResumePosMs = 0L
                     isLoading = true
                     hasBridgeTime = false
                     isUsingNativePlayer = false

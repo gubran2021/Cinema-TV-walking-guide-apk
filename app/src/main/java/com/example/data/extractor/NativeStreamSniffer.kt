@@ -22,8 +22,13 @@ object NativeStreamSniffer {
     )
 
     private val IGNORED_EXTENSIONS = listOf(
-        ".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
-        ".woff", ".woff2", ".ttf", ".ico", ".vtt", ".srt", ".ts", ".m4s", ".json"
+        ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
+        ".woff", ".woff2", ".ttf", ".ico", ".vtt", ".srt", ".ass", ".ts", ".m4s",
+        ".json", ".xml", ".html", ".htm", ".wasm", ".map"
+    )
+
+    private val NON_MEDIA_URL_HINTS = listOf(
+        "/api/", "/graphql", "subtitle", "captions", "thumb", "poster", "sprite"
     )
 
     fun isDirectMediaUrl(url: String): Boolean {
@@ -34,15 +39,44 @@ object NativeStreamSniffer {
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
 
-        return lower.contains(".m3u8") ||
+        val hasExplicitMediaExt = lower.contains(".m3u8") ||
             lower.contains(".mpd") ||
             lower.contains(".mp4") ||
             lower.contains(".mkv") ||
             lower.contains(".webm") ||
-            lower.contains("mime=video") ||
             lower.contains("/master.txt") ||
-            lower.contains("/playlist") ||
-            lower.contains("format=hls")
+            lower.contains("format=hls") ||
+            lower.contains("mime=video")
+        if (hasExplicitMediaExt) return true
+
+        // Only treat generic /playlist paths as media if they don't look like JSON/API or subtitle endpoints
+        if (lower.contains("/playlist")) {
+            return NON_MEDIA_URL_HINTS.none { lower.contains(it) }
+        }
+        return false
+    }
+
+    fun shouldSniffRequest(
+        url: String,
+        method: String?,
+        requestHeaders: Map<String, String>?
+    ): Boolean {
+        if (!method.isNullOrBlank() && !method.equals("GET", ignoreCase = true)) {
+            return false
+        }
+        val accept = requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+            ?.value
+            ?.lowercase()
+            ?: ""
+        if (accept.contains("application/json") ||
+            accept.contains("text/html") ||
+            accept.contains("text/css") ||
+            accept.contains("javascript")
+        ) {
+            return false
+        }
+        return isDirectMediaUrl(url)
     }
 
     @OptIn(UnstableApi::class)
@@ -94,21 +128,29 @@ object NativeStreamSniffer {
         val referer = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
             ?.value
+            ?.takeIf { it.isNotBlank() }
             ?: pageUrl
 
         val origin = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
             ?.value
+            ?.takeIf { it.isNotBlank() }
             ?: runCatching {
                 val uri = Uri.parse(referer)
                 if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}" else null
             }.getOrNull()
 
+        val effectiveUa = requestHeaders?.entries
+            ?.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?.takeIf { it.isNotBlank() }
+            ?: userAgent
+
         return SniffedStream(
             streamUrl = streamUrl,
             referer = referer,
             origin = origin,
-            userAgent = userAgent,
+            userAgent = effectiveUa,
             mimeType = detectMimeType(streamUrl)
         )
     }
