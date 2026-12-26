@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -92,6 +93,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -185,6 +187,44 @@ private const val WEB_TV_USER_AGENT =
 
 private const val STANDARD_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+
+private fun buildVidlyIframeHtml(streamUrl: String): String {
+    val safeUrl = streamUrl.replace("\"", "&quot;")
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <style>
+            html, body {
+              margin: 0;
+              padding: 0;
+              width: 100%;
+              height: 100%;
+              overflow: hidden;
+              background: #000000;
+            }
+            iframe {
+              border: 0;
+              width: 100%;
+              height: 100%;
+              display: block;
+            }
+          </style>
+        </head>
+        <body>
+          <iframe
+            src="$safeUrl"
+            width="100%"
+            height="100%"
+            frameborder="0"
+            allowfullscreen
+            allow="autoplay; encrypted-media; picture-in-picture"
+          ></iframe>
+        </body>
+        </html>
+    """.trimIndent()
+}
 
 private class PlayerJsBridge(
     private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit
@@ -318,12 +358,10 @@ fun PlayerScreen(
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
     val isVidlyServer = customStreamUrl.isNullOrBlank() && currentServer.id == "vidly"
+    val latestIsVidly by rememberUpdatedState(isVidlyServer)
 
     var season by remember { mutableIntStateOf(initialSeason) }
     var episode by remember { mutableIntStateOf(initialEpisode) }
-    var vidlyUseEmbedFallback by remember(tmdbId, season, episode, currentServer.id, customStreamUrl) {
-        mutableStateOf(false)
-    }
     var showServerPicker by remember { mutableStateOf(false) }
     var showExtractorInfo by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
@@ -435,17 +473,26 @@ fun PlayerScreen(
         showRemoteBanner = true
     }
 
-    val activeUrl = remember(customStreamUrl, currentServer, tmdbId, season, episode, isTv, vidlyUseEmbedFallback) {
+    val activeUrl = remember(customStreamUrl, currentServer, tmdbId, season, episode, isTv) {
         if (!customStreamUrl.isNullOrBlank()) {
             customStreamUrl
-        } else if (currentServer.id == "vidly" && vidlyUseEmbedFallback) {
-            if (isTv) {
-                "https://vidly.pro/embed/tv/$tmdbId/$season/$episode"
-            } else {
-                "https://vidly.pro/embed/movie/$tmdbId"
-            }
         } else {
             currentServer.getStreamUrl(tmdbId, season, episode, isTv)
+        }
+    }
+
+    fun loadUrlInWebView(wv: WebView, url: String) {
+        lastLoadedWebUrl = url
+        if (currentServer.id == "vidly" && customStreamUrl.isNullOrBlank()) {
+            wv.loadDataWithBaseURL(
+                "https://vidly.pro/",
+                buildVidlyIframeHtml(url),
+                "text/html",
+                "UTF-8",
+                null
+            )
+        } else {
+            wv.loadUrl(url, mapOf("Referer" to url))
         }
     }
 
@@ -538,9 +585,7 @@ fun PlayerScreen(
             sniffedStream = null
             webViewInstance?.let { wv ->
                 resumeBackgroundWebView(wv)
-                lastLoadedWebUrl = activeUrl
-                val headers = mapOf("Referer" to activeUrl)
-                wv.loadUrl(activeUrl, headers)
+                loadUrlInWebView(wv, activeUrl)
             }
         }
     }
@@ -553,11 +598,6 @@ fun PlayerScreen(
                 delay(2_500L)
                 elapsedMs += 2_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    if (isVidlyServer && !vidlyUseEmbedFallback && elapsedMs >= 10_000L) {
-                        vidlyUseEmbedFallback = true
-                        triggerHudBanner("🔄 جاري تجربة المسار البديل لسيرفر Vidly Pro...")
-                        break
-                    }
                     if (customStreamUrl.isNullOrBlank() && elapsedMs >= 20_000L) {
                         val total = orderedServers.size
                         if (autoSwitchAttempts < total - 1) {
@@ -891,13 +931,6 @@ fun PlayerScreen(
                     val wv = webViewInstance
                     val needsManualReload = backgroundWebViewBlanked[0]
                     resumeBackgroundWebView(wv)
-                    if (isVidlyServer && !vidlyUseEmbedFallback) {
-                        exoPlayerInstance?.stop()
-                        vidlyUseEmbedFallback = true
-                        hasBridgeTime = false
-                        triggerHudBanner("🔄 جاري تجربة المسار البديل لسيرفر Vidly Pro...")
-                        return
-                    }
                     val total = orderedServers.size
                     if (customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
                         autoSwitchAttempts += 1
@@ -908,8 +941,7 @@ fun PlayerScreen(
                         triggerHudBanner("🔄 فشل السيرفر — انتقال تلقائي إلى: ${nextServer.name}")
                     } else {
                         if (needsManualReload && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-                            lastLoadedWebUrl = activeUrl
-                            wv?.loadUrl(activeUrl, mapOf("Referer" to activeUrl))
+                            wv?.let { loadUrlInWebView(it, activeUrl) }
                         } else {
                             wv?.evaluateJavascript(
                                 "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
@@ -1470,7 +1502,7 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (always hidden behind solid black screen while forcing autoplay & extracting stream for built-in ExoPlayer)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -1531,6 +1563,19 @@ fun PlayerScreen(
 
                         override fun onHideCustomView() {
                             customView = null
+                        }
+
+                        override fun onPermissionRequest(request: PermissionRequest?) {
+                            if (latestIsVidly && request != null) {
+                                val protectedMedia = request.resources.filter {
+                                    it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
+                                }
+                                if (protectedMedia.isNotEmpty()) {
+                                    request.grant(protectedMedia.toTypedArray())
+                                    return
+                                }
+                            }
+                            request?.deny()
                         }
 
                         override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -1602,6 +1647,62 @@ fun PlayerScreen(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             if (isUsingNativePlayer) {
                                 pauseBackgroundWebView(view)
+                                return
+                            }
+                            if (latestIsVidly) {
+                                runCatching { CookieManager.getInstance().flush() }
+                                // Same-origin iframe wrapper: nudge playback without hiding inner iframe/video with CSS
+                                // so Vidly Pro initializes normally and triggers the real media request for ExoPlayer.
+                                view?.evaluateJavascript(
+                                    """
+                                    (function() {
+                                        window.open = function() { return null; };
+                                        window.__cinemaNativeActive = false;
+                                        function nudgeDoc(doc) {
+                                            if (!doc || window.__cinemaNativeActive) return;
+                                            doc.querySelectorAll('video').forEach(function(v) {
+                                                try {
+                                                    v.autoplay = true;
+                                                    v.playsInline = true;
+                                                    v.muted = true;
+                                                    if (v.paused) {
+                                                        var p = v.play();
+                                                        if (p && typeof p.catch === 'function') p.catch(function(){});
+                                                    }
+                                                } catch (_) {}
+                                            });
+                                            var playSelectors = [
+                                                '.play-btn', '.jw-display-icon-container',
+                                                '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
+                                                'button.vjs-big-play-button', '#play-button',
+                                                '.plyr__control--overlaid', '[data-plyr="play"]'
+                                            ];
+                                            playSelectors.forEach(function(sel) {
+                                                doc.querySelectorAll(sel).forEach(function(b) {
+                                                    try { b.click(); } catch (_) {}
+                                                });
+                                            });
+                                        }
+                                        function nudgeAll() {
+                                            if (window.__cinemaNativeActive) return;
+                                            nudgeDoc(document);
+                                            document.querySelectorAll('iframe').forEach(function(fr) {
+                                                try {
+                                                    if (fr.contentDocument) nudgeDoc(fr.contentDocument);
+                                                } catch (_) {}
+                                            });
+                                        }
+                                        window.__cinemaForceAutoPlay = nudgeAll;
+                                        nudgeAll();
+                                        setTimeout(nudgeAll, 800);
+                                        setTimeout(nudgeAll, 2000);
+                                        if (!window.__cinemaAutoPlayLoop) {
+                                            window.__cinemaAutoPlayLoop = setInterval(nudgeAll, 1500);
+                                        }
+                                    })();
+                                    """.trimIndent(),
+                                    null
+                                )
                                 return
                             }
                             if (!preferBuiltInPlayer || webFallbackRevealed) {
@@ -1762,9 +1863,7 @@ fun PlayerScreen(
                     }
 
                     if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-                        val headers = mapOf("Referer" to activeUrl)
-                        lastLoadedWebUrl = activeUrl
-                        loadUrl(activeUrl, headers)
+                        loadUrlInWebView(this, activeUrl)
                     }
                     webViewInstance = this
                 }
@@ -1777,9 +1876,7 @@ fun PlayerScreen(
                 if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     backgroundWebViewBlanked[0] = false
-                    lastLoadedWebUrl = activeUrl
-                    val headers = mapOf("Referer" to activeUrl)
-                    wv.loadUrl(activeUrl, headers)
+                    loadUrlInWebView(wv, activeUrl)
                 }
             }
         )
@@ -2399,9 +2496,7 @@ fun PlayerScreen(
                                     } else {
                                         isLoading = true
                                         sniffedStream = null
-                                        lastLoadedWebUrl = activeUrl
-                                        val headers = mapOf("Referer" to activeUrl)
-                                        webViewInstance?.loadUrl(activeUrl, headers)
+                                        webViewInstance?.let { loadUrlInWebView(it, activeUrl) }
                                     }
                                 },
                                 shape = RoundedCornerShape(8.dp),
