@@ -25,8 +25,8 @@ data class StreamServer(
                 id = "vidy",
                 name = "Vidy Server (سيرفر 1)",
                 description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
-                movieUrlPattern = "https://www.vidy.st/movie/{id}",
-                tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
+                movieUrlPattern = "https://vidy.st/movie/{id}",
+                tvUrlPattern = "https://vidy.st/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidup",

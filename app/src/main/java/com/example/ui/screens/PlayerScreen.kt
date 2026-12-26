@@ -192,8 +192,31 @@ private fun isVidlyProUrl(url: String): Boolean {
     return url.contains("vidly.pro/", ignoreCase = true)
 }
 
-private fun buildVidlyIframeHtml(streamUrl: String): String {
+private fun isVidyStUrl(url: String): Boolean {
+    return url.contains("vidy.st/", ignoreCase = true)
+}
+
+private fun isIframeWrapperUrl(url: String): Boolean {
+    return isVidlyProUrl(url) || isVidyStUrl(url)
+}
+
+private fun getIframeBaseUrl(url: String): String {
+    return when {
+        isVidyStUrl(url) -> "https://vidy.st/"
+        else -> "https://vidly.pro/"
+    }
+}
+
+private fun getIframeAllowAttr(url: String): String {
+    return when {
+        isVidyStUrl(url) -> "encrypted-media; autoplay *; fullscreen *"
+        else -> "autoplay; encrypted-media; picture-in-picture"
+    }
+}
+
+private fun buildEmbedIframeHtml(streamUrl: String): String {
     val safeUrl = streamUrl.replace("\"", "&quot;")
+    val allowAttr = getIframeAllowAttr(streamUrl)
     return """
         <!DOCTYPE html>
         <html>
@@ -223,7 +246,7 @@ private fun buildVidlyIframeHtml(streamUrl: String): String {
             height="100%"
             frameborder="0"
             allowfullscreen
-            allow="autoplay; encrypted-media; picture-in-picture"
+            allow="$allowAttr"
           ></iframe>
         </body>
         </html>
@@ -361,12 +384,12 @@ fun PlayerScreen(
         mutableIntStateOf(startIndex)
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
-    val isVidlyServer = if (!customStreamUrl.isNullOrBlank()) {
-        isVidlyProUrl(customStreamUrl)
+    val isIframeServer = if (!customStreamUrl.isNullOrBlank()) {
+        isIframeWrapperUrl(customStreamUrl)
     } else {
-        currentServer.id == "vidly"
+        currentServer.id == "vidly" || currentServer.id == "vidy"
     }
-    val latestIsVidly by rememberUpdatedState(isVidlyServer)
+    val latestIsIframeServer by rememberUpdatedState(isIframeServer)
 
     var season by remember { mutableIntStateOf(initialSeason) }
     var episode by remember { mutableIntStateOf(initialEpisode) }
@@ -491,10 +514,10 @@ fun PlayerScreen(
 
     fun loadUrlInWebView(wv: WebView, url: String) {
         lastLoadedWebUrl = url
-        if (isVidlyProUrl(url)) {
+        if (isIframeWrapperUrl(url)) {
             wv.loadDataWithBaseURL(
-                "https://vidly.pro/",
-                buildVidlyIframeHtml(url),
+                getIframeBaseUrl(url),
+                buildEmbedIframeHtml(url),
                 "text/html",
                 "UTF-8",
                 null
@@ -664,9 +687,9 @@ fun PlayerScreen(
             webFallbackRevealed = false
             nativeIsBuffering = true
 
-            // Keep Vidly WebView timers/observers warm until ExoPlayer hits STATE_READY so master playlists
+            // Keep iframe-wrapped WebView timers/observers warm until ExoPlayer hits STATE_READY so master playlists
             // aren't cut off mid-handshake; mute WebView videos immediately to prevent audio overlap.
-            if (isVidlyServer) {
+            if (isIframeServer) {
                 webViewInstance?.evaluateJavascript(
                     "document.querySelectorAll('video').forEach(function(v){ v.muted = true; });",
                     null
@@ -877,7 +900,7 @@ fun PlayerScreen(
                             // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
                             pauseBackgroundWebView(
                                 webViewInstance,
-                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isVidlyServer
+                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isIframeServer
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -1510,7 +1533,7 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro & Vidy while sniffing stream into ExoPlayer)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -1574,7 +1597,7 @@ fun PlayerScreen(
                         }
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
-                            if (latestIsVidly && request != null) {
+                            if (latestIsIframeServer && request != null) {
                                 val protectedMedia = request.resources.filter {
                                     it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                                 }
@@ -1657,10 +1680,10 @@ fun PlayerScreen(
                                 pauseBackgroundWebView(view)
                                 return
                             }
-                            if (latestIsVidly) {
+                            if (latestIsIframeServer) {
                                 runCatching { CookieManager.getInstance().flush() }
                                 // Same-origin iframe wrapper: nudge playback without hiding inner iframe/video with CSS
-                                // so Vidly Pro initializes normally and triggers the real media request for ExoPlayer.
+                                // so Vidly Pro / Vidy initializes normally and triggers the real media request for ExoPlayer.
                                 view?.evaluateJavascript(
                                     """
                                     (function() {
