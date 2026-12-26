@@ -43,11 +43,11 @@ data class StreamServer(
                 tvUrlPattern = "https://player.vidfast.vc/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "vidqueen",
-                name = "VidQueen Server (سيرفر 4)",
-                description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
-                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}",
-                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}"
+                id = "vidly",
+                name = "Vidly Pro (سيرفر 4)",
+                description = "سيرفر احترافي سريع يدعم الأفلام والمسلسلات والأنمي",
+                movieUrlPattern = "https://vidly.pro/movie/{id}",
+                tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidlink",
@@ -85,11 +85,11 @@ data class StreamServer(
                 tvUrlPattern = "https://play.xpass.top/e/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "vidly",
-                name = "Vidly Pro (سيرفر 10)",
-                description = "سيرفر احترافي سريع يدعم الأفلام والمسلسلات والأنمي",
-                movieUrlPattern = "https://vidly.pro/movie/{id}",
-                tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
+                id = "vidqueen",
+                name = "VidQueen Server (سيرفر 10)",
+                description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
+                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}",
+                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "movenerds",

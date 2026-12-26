@@ -188,6 +188,10 @@ private const val WEB_TV_USER_AGENT =
 private const val STANDARD_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+private fun isVidlyProUrl(url: String): Boolean {
+    return url.contains("vidly.pro/", ignoreCase = true)
+}
+
 private fun buildVidlyIframeHtml(streamUrl: String): String {
     val safeUrl = streamUrl.replace("\"", "&quot;")
     return """
@@ -357,7 +361,11 @@ fun PlayerScreen(
         mutableIntStateOf(startIndex)
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
-    val isVidlyServer = customStreamUrl.isNullOrBlank() && currentServer.id == "vidly"
+    val isVidlyServer = if (!customStreamUrl.isNullOrBlank()) {
+        isVidlyProUrl(customStreamUrl)
+    } else {
+        currentServer.id == "vidly"
+    }
     val latestIsVidly by rememberUpdatedState(isVidlyServer)
 
     var season by remember { mutableIntStateOf(initialSeason) }
@@ -483,7 +491,7 @@ fun PlayerScreen(
 
     fun loadUrlInWebView(wv: WebView, url: String) {
         lastLoadedWebUrl = url
-        if (currentServer.id == "vidly" && customStreamUrl.isNullOrBlank()) {
+        if (isVidlyProUrl(url)) {
             wv.loadDataWithBaseURL(
                 "https://vidly.pro/",
                 buildVidlyIframeHtml(url),
