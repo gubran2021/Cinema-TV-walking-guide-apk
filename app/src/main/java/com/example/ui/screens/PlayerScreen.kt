@@ -293,7 +293,7 @@ private val INNER_SERVER_SCANNER_JS = """
         try { if (fr.contentDocument) scanDoc(fr.contentDocument); } catch (_) {}
     });
 
-    window.__cinemaClickInnerServer = function(targetId) {
+    window.__cinemaClickInnerServer = function(targetId, targetLabel) {
         var el = window.__cinemaInnerServerMap && window.__cinemaInnerServerMap[targetId];
         if (!el) {
             el = document.querySelector('[data-cinema-srv-id="' + targetId + '"]');
@@ -306,6 +306,30 @@ private val INNER_SERVER_SCANNER_JS = """
                     }
                 } catch (_) {}
             });
+        }
+        if (!el && targetLabel) {
+            var wanted = targetLabel.replace(/\s+/g, ' ').trim().toLowerCase();
+            function findByLabel(doc) {
+                if (!doc || el) return;
+                var nodes = [];
+                try {
+                    nodes = doc.querySelectorAll('[data-server], [data-source], [data-mirror], [data-embed], [data-provider], [data-hash], .server-item, .server-btn, [role="tab"], button, [role="button"], li');
+                } catch (_) { return; }
+                for (var i = 0; i < nodes.length; i++) {
+                    var n = nodes[i];
+                    var txt = (n.innerText || n.textContent || n.getAttribute('title') || n.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().toLowerCase();
+                    if (txt && txt === wanted) {
+                        el = n;
+                        return;
+                    }
+                }
+            }
+            findByLabel(document);
+            if (!el) {
+                document.querySelectorAll('iframe').forEach(function(fr) {
+                    try { if (!el && fr.contentDocument) findByLabel(fr.contentDocument); } catch (_) {}
+                });
+            }
         }
         if (el) {
             try { el.scrollIntoView({ block: 'nearest' }); } catch (_) {}
@@ -570,6 +594,8 @@ fun PlayerScreen(
     var pageSubServers by remember { mutableStateOf<List<PageSubServer>>(emptyList()) }
     var activePageSubServerId by remember { mutableStateOf<String?>(null) }
     var pendingSubServerClickId by remember { mutableStateOf<String?>(null) }
+    var pendingSubServerClickLabel by remember { mutableStateOf<String?>(null) }
+    var innerSourceSelectionActive by remember { mutableStateOf(false) }
 
     // Ensure window hardware acceleration is explicitly enabled for smooth video rendering
     LaunchedEffect(context) {
@@ -727,6 +753,8 @@ fun PlayerScreen(
         pageSubServers = emptyList()
         activePageSubServerId = null
         pendingSubServerClickId = null
+        pendingSubServerClickLabel = null
+        innerSourceSelectionActive = false
         activeOnlineCueText = null
         hasEmbeddedSubtitles = false
         embeddedSubtitleLang = null
@@ -752,14 +780,20 @@ fun PlayerScreen(
     }
 
     // Keep background web player permanently hidden behind a solid black screen, retry autoplay (including same-origin iframes), and auto-switch server fast if current server doesn't start
-    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, autoServerEnabled) {
+    LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, autoServerEnabled, innerSourceSelectionActive) {
         if (!isUsingNativePlayer) {
             var elapsedMs = 0L
             while (!isUsingNativePlayer && sniffedStream == null) {
                 delay(1_500L)
                 elapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    if (autoServerEnabled && customStreamUrl.isNullOrBlank() && elapsedMs >= 12_000L) {
+                    if (innerSourceSelectionActive) {
+                        if (elapsedMs == 15_000L) {
+                            isLoading = false
+                            showControls = true
+                            triggerHudBanner("⚠️ لم يُرسل هذا السيرفر الداخلي بثاً بعد — جرّب مصدراً داخلياً آخر أو بدّل السيرفر")
+                        }
+                    } else if (autoServerEnabled && customStreamUrl.isNullOrBlank() && elapsedMs >= 12_000L) {
                         val total = orderedServers.size
                         if (autoSwitchAttempts < total - 1) {
                             autoSwitchAttempts += 1
@@ -809,25 +843,31 @@ fun PlayerScreen(
     }
 
     // Watchdog: if ExoPlayer received a stream URL but stays stuck buffering without reaching STATE_READY, auto-switch server
-    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled) {
+    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, innerSourceSelectionActive) {
         if (isUsingNativePlayer && !nativePlaybackStarted && !activePlayerStreamUrl.isNullOrBlank() && autoServerEnabled && customStreamUrl.isNullOrBlank()) {
             delay(14_000L)
             if (isUsingNativePlayer && !nativePlaybackStarted) {
-                val total = orderedServers.size
-                if (autoSwitchAttempts < total - 1) {
-                    exoPlayerInstance?.stop()
-                    isUsingNativePlayer = false
-                    nativeIsBuffering = false
-                    showBufferingOverlay = false
-                    sniffedStream = null
-                    autoSwitchAttempts += 1
-                    val nextIdx = (serverIndex + 1) % total
-                    val nextServer = orderedServers[nextIdx]
-                    serverIndex = nextIdx
-                    isLoading = true
-                    hasBridgeTime = false
-                    resumeBackgroundWebView(webViewInstance)
-                    triggerHudBanner("🔄 تأخر استجابة البث — انتقال تلقائي إلى: ${nextServer.name}")
+                if (innerSourceSelectionActive) {
+                    isLoading = false
+                    showControls = true
+                    triggerHudBanner("⚠️ تأخرت استجابة هذا المصدر الداخلي — يمكنك اختيار مصدر داخلي آخر")
+                } else {
+                    val total = orderedServers.size
+                    if (autoSwitchAttempts < total - 1) {
+                        exoPlayerInstance?.stop()
+                        isUsingNativePlayer = false
+                        nativeIsBuffering = false
+                        showBufferingOverlay = false
+                        sniffedStream = null
+                        autoSwitchAttempts += 1
+                        val nextIdx = (serverIndex + 1) % total
+                        val nextServer = orderedServers[nextIdx]
+                        serverIndex = nextIdx
+                        isLoading = true
+                        hasBridgeTime = false
+                        resumeBackgroundWebView(webViewInstance)
+                        triggerHudBanner("🔄 تأخر استجابة البث — انتقال تلقائي إلى: ${nextServer.name}")
+                    }
                 }
             }
         }
@@ -1158,16 +1198,23 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    // Keep raw web page hidden behind a solid black screen and automatically advance to next server
+                    // Keep raw web page hidden behind a solid black screen
                     isUsingNativePlayer = false
                     nativePlaybackStarted = false
                     webFallbackRevealed = false
                     nativeIsBuffering = false
                     showBufferingOverlay = false
-                    isLoading = true
                     sniffedStream = null
                     val wv = webViewInstance
                     val needsManualReload = backgroundWebViewBlanked[0]
+                    if (innerSourceSelectionActive) {
+                        // Stay inside the current server when user explicitly chose an internal source/mirror
+                        isLoading = false
+                        showControls = true
+                        triggerHudBanner("⚠️ تعذر تشغيل هذا المصدر الداخلي — اختر مصدراً آخر من المصادر الداخلية")
+                        return
+                    }
+                    isLoading = true
                     resumeBackgroundWebView(wv)
                     val total = orderedServers.size
                     if (autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
@@ -1334,6 +1381,9 @@ fun PlayerScreen(
 
     fun toggleServerAuto() {
         autoServerEnabled = !autoServerEnabled
+        if (autoServerEnabled) {
+            innerSourceSelectionActive = false
+        }
         triggerHudBanner(
             if (autoServerEnabled) {
                 "🔄 التبديل التلقائي للسيرفر (Server Auto): مفعّل"
@@ -1873,8 +1923,14 @@ fun PlayerScreen(
                                     view?.destroy()
                                 }
                                 if (isPlayerActive[0] && !isUsingNativePlayer) {
-                                    switchServer(1)
-                                    triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
+                                    if (innerSourceSelectionActive) {
+                                        isLoading = false
+                                        showControls = true
+                                        triggerHudBanner("⚠️ تعذرت إعادة تحميل السيرفر الداخلي — جرّب مصدراً آخر أو أعد الفحص")
+                                    } else {
+                                        switchServer(1)
+                                        triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
+                                    }
                                 }
                             }
                             return true
@@ -1908,7 +1964,7 @@ fun PlayerScreen(
                                             .take(20)
                                     }
                                     val latest = sniffedStream
-                                    if (!nativePlaybackStarted && (
+                                    if (pendingSubServerClickId == null && !nativePlaybackStarted && (
                                         latest == null || (
                                             !isUsingNativePlayer &&
                                                 NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
@@ -1933,13 +1989,21 @@ fun PlayerScreen(
                                 mainHandler.postDelayed({ safeScan() }, 1_400L)
                                 mainHandler.postDelayed({ safeScan() }, 3_200L)
                                 val clickId = pendingSubServerClickId
+                                val clickLabel = pendingSubServerClickLabel
                                 if (!clickId.isNullOrBlank()) {
-                                    pendingSubServerClickId = null
                                     mainHandler.postDelayed({
+                                        if (pendingSubServerClickId == clickId) {
+                                            pendingSubServerClickId = null
+                                            pendingSubServerClickLabel = null
+                                        }
                                         if (isPlayerActive[0] && wv === webViewInstance && !backgroundWebViewBlanked[0]) {
-                                            val safeId = clickId.replace("'", "\\'")
+                                            val safeId = clickId.replace("'", "\\'").replace("\n", " ")
+                                            val safeLabel = (clickLabel ?: "").replace("'", "\\'").replace("\n", " ")
                                             runCatching {
-                                                wv.evaluateJavascript("if (typeof window.__cinemaClickInnerServer === 'function') window.__cinemaClickInnerServer('$safeId');", null)
+                                                wv.evaluateJavascript(
+                                                    "if (typeof window.__cinemaClickInnerServer === 'function') window.__cinemaClickInnerServer('$safeId', '$safeLabel');",
+                                                    null
+                                                )
                                             }
                                         }
                                     }, 1_600L)
@@ -3222,6 +3286,9 @@ fun PlayerScreen(
                 pageSubServers = pageSubServers,
                 activePageSubServerId = activePageSubServerId,
                 onSelectStream = { selectedStream ->
+                    innerSourceSelectionActive = true
+                    pendingSubServerClickId = null
+                    pendingSubServerClickLabel = null
                     val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
                     if (currentPos >= 3_000L) {
                         pendingModeSwitchPosMs = currentPos
@@ -3230,7 +3297,7 @@ fun PlayerScreen(
                     isLoading = true
                     nativePlaybackStarted = false
                     sniffedStream = selectedStream
-                    triggerHudBanner("🎬 تم التبديل إلى مصدر داخلي جديد")
+                    triggerHudBanner("🎬 تم التبديل إلى مصدر داخلي داخل نفس السيرفر")
                 },
                 onSelectVideoTrack = { option ->
                     val player = exoPlayerInstance
@@ -3268,6 +3335,7 @@ fun PlayerScreen(
                     }
                 },
                 onSelectPageSubServer = { sub ->
+                    innerSourceSelectionActive = true
                     val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
                     if (currentPos >= 3_000L) {
                         pendingModeSwitchPosMs = currentPos
@@ -3286,17 +3354,21 @@ fun PlayerScreen(
                     resumeBackgroundWebView(wv)
                     if (wasBlanked && wv != null && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
                         pendingSubServerClickId = sub.id
+                        pendingSubServerClickLabel = sub.label
                         loadUrlInWebView(wv, activeUrl)
                     } else if (isPlayerActive[0] && wv != null) {
-                        val safeId = sub.id.replace("'", "\\'")
+                        pendingSubServerClickId = null
+                        pendingSubServerClickLabel = null
+                        val safeId = sub.id.replace("'", "\\'").replace("\n", " ")
+                        val safeLabel = sub.label.replace("'", "\\'").replace("\n", " ")
                         runCatching {
                             wv.evaluateJavascript(
-                                "window.__cinemaNativeActive = false; if (typeof window.__cinemaClickInnerServer === 'function') window.__cinemaClickInnerServer('$safeId');",
+                                "window.__cinemaNativeActive = false; if (typeof window.__cinemaClickInnerServer === 'function') window.__cinemaClickInnerServer('$safeId', '$safeLabel');",
                                 null
                             )
                         }
                     }
-                    triggerHudBanner("🔄 جاري سحب البث من: ${sub.label}")
+                    triggerHudBanner("🔄 جاري سحب البث من: ${sub.label} (داخل نفس السيرفر)")
                 },
                 onRescan = {
                     val wv = webViewInstance
