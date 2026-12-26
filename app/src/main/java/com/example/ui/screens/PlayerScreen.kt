@@ -2323,9 +2323,9 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
                         text = when {
-                            isUsingNativePlayer -> "جاري تشغيل البث (${videoQualityMode.badge}) في المشغل المدمج..."
-                            autoServerEnabled -> "جاري استقبال البث تلقائياً (Quality & Server Auto) من: ${currentServer.name}..."
-                            else -> "جاري الاتصال واستخراج البث من: ${currentServer.name}..."
+                            isUsingNativePlayer -> "جاري تشغيل البث في المشغل"
+                            autoServerEnabled -> "جاري استقبال البث تلقائيآ من السيرفر"
+                            else -> "جاري استقبال البث من السيرفر"
                         },
                         color = TextWhite,
                         fontSize = 15.sp,
