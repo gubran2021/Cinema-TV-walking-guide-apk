@@ -944,8 +944,8 @@ fun PlayerScreen(
             wv.setLayerType(View.LAYER_TYPE_NONE, null)
             wv.visibility = View.GONE
             wv.onPause()
-            // Do not call wv.pauseTimers(): it pauses JS timers globally across the whole WebView process
-            // and breaks React/Next.js/Promise handlers needed when switching internal sub-servers.
+            // Do not call wv.pauseTimers(): it freezes JS timers globally across the entire WebView process
+            // and breaks React/Next.js/Promise callbacks needed by internal sub-servers.
         }
     }
 
@@ -1474,7 +1474,8 @@ fun PlayerScreen(
                                 webViewInstance,
                                 blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) &&
                                     !isVidlyServer &&
-                                    pageSubServers.isEmpty()
+                                    pageSubServers.isEmpty() &&
+                                    capturedStreams.size <= 1
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -2324,8 +2325,13 @@ fun PlayerScreen(
                                     userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                 )
                                 mainHandler.post {
-                                    if (capturedStreams.none { it.streamUrl == captured.streamUrl }) {
-                                        capturedStreams = (capturedStreams + captured)
+                                    if (!isPlayerActive[0]) return@post
+                                    val existingIdx = capturedStreams.indexOfFirst { it.streamUrl == captured.streamUrl }
+                                    capturedStreams = if (existingIdx >= 0) {
+                                        // Upgrade existing entry with real intercepted HTTP Referer/Origin/User-Agent headers
+                                        capturedStreams.toMutableList().also { it[existingIdx] = captured }
+                                    } else {
+                                        (capturedStreams + captured)
                                             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                                             .take(20)
                                     }
@@ -2570,6 +2576,11 @@ fun PlayerScreen(
                             }
 
                             if (!request.isForMainFrame) {
+                                return false
+                            }
+
+                            if (innerSourceSelectionActive) {
+                                // Allow legitimate non-ad redirects initiated by the user's selected internal sub-server
                                 return false
                             }
 
@@ -3707,7 +3718,6 @@ fun PlayerScreen(
                     }
                     activePageSubServerId = sub.id
                     selectedVideoTrackId = null
-                    // Fast path: if the sub-server element directly holds a playable media URL, load it in ExoPlayer immediately
                     val directUrl = sub.directUrl
                     if (!directUrl.isNullOrBlank() && NativeStreamSniffer.isDirectMediaUrl(directUrl)) {
                         pendingSubServerClickId = null
@@ -3745,7 +3755,9 @@ fun PlayerScreen(
                             pendingSubServerClickId = sub.id
                             pendingSubServerClickLabel = sub.label
                             runCatching { wv.evaluateJavascript(NETWORK_STREAM_HOOK_JS, null) }
-                            dispatchSubServerClickWithRetry(wv, sub.id, sub.label, 0)
+                            mainHandler.postDelayed({
+                                dispatchSubServerClickWithRetry(wv, sub.id, sub.label, 0)
+                            }, 180L)
                         }
                         triggerHudBanner("🔄 جاري سحب البث من: ${sub.label} (داخل نفس السيرفر)")
                     }
