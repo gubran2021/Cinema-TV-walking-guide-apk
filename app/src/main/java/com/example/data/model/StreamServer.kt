@@ -5,21 +5,34 @@ data class StreamServer(
     val name: String,
     val description: String,
     val movieUrlPattern: String,
-    val tvUrlPattern: String
+    val tvUrlPattern: String,
+    val animeUrlPattern: String? = null
 ) {
-    fun getStreamUrl(tmdbId: Int, season: Int = 1, episode: Int = 1, isTv: Boolean = false): String {
-        return if (isTv) {
-            tvUrlPattern
+    fun getStreamUrl(
+        tmdbId: Int,
+        season: Int = 1,
+        episode: Int = 1,
+        isTv: Boolean = false,
+        isAnime: Boolean = false
+    ): String {
+        return when {
+            isAnime && !animeUrlPattern.isNullOrBlank() -> animeUrlPattern
                 .replace("{id}", tmdbId.toString())
                 .replace("{s}", season.toString())
                 .replace("{e}", episode.toString())
-        } else {
-            movieUrlPattern
+            isTv -> tvUrlPattern
+                .replace("{id}", tmdbId.toString())
+                .replace("{s}", season.toString())
+                .replace("{e}", episode.toString())
+            else -> movieUrlPattern
                 .replace("{id}", tmdbId.toString())
         }
     }
 
     companion object {
+        private const val CINEZO_PARAMS =
+            "autoplay=false&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff"
+
         val ALL_SERVERS = listOf(
             StreamServer(
                 id = "vidly",
@@ -108,9 +121,10 @@ data class StreamServer(
             StreamServer(
                 id = "cinezo",
                 name = "Cinezo Server (سيرفر 13)",
-                description = "مشغل حديث لبث الفيديو المباشر بدقة ممتازة",
-                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}",
-                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}"
+                description = "مشغل حديث يدعم الأفلام والمسلسلات والأنمي بدقة ممتازة",
+                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}?$CINEZO_PARAMS",
+                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}?$CINEZO_PARAMS",
+                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}?$CINEZO_PARAMS"
             )
         )
 

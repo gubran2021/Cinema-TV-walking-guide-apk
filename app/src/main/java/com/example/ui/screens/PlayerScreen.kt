@@ -199,6 +199,10 @@ private fun isVidlyProUrl(url: String): Boolean {
     return url.contains("vidly.pro/", ignoreCase = true)
 }
 
+private fun isCinezoUrl(url: String): Boolean {
+    return url.contains("player.cinezo.live/", ignoreCase = true)
+}
+
 private fun buildVidlyIframeHtml(streamUrl: String): String {
     val safeUrl = streamUrl.replace("\"", "&quot;")
     return """
@@ -526,16 +530,28 @@ fun PlayerScreen(
 
     fun loadUrlInWebView(wv: WebView, url: String) {
         lastLoadedWebUrl = url
-        if (isVidlyProUrl(url)) {
-            wv.loadDataWithBaseURL(
-                "https://vidly.pro/",
-                buildVidlyIframeHtml(url),
-                "text/html",
-                "UTF-8",
-                null
-            )
-        } else {
-            wv.loadUrl(url, mapOf("Referer" to url))
+        when {
+            isVidlyProUrl(url) -> {
+                wv.loadDataWithBaseURL(
+                    "https://vidly.pro/",
+                    buildVidlyIframeHtml(url),
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+            }
+            isCinezoUrl(url) -> {
+                wv.loadDataWithBaseURL(
+                    "https://player.cinezo.live/",
+                    buildVidlyIframeHtml(url),
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+            }
+            else -> {
+                wv.loadUrl(url, mapOf("Referer" to url))
+            }
         }
     }
 
@@ -2320,33 +2336,6 @@ fun PlayerScreen(
                                     fontWeight = FontWeight.SemiBold
                                 )
                             }
-                            val liveStreamSummary = buildList {
-                                val activeProto = sniffedStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
-                                if (!activeProto.isNullOrBlank()) add(activeProto)
-                                val selectedTrackBadge = availableQualityTracks.firstOrNull { it.isSelected }?.badge
-                                when {
-                                    !activeVideoResolution.isNullOrBlank() -> add(activeVideoResolution!!)
-                                    !selectedTrackBadge.isNullOrBlank() -> add(selectedTrackBadge)
-                                }
-                                if (activeVideoBitrateBps > 0) add(formatBitrateMbps(activeVideoBitrateBps))
-                            }.joinToString(" • ")
-                            if (liveStreamSummary.isNotBlank()) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(5.dp))
-                                        .background(CinemaGold.copy(alpha = 0.16f))
-                                        .border(1.dp, CinemaGold.copy(alpha = 0.5f), RoundedCornerShape(5.dp))
-                                        .padding(horizontal = 6.dp, vertical = 1.dp)
-                                ) {
-                                    Text(
-                                        text = liveStreamSummary,
-                                        color = CinemaGold,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Black,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
                             Text(
                                 text = "• $subtitleStatusLabel",
                                 color = CinemaCyan,
@@ -2356,39 +2345,6 @@ fun PlayerScreen(
                             )
                         }
                     }
-
-                    // Built-in Player Button
-                    var isModeFocused by remember { mutableStateOf(false) }
-                    OutlinedButton(
-                        onClick = { toggleBuiltInVsWebMode() },
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = if (isModeFocused) CinemaGold else CinemaGold.copy(alpha = 0.16f),
-                            contentColor = if (isModeFocused) CinemaBlack else CinemaGold
-                        ),
-                        modifier = Modifier
-                            .onFocusChanged { isModeFocused = it.isFocused }
-                            .border(
-                                1.5.dp,
-                                if (isModeFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.6f),
-                                RoundedCornerShape(8.dp)
-                            )
-                            .testTag("btn_player_engine_mode")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.SmartDisplay,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = "المشغل المدمج",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.width(8.dp))
 
                     var isZoomFocused by remember { mutableStateOf(false) }
                     Button(
@@ -2456,46 +2412,6 @@ fun PlayerScreen(
                         Icon(Icons.Default.HighQuality, contentDescription = "البث والجودات", modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(qualityButtonLabel, fontSize = 11.sp, fontWeight = FontWeight.Black)
-                    }
-
-                    Spacer(modifier = Modifier.width(6.dp))
-
-                    var isServerAutoFocused by remember { mutableStateOf(false) }
-                    Button(
-                        onClick = { toggleServerAuto() },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = when {
-                                isServerAutoFocused -> CinemaGold
-                                autoServerEnabled -> CinemaCyan.copy(alpha = 0.22f)
-                                else -> CinemaSurfaceVariant
-                            },
-                            contentColor = when {
-                                isServerAutoFocused -> CinemaBlack
-                                autoServerEnabled -> CinemaCyan
-                                else -> TextGray
-                            }
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier
-                            .onFocusChanged { isServerAutoFocused = it.isFocused }
-                            .border(
-                                1.5.dp,
-                                when {
-                                    isServerAutoFocused -> FocusBorderGlow
-                                    autoServerEnabled -> CinemaCyan
-                                    else -> Color.Transparent
-                                },
-                                RoundedCornerShape(8.dp)
-                            )
-                            .testTag("btn_server_auto")
-                    ) {
-                        Icon(Icons.Default.Dns, contentDescription = "تبديل السيرفر التلقائي", modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = if (autoServerEnabled) "S-Auto" else "S-يدوي",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Black
-                        )
                     }
 
                     Spacer(modifier = Modifier.width(6.dp))
@@ -3020,50 +2936,6 @@ fun PlayerScreen(
                                     Text(
                                         text = "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})",
                                         color = if (isServersBoxFocused) Color.White else TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            // Dedicated Stream & Qualities Box right beside Servers
-                            var isStreamBoxFocused by remember { mutableStateOf(false) }
-                            val activeStreamBadge = buildList {
-                                val proto = sniffedStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
-                                if (!proto.isNullOrBlank()) add(proto)
-                                val qBadge = availableQualityTracks.firstOrNull { it.isSelected }?.badge ?: videoQualityMode.badge
-                                add(qBadge)
-                            }.joinToString(" • ")
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (isStreamBoxFocused) CinemaGold else CinemaSurfaceVariant
-                                    )
-                                    .border(
-                                        width = if (isStreamBoxFocused) 2.dp else 1.dp,
-                                        color = if (isStreamBoxFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isStreamBoxFocused = it.isFocused }
-                                    .clickable { showStreamQualityModal = true }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .testTag("btn_show_streams_qualities_box"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.HighQuality,
-                                        contentDescription = "البث والجودات",
-                                        tint = if (isStreamBoxFocused) CinemaBlack else CinemaCyan,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Text(
-                                        text = "البث والجودات: $activeStreamBadge",
-                                        color = if (isStreamBoxFocused) CinemaBlack else TextWhite,
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
