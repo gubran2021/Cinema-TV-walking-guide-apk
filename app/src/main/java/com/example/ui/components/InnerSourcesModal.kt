@@ -68,8 +68,7 @@ import java.util.Locale
 data class PageSubServer(
     val id: String,
     val label: String,
-    val isActive: Boolean = false,
-    val directUrl: String? = null
+    val isActive: Boolean = false
 )
 
 data class VideoTrackOption(
@@ -216,12 +215,8 @@ fun InnerSourcesModal(
                                 val isActive = sub.id == activePageSubServerId || (activePageSubServerId == null && sub.isActive)
                                 InnerOptionRow(
                                     title = sub.label,
-                                    subtitle = when {
-                                        isActive -> "مُفعّل حالياً"
-                                        !sub.directUrl.isNullOrBlank() -> "بث مباشر جاهز للتشغيل الفوري في المشغل المدمج"
-                                        else -> "اضغط لسحب البث من هذا السيرفر الداخلي"
-                                    },
-                                    badge = if (!sub.directUrl.isNullOrBlank()) formatBadgeForUrl(sub.directUrl) else "داخلي",
+                                    subtitle = if (isActive) "مُفعّل حالياً" else "اضغط لسحب البث من هذا السيرفر الداخلي",
+                                    badge = "داخلي",
                                     isSelected = isActive,
                                     focusRequester = if (idx == 0) firstItemFocus else null,
                                     tag = "inner_sub_server_${sub.id}",
