@@ -190,7 +190,7 @@ class SmartAdaptiveDecoderEngine(
         windowDroppedFrames = 0
         windowStartMs = 0L
         playbackReadyTimestampMs = 0L
-        lastEventReasonAr = "عودة تلقائية إلى HW+ بعد 3 ثوانٍ"
+        lastEventReasonAr = "عودة تلقائية إلى HW+ بعد 3 ثوانٍ من التشغيل"
         return DecoderAction.RecoverToHwPlus(
             reasonAr = "⚡ Smart Decoder — العودة التلقائية إلى HW+"
         )
@@ -199,11 +199,11 @@ class SmartAdaptiveDecoderEngine(
     fun snapshot(currentlyOnSw: Boolean): DecoderHealthSnapshot {
         val statusLabel = when {
             currentlyOnSw && recoveryCountdownSec > 0 ->
-                "العودة إلى HW+ خلال ${recoveryCountdownSec}ث"
-            isInTempRecovery && currentlyOnSw ->
-                "استرداد ذكي نشط (SW مؤقت)"
-            hwFailureCount >= MAX_HW_FALLBACKS_PER_STREAM && currentlyOnSw ->
-                "مثبّت على SW لضمان الاستقرار"
+                "العودة إلى HW+ خلال ${recoveryCountdownSec}ث من التشغيل"
+            currentlyOnSw && isInTempRecovery ->
+                "بانتظار تشغيل الفيديو على SW للعودة إلى HW+ بعد 3ث"
+            currentlyOnSw ->
+                "معالجة برمجية (SW) — يعود لـ HW+ بعد 3ث من التشغيل"
             activeIsHardware == true && activeIsAdaptive ->
                 "مثالي • عتاد تكيفي (Adaptive HW)"
             activeIsHardware == true ->
@@ -233,19 +233,18 @@ class SmartAdaptiveDecoderEngine(
         hwFailureCount += 1
         switchCount += 1
         val failingCodec = activeDecoderName?.takeIf { activeIsHardware == true }
-        val shouldScheduleRecovery = true
         if (failingCodec != null && hwFailureCount >= MAX_HW_FALLBACKS_PER_STREAM) {
             quarantinedCodecs.add(failingCodec)
         }
         windowDroppedFrames = 0
         windowStartMs = 0L
         playbackReadyTimestampMs = 0L
-        isInTempRecovery = shouldScheduleRecovery
-        recoveryCountdownSec = (recoveryDelayMs / 1000L).toInt()
+        isInTempRecovery = true
+        recoveryCountdownSec = 0
         lastEventReasonAr = reasonLabel
 
         val banner =
-            "⚡ Smart Decoder — $reasonLabel، تحويل تكيفي إلى SW (العودة لـ HW+ بعد ${recoveryDelayMs / 1000L} ثوانٍ)"
+            "⚡ Smart Decoder — $reasonLabel، تحويل إلى SW (العودة لـ HW+ بعد ${recoveryDelayMs / 1000L} ثوانٍ من التشغيل)"
 
         return DecoderAction.SwitchToFallbackSw(
             reasonAr = banner,

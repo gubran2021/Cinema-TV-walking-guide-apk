@@ -721,13 +721,19 @@ fun PlayerScreen(
         }
     }
 
-    // Smart Adaptive Decoder Engine: whenever on SW, count down 3 seconds and automatically revert to HW+
-    LaunchedEffect(hwAccelMode) {
-        if (hwAccelMode == HardwareAccelMode.SW) {
+    // Smart Adaptive Decoder Engine: once the movie is actively PLAYING on SW for 3 seconds, auto-switch to HW+
+    LaunchedEffect(hwAccelMode, isUsingNativePlayer, nativePlaybackStarted, isVideoPlaying, nativeIsBuffering) {
+        val isActivelyPlayingOnSw = hwAccelMode == HardwareAccelMode.SW &&
+            isUsingNativePlayer &&
+            nativePlaybackStarted &&
+            isVideoPlaying &&
+            !nativeIsBuffering
+        if (isActivelyPlayingOnSw) {
             val totalSeconds = (decoderEngine.getRecoveryDelayMs() / 1000L).toInt().coerceAtLeast(1)
             for (remaining in totalSeconds downTo 1) {
-                if (hwAccelMode != HardwareAccelMode.SW) {
+                if (hwAccelMode != HardwareAccelMode.SW || !isUsingNativePlayer || !nativePlaybackStarted || !isVideoPlaying || nativeIsBuffering) {
                     recoveryCountdownSec = 0
+                    decoderEngine.onRecoveryCountdownTick(0)
                     return@LaunchedEffect
                 }
                 recoveryCountdownSec = remaining
@@ -753,10 +759,11 @@ fun PlayerScreen(
             }
         } else {
             recoveryCountdownSec = 0
+            decoderEngine.onRecoveryCountdownTick(0)
         }
     }
 
-    // Watchdog: if ExoPlayer stalls on HW+, let SmartAdaptiveDecoderEngine trigger temporary SW fallback (3s auto-recovery);
+    // Watchdog: if ExoPlayer stalls on HW+, let SmartAdaptiveDecoderEngine trigger temporary SW fallback (3s playback auto-recovery);
     // otherwise auto-switch to the next server when buffering stays stuck without reaching STATE_READY.
     LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode) {
         val currentStreamUrl = activePlayerStreamUrl
