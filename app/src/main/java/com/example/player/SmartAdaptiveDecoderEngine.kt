@@ -179,7 +179,7 @@ class SmartAdaptiveDecoderEngine(
     }
 
     fun onRecoveryTimerComplete(currentlyOnSw: Boolean): DecoderAction {
-        if (!isInTempRecovery || !currentlyOnSw) {
+        if (!currentlyOnSw) {
             isInTempRecovery = false
             recoveryCountdownSec = 0
             return DecoderAction.None
@@ -190,7 +190,7 @@ class SmartAdaptiveDecoderEngine(
         windowDroppedFrames = 0
         windowStartMs = 0L
         playbackReadyTimestampMs = 0L
-        lastEventReasonAr = "عودة تلقائية ذكية إلى HW+"
+        lastEventReasonAr = "عودة تلقائية إلى HW+ بعد 3 ثوانٍ"
         return DecoderAction.RecoverToHwPlus(
             reasonAr = "⚡ Smart Decoder — العودة التلقائية إلى HW+"
         )
@@ -198,8 +198,8 @@ class SmartAdaptiveDecoderEngine(
 
     fun snapshot(currentlyOnSw: Boolean): DecoderHealthSnapshot {
         val statusLabel = when {
-            isInTempRecovery && currentlyOnSw && recoveryCountdownSec > 0 ->
-                "استرداد ذكي — العودة إلى HW+ خلال ${recoveryCountdownSec}ث"
+            currentlyOnSw && recoveryCountdownSec > 0 ->
+                "العودة إلى HW+ خلال ${recoveryCountdownSec}ث"
             isInTempRecovery && currentlyOnSw ->
                 "استرداد ذكي نشط (SW مؤقت)"
             hwFailureCount >= MAX_HW_FALLBACKS_PER_STREAM && currentlyOnSw ->
@@ -233,7 +233,7 @@ class SmartAdaptiveDecoderEngine(
         hwFailureCount += 1
         switchCount += 1
         val failingCodec = activeDecoderName?.takeIf { activeIsHardware == true }
-        val shouldScheduleRecovery = hwFailureCount == 1
+        val shouldScheduleRecovery = true
         if (failingCodec != null && hwFailureCount >= MAX_HW_FALLBACKS_PER_STREAM) {
             quarantinedCodecs.add(failingCodec)
         }
@@ -241,24 +241,21 @@ class SmartAdaptiveDecoderEngine(
         windowStartMs = 0L
         playbackReadyTimestampMs = 0L
         isInTempRecovery = shouldScheduleRecovery
-        recoveryCountdownSec = if (shouldScheduleRecovery) (recoveryDelayMs / 1000L).toInt() else 0
+        recoveryCountdownSec = (recoveryDelayMs / 1000L).toInt()
         lastEventReasonAr = reasonLabel
 
-        val banner = if (shouldScheduleRecovery) {
+        val banner =
             "⚡ Smart Decoder — $reasonLabel، تحويل تكيفي إلى SW (العودة لـ HW+ بعد ${recoveryDelayMs / 1000L} ثوانٍ)"
-        } else {
-            "⚡ Smart Decoder — تم التثبيت على SW لضمان سلاسة التشغيل بدون تقطيع"
-        }
 
         return DecoderAction.SwitchToFallbackSw(
             reasonAr = banner,
-            scheduleRecoveryMs = if (shouldScheduleRecovery) recoveryDelayMs else null,
+            scheduleRecoveryMs = recoveryDelayMs,
             quarantineCodec = failingCodec
         )
     }
 
     companion object {
-        const val AUTO_RECOVERY_DELAY_MS = 5_000L
+        const val AUTO_RECOVERY_DELAY_MS = 3_000L
         const val STARTUP_STALL_TIMEOUT_MS = 8_000L
         const val SEVERE_DROPPED_FRAMES_THRESHOLD = 30
         const val DROPPED_FRAMES_WINDOW_MS = 6_000L

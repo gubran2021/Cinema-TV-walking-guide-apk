@@ -205,7 +205,7 @@ private fun isCinezoUrl(url: String): Boolean {
     return url.contains("player.cinezo.live/", ignoreCase = true)
 }
 
-private fun buildVidlyIframeHtml(streamUrl: String): String {
+private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
     val safeUrl = streamUrl.replace("\"", "&quot;")
     return """
         <!DOCTYPE html>
@@ -397,13 +397,6 @@ fun PlayerScreen(
         mutableIntStateOf(startIndex)
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
-    val isVidlyServer = if (!customStreamUrl.isNullOrBlank()) {
-        isVidlyProUrl(customStreamUrl)
-    } else {
-        currentServer.id == "vidly"
-    }
-    val latestIsVidly by rememberUpdatedState(isVidlyServer)
-
     var season by remember { mutableIntStateOf(initialSeason) }
     var episode by remember { mutableIntStateOf(initialEpisode) }
     var showServerPicker by remember { mutableStateOf(false) }
@@ -511,6 +504,7 @@ fun PlayerScreen(
     var selectedSubtitleTrack by remember { mutableStateOf<RemoteSubtitleTrack?>(null) }
     var subtitlesEnabled by remember { mutableStateOf(true) }
     var aiSmartSubtitlesEnabled by remember { mutableStateOf(true) }
+    var userForcedAiTranslation by remember { mutableStateOf(false) }
     var hasEmbeddedSubtitles by remember { mutableStateOf(false) }
     var embeddedSubtitleLang by remember { mutableStateOf<String?>(null) }
     var embeddedCueRawText by remember { mutableStateOf<String?>(null) }
@@ -548,28 +542,21 @@ fun PlayerScreen(
 
     fun loadUrlInWebView(wv: WebView, url: String) {
         lastLoadedWebUrl = url
-        when {
-            isVidlyProUrl(url) -> {
-                wv.loadDataWithBaseURL(
-                    "https://vidly.pro/",
-                    buildVidlyIframeHtml(url),
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-            }
-            isCinezoUrl(url) -> {
-                wv.loadDataWithBaseURL(
-                    "https://player.cinezo.live/",
-                    buildVidlyIframeHtml(url),
-                    "text/html",
-                    "UTF-8",
-                    null
-                )
-            }
-            else -> {
-                wv.loadUrl(url, mapOf("Referer" to url))
-            }
+        val baseDomain = runCatching {
+            val uri = Uri.parse(url)
+            if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}/" else null
+        }.getOrNull()
+
+        if (baseDomain != null) {
+            wv.loadDataWithBaseURL(
+                baseDomain,
+                buildUniversalEmbedIframeHtml(url),
+                "text/html",
+                "UTF-8",
+                null
+            )
+        } else {
+            wv.loadUrl(url, mapOf("Referer" to url))
         }
     }
 
@@ -734,12 +721,12 @@ fun PlayerScreen(
         }
     }
 
-    // Smart Adaptive Decoder Engine: live 5-second countdown and automatic recovery from SW back to HW+
-    LaunchedEffect(hwTempFallbackActive) {
-        if (hwTempFallbackActive) {
+    // Smart Adaptive Decoder Engine: whenever on SW, count down 3 seconds and automatically revert to HW+
+    LaunchedEffect(hwAccelMode) {
+        if (hwAccelMode == HardwareAccelMode.SW) {
             val totalSeconds = (decoderEngine.getRecoveryDelayMs() / 1000L).toInt().coerceAtLeast(1)
             for (remaining in totalSeconds downTo 1) {
-                if (!hwTempFallbackActive || hwAccelMode != HardwareAccelMode.SW) {
+                if (hwAccelMode != HardwareAccelMode.SW) {
                     recoveryCountdownSec = 0
                     return@LaunchedEffect
                 }
@@ -769,7 +756,7 @@ fun PlayerScreen(
         }
     }
 
-    // Watchdog: if ExoPlayer stalls on HW+, let SmartAdaptiveDecoderEngine trigger temporary SW fallback (5s auto-recovery);
+    // Watchdog: if ExoPlayer stalls on HW+, let SmartAdaptiveDecoderEngine trigger temporary SW fallback (3s auto-recovery);
     // otherwise auto-switch to the next server when buffering stays stuck without reaching STATE_READY.
     LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode) {
         val currentStreamUrl = activePlayerStreamUrl
@@ -1139,7 +1126,7 @@ fun PlayerScreen(
                             // so cross-origin iframes cannot keep buffering or fighting for HW decoders.
                             pauseBackgroundWebView(
                                 webViewInstance,
-                                blankPage = !NativeStreamSniffer.isDirectMediaUrl(activeUrl) && !isVidlyServer
+                                blankPage = false
                             )
                         }
                         val dur = player.duration.coerceAtLeast(0L)
@@ -1528,10 +1515,11 @@ fun PlayerScreen(
         liveAiArabicText = null
         liveAiError = null
         embeddedCueRawText = null
+        userForcedAiTranslation = false
     }
 
-    // Load Mandatory / Selected Arabic Subtitles automatically (prioritizing current spoken playback position)
-    LaunchedEffect(tmdbId, isTv, season, episode, subtitleReloadTrigger, selectedSubtitleTrack) {
+    // Load Mandatory / Selected Arabic Subtitles automatically (fast native Arabic first; Gemini AI on fallback or explicit AI selection)
+    LaunchedEffect(tmdbId, isTv, season, episode, subtitleReloadTrigger, selectedSubtitleTrack, userForcedAiTranslation) {
         if (tmdbId <= 0) {
             subtitleState = SubtitleLoadState.Unavailable("بث مخصص بدون معرف ترجمة")
             subtitleStatusLabel = "بث مخصص بدون معرف ترجمة"
@@ -1559,6 +1547,7 @@ fun PlayerScreen(
                 season = season,
                 episode = episode,
                 forceRefresh = subtitleReloadTrigger > 0,
+                preferAiTranslation = userForcedAiTranslation,
                 priorityPositionProvider = positionProvider
             )
         }
@@ -1779,16 +1768,18 @@ fun PlayerScreen(
         } else {
             aiSmartSubtitlesEnabled = !aiSmartSubtitlesEnabled
             if (aiSmartSubtitlesEnabled) {
+                selectedSubtitleTrack = null
+                userForcedAiTranslation = !hasEmbeddedSubtitles
+                subtitleReloadTrigger++
                 triggerHudBanner(
                     if (hasEmbeddedSubtitles) "✨ الترجمة الذكية AI مفعّلة ومتزامنة مع الصوت"
-                    else "✨ تم تفعيل الترجمة الذكية AI — جاري ترتيب الأولوية لمشهدك الحالي"
+                    else "✨ تم تفعيل الترجمة الذكية AI على جميع السيرفرات (${currentServer.name})"
                 )
-                if (!hasEmbeddedSubtitles && subtitleCues.isEmpty()) {
-                    subtitleReloadTrigger++
-                }
             } else {
+                userForcedAiTranslation = false
                 liveAiArabicText = null
-                triggerHudBanner("💬 تم التبديل إلى ملف الترجمة التقليدي")
+                subtitleReloadTrigger++
+                triggerHudBanner("💬 تم التبديل إلى الترجمة العادية")
             }
         }
     }
@@ -1967,7 +1958,7 @@ fun PlayerScreen(
                         }
 
                         override fun onPermissionRequest(request: PermissionRequest?) {
-                            if (latestIsVidly && request != null) {
+                            if (request != null) {
                                 val protectedMedia = request.resources.filter {
                                     it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                                 }
@@ -2046,177 +2037,121 @@ fun PlayerScreen(
                                 pauseBackgroundWebView(view)
                                 return
                             }
-                            if (latestIsVidly) {
-                                runCatching { CookieManager.getInstance().flush() }
-                                // Same-origin iframe wrapper: nudge playback without hiding inner iframe/video with CSS
-                                // so Vidly Pro initializes normally and triggers the real media request for ExoPlayer.
-                                view?.evaluateJavascript(
-                                    """
-                                    (function() {
-                                        window.open = function() { return null; };
-                                        window.__cinemaNativeActive = false;
-                                        function nudgeDoc(doc) {
-                                            if (!doc || window.__cinemaNativeActive) return;
-                                            doc.querySelectorAll('video').forEach(function(v) {
-                                                try {
-                                                    v.autoplay = true;
-                                                    v.playsInline = true;
-                                                    v.muted = true;
-                                                    if (v.paused) {
-                                                        var p = v.play();
-                                                        if (p && typeof p.catch === 'function') p.catch(function(){});
-                                                    }
-                                                } catch (_) {}
-                                            });
-                                            var playSelectors = [
-                                                '.play-btn', '.jw-display-icon-container',
-                                                '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
-                                                'button.vjs-big-play-button', '#play-button',
-                                                '.plyr__control--overlaid', '[data-plyr="play"]'
-                                            ];
-                                            playSelectors.forEach(function(sel) {
-                                                doc.querySelectorAll(sel).forEach(function(b) {
-                                                    try { b.click(); } catch (_) {}
-                                                });
-                                            });
-                                        }
-                                        function nudgeAll() {
-                                            if (window.__cinemaNativeActive) return;
-                                            nudgeDoc(document);
-                                            document.querySelectorAll('iframe').forEach(function(fr) {
-                                                try {
-                                                    if (fr.contentDocument) nudgeDoc(fr.contentDocument);
-                                                } catch (_) {}
-                                            });
-                                        }
-                                        window.__cinemaForceAutoPlay = nudgeAll;
-                                        nudgeAll();
-                                        setTimeout(nudgeAll, 800);
-                                        setTimeout(nudgeAll, 2000);
-                                        if (!window.__cinemaAutoPlayLoop) {
-                                            window.__cinemaAutoPlayLoop = setInterval(nudgeAll, 1500);
-                                        }
-                                    })();
-                                    """.trimIndent(),
-                                    null
-                                )
-                                return
-                            }
+                            runCatching { CookieManager.getInstance().flush() }
                             if (!preferBuiltInPlayer || webFallbackRevealed) {
                                 isLoading = false
                             }
-                            runCatching { CookieManager.getInstance().flush() }
-                            val shouldMuteWeb = preferBuiltInPlayer && !webFallbackRevealed
-                            view?.let { wv ->
-                                HdrColorEngine.applyToWebView(wv, hdrPreset)
-                                wv.evaluateJavascript(
-                                    """
-                                    (function() {
-                                        window.open = function() { return null; };
-                                        window.alert = function() {};
-                                        window.confirm = function() { return true; };
+                            // Universal clean iframe-aware autoplay nudge + ad cleanup + time bridge for ALL servers
+                            // (no destructive opacity:0/visibility:hidden CSS on <video> since the WebView itself uses alpha(0f)).
+                            view?.evaluateJavascript(
+                                """
+                                (function() {
+                                    window.open = function() { return null; };
+                                    window.alert = function() {};
+                                    window.confirm = function() { return true; };
+                                    window.__cinemaNativeActive = false;
 
-                                        window.__cinemaNativeActive = false;
+                                    var badSelectors = [
+                                        'iframe[src*="doubleclick"]',
+                                        'iframe[src*="googlesyndication"]',
+                                        'iframe[src*="adservice"]',
+                                        'iframe[src*="popads"]',
+                                        'iframe[src*="adsterra"]'
+                                    ];
+                                    badSelectors.forEach(function(sel) {
+                                        document.querySelectorAll(sel).forEach(function(el) { el.remove(); });
+                                    });
 
-                                        var blackStyle = document.getElementById('cinema-black-hide-style');
-                                        if (!blackStyle) {
-                                            blackStyle = document.createElement('style');
-                                            blackStyle.id = 'cinema-black-hide-style';
-                                            (document.head || document.documentElement).appendChild(blackStyle);
-                                        }
-                                        blackStyle.textContent =
-                                            'html, body { margin:0 !important; padding:0 !important; width:100vw !important; height:100vh !important; overflow:hidden !important; background:#000000 !important; color:#000000 !important; }' +
-                                            'video { opacity:0 !important; visibility:hidden !important; background:#000000 !important; width:100vw !important; height:100vh !important; object-fit:contain !important; }' +
-                                            'iframe { background:#000000 !important; border:0 !important; }';
-
-                                        const badSelectors = [
-                                            'iframe[src*="doubleclick"]',
-                                            'iframe[src*="googlesyndication"]',
-                                            'iframe[src*="adservice"]',
-                                            'iframe[src*="popads"]',
-                                            'iframe[src*="adsterra"]'
-                                        ];
-                                        badSelectors.forEach(sel => {
-                                            document.querySelectorAll(sel).forEach(el => el.remove());
-                                        });
-
-                                        if (!window.__cinemaPostMsgAttached) {
-                                            window.__cinemaPostMsgAttached = true;
-                                            window.addEventListener('message', function(e) {
-                                                try {
-                                                    var payload = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
-                                                    if (payload && (payload.indexOf('currentTime') !== -1 || payload.indexOf('time') !== -1)) {
-                                                        AndroidPlayerBridge.reportPostMessage(payload);
-                                                    }
-                                                } catch (_) {}
-                                            });
-                                        }
-
-                                        if (!window.__cinemaTimePoller) {
-                                            window.__cinemaTimePoller = setInterval(function() {
-                                                var v = document.querySelector('video');
-                                                if (v && !isNaN(v.currentTime)) {
-                                                    AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
+                                    if (!window.__cinemaPostMsgAttached) {
+                                        window.__cinemaPostMsgAttached = true;
+                                        window.addEventListener('message', function(e) {
+                                            try {
+                                                var payload = typeof e.data === 'string' ? e.data : JSON.stringify(e.data);
+                                                if (payload && (payload.indexOf('currentTime') !== -1 || payload.indexOf('time') !== -1)) {
+                                                    AndroidPlayerBridge.reportPostMessage(payload);
                                                 }
-                                            }, 350);
-                                        }
+                                            } catch (_) {}
+                                        });
+                                    }
 
-                                        function forceAutoPlayAll() {
+                                    function findAnyVideo(doc) {
+                                        if (!doc) return null;
+                                        var v = doc.querySelector('video');
+                                        if (v) return v;
+                                        var frames = doc.querySelectorAll('iframe');
+                                        for (var i = 0; i < frames.length; i++) {
+                                            try {
+                                                if (frames[i].contentDocument) {
+                                                    var inner = findAnyVideo(frames[i].contentDocument);
+                                                    if (inner) return inner;
+                                                }
+                                            } catch (_) {}
+                                        }
+                                        return null;
+                                    }
+
+                                    if (!window.__cinemaTimePoller) {
+                                        window.__cinemaTimePoller = setInterval(function() {
                                             if (window.__cinemaNativeActive) return;
-                                            document.querySelectorAll('video').forEach(function(v) {
-                                                try {
-                                                    v.setAttribute('autoplay', 'autoplay');
-                                                    v.setAttribute('playsinline', '');
-                                                    v.setAttribute('muted', '');
-                                                    v.autoplay = true;
-                                                    v.playsInline = true;
-                                                    v.muted = true;
-                                                    v.style.setProperty('opacity', '0', 'important');
-                                                    v.style.setProperty('visibility', 'hidden', 'important');
-                                                    v.style.setProperty('background', '#000000', 'important');
-                                                    if (v.paused) {
-                                                        var p = v.play();
-                                                        if (p && typeof p.catch === 'function') p.catch(function(){});
-                                                    }
-                                                } catch (_) {}
-                                            });
-                                            const playButtons = [
-                                                '.play-btn', '.jw-display-icon-container',
-                                                '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
-                                                'button.vjs-big-play-button', '#play-button',
-                                                '.plyr__control--overlaid', '[data-plyr="play"]'
-                                            ];
-                                            playButtons.forEach(function(btnSel) {
-                                                document.querySelectorAll(btnSel).forEach(function(b) {
-                                                    try { b.click(); } catch (_) {}
-                                                });
-                                            });
-                                        }
-                                        window.__cinemaForceAutoPlay = forceAutoPlayAll;
+                                            var v = findAnyVideo(document);
+                                            if (v && !isNaN(v.currentTime)) {
+                                                AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
+                                            }
+                                        }, 450);
+                                    }
 
-                                        forceAutoPlayAll();
-                                        setTimeout(forceAutoPlayAll, 800);
-                                        setTimeout(forceAutoPlayAll, 1800);
-                                        setTimeout(forceAutoPlayAll, 3200);
-
-                                        if (!window.__cinemaAutoPlayLoop) {
-                                            window.__cinemaAutoPlayLoop = setInterval(forceAutoPlayAll, 1500);
-                                        }
-
-                                        if (!window.__cinemaVideoObserver && window.MutationObserver && document.documentElement) {
-                                            window.__cinemaVideoObserver = new MutationObserver(function() {
-                                                forceAutoPlayAll();
+                                    function nudgeDoc(doc) {
+                                        if (!doc || window.__cinemaNativeActive) return;
+                                        doc.querySelectorAll('video').forEach(function(v) {
+                                            try {
+                                                v.setAttribute('autoplay', 'autoplay');
+                                                v.setAttribute('playsinline', '');
+                                                v.setAttribute('muted', '');
+                                                v.autoplay = true;
+                                                v.playsInline = true;
+                                                v.muted = true;
+                                                if (v.paused) {
+                                                    var p = v.play();
+                                                    if (p && typeof p.catch === 'function') p.catch(function(){});
+                                                }
+                                            } catch (_) {}
+                                        });
+                                        var playSelectors = [
+                                            '.play-btn', '.jw-display-icon-container',
+                                            '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
+                                            'button.vjs-big-play-button', '#play-button',
+                                            '.plyr__control--overlaid', '[data-plyr="play"]',
+                                            '.center-play', '.vjs-play-control'
+                                        ];
+                                        playSelectors.forEach(function(sel) {
+                                            doc.querySelectorAll(sel).forEach(function(b) {
+                                                try { b.click(); } catch (_) {}
                                             });
-                                            window.__cinemaVideoObserver.observe(document.documentElement, {
-                                                childList: true,
-                                                subtree: true
-                                            });
-                                        }
-                                    })();
-                                    """.trimIndent(),
-                                    null
-                                )
-                            }
+                                        });
+                                    }
+
+                                    function nudgeAll() {
+                                        if (window.__cinemaNativeActive) return;
+                                        nudgeDoc(document);
+                                        document.querySelectorAll('iframe').forEach(function(fr) {
+                                            try {
+                                                if (fr.contentDocument) nudgeDoc(fr.contentDocument);
+                                            } catch (_) {}
+                                        });
+                                    }
+
+                                    window.__cinemaForceAutoPlay = nudgeAll;
+                                    nudgeAll();
+                                    setTimeout(nudgeAll, 800);
+                                    setTimeout(nudgeAll, 2000);
+                                    setTimeout(nudgeAll, 3500);
+                                    if (!window.__cinemaAutoPlayLoop) {
+                                        window.__cinemaAutoPlayLoop = setInterval(nudgeAll, 1500);
+                                    }
+                                })();
+                                """.trimIndent(),
+                                null
+                            )
                         }
 
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -2552,7 +2487,7 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.width(6.dp))
 
                     var isHwFocused by remember { mutableStateOf(false) }
-                    val hwButtonLabel = if (hwTempFallbackActive && hwAccelMode == HardwareAccelMode.SW && recoveryCountdownSec > 0) {
+                    val hwButtonLabel = if (hwAccelMode == HardwareAccelMode.SW && recoveryCountdownSec > 0) {
                         "SW ${recoveryCountdownSec}s"
                     } else {
                         hwAccelMode.badge
@@ -3303,7 +3238,7 @@ fun PlayerScreen(
                             fontSize = 12.sp
                         )
                         Text(
-                            text = "الترجمة الذكية AI: ${if (aiSmartSubtitlesEnabled) "مفعّلة" else "متوقفة"} • تزامن مضمن: ${if (hasEmbeddedSubtitles) "متوفر (${embeddedSubtitleLang ?: "تلقائي"})" else "غير متوفر"}",
+                            text = "الترجمة الذكية AI: ${if (aiSmartSubtitlesEnabled) "مفعّلة (لجميع السيرفرات)" else "متوقفة"} • نمط الذكاء: ${if (hasEmbeddedSubtitles) "تزامن صوتي فوري 100%" else "ذكاء اصطناعي فائق التزامن (Gemini)"}",
                             color = TextWhite,
                             fontSize = 12.sp
                         )
