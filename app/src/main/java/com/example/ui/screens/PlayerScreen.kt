@@ -2379,7 +2379,7 @@ fun PlayerScreen(
                                 "vidlink", "vidfast", "vidrock",
                                 "vidzee", "xpass", "vidy", "vidup",
                                 "vidqueen", "vidly", "movenerds", "cineruv", "hexa", "cinezo",
-                                "vidsrc", "vidstuck",
+                                "vidsrc", "vidstuck", "0vidads", "vidads",
                                 "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
                                 "hls", "m3u8", "mp4",
                                 "stream", "cdn", "themoviedb", "tmdb", "embed", "google"

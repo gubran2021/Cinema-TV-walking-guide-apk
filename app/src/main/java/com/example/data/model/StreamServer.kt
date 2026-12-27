@@ -130,8 +130,8 @@ data class StreamServer(
                 id = "vidsrc",
                 name = "VidSrc Server (سيرفر 14)",
                 description = "سيرفر رئيسي شهير يدعم الأفلام والمسلسلات بثبات عالي",
-                movieUrlPattern = "https://vidsrc.tw/embed/movie?tmdb={id}",
-                tvUrlPattern = "https://vidsrc.tw/embed/tv?tmdb={id}&season={s}&episode={e}"
+                movieUrlPattern = "https://vidsrc.tw/embed/movie/{id}",
+                tvUrlPattern = "https://vidsrc.tw/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidstuck",
@@ -139,6 +139,13 @@ data class StreamServer(
                 description = "سيرفر إضافي سريع وخفيف لمشاهدة الأفلام والمسلسلات",
                 movieUrlPattern = "https://www.vidstuck.cc/embed/movie/{id}",
                 tvUrlPattern = "https://www.vidstuck.cc/embed/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "vidads",
+                name = "0VidAds Server (سيرفر 16)",
+                description = "سيرفر مخصص مع دعم العلامة التجارية StreameX",
+                movieUrlPattern = "https://0vidads.top/embed/movie/{id}/?branding=StreameX&loading=1&back=true",
+                tvUrlPattern = "https://0vidads.top/embed/tv/{id}/{s}/{e}/?branding=StreameX&loading=1&back=true"
             )
         )
 
