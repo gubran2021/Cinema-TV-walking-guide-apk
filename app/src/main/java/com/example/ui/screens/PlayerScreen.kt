@@ -812,8 +812,8 @@ fun PlayerScreen(
                     // Never switch away while the embedded server is actively reporting playback/time
                     if (!hasBridgeTime) {
                         val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
-                        if (!serverReloadRetryDone && (stageElapsedMs >= 22_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 6_000L))) {
-                            // Stage 1: Always reload and re-verify the current server once before ever giving up
+                        if (!serverReloadRetryDone && (stageElapsedMs >= 15_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))) {
+                            // Stage 1 (15s): Reload and re-verify the current server once before switching
                             serverReloadRetryDone = true
                             mainFrameFatalErrorCode = 0
                             mainFrameFatalErrorUrl = null
@@ -829,9 +829,9 @@ fun PlayerScreen(
                         if (serverReloadRetryDone &&
                             autoServerEnabled &&
                             customStreamUrl.isNullOrBlank() &&
-                            (stageElapsedMs >= 25_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 6_000L))
+                            (stageElapsedMs >= 15_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))
                         ) {
-                            // Stage 2: Current server failed initial load AND full reload retry with zero streams and zero playback
+                            // Stage 2 (total 30s): Current server failed initial load AND full reload retry
                             val switched = tryAdvanceToNextServerConfirmed("⚠️ تم التأكد من عدم عمل السيرفر — انتقال تلقائي إلى:")
                             if (switched) {
                                 break
@@ -875,7 +875,7 @@ fun PlayerScreen(
         }
     }
 
-    // Watchdog: escalate only after confirming buffer progress completely stalled and exhausting alternative streams/reload on the same server.
+    // Watchdog: switch after 30 seconds without starting playback, exhausting alternative streams/reload on the same server first.
     LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode, streamRetryNonce) {
         val currentStreamUrl = activePlayerStreamUrl
         if (isUsingNativePlayer && !nativePlaybackStarted && !currentStreamUrl.isNullOrBlank()) {
@@ -887,13 +887,13 @@ fun PlayerScreen(
                 totalWaitMs += 2_000L
                 val currentBuffered = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
                 if (currentBuffered > lastBufferedPosMs + 500L) {
-                    // Stream is actively downloading/buffering — do NOT abandon the server
+                    // Stream is actively downloading/buffering — do NOT abandon the server prematurely
                     lastBufferedPosMs = currentBuffered
                     stallElapsedMs = 0L
                 } else if (!hasBridgeTime) {
                     stallElapsedMs += 2_000L
                 }
-                if (stallElapsedMs >= 24_000L || totalWaitMs >= 45_000L) {
+                if (stallElapsedMs >= 30_000L || totalWaitMs >= 30_000L) {
                     if (!hasBridgeTime && isUsingNativePlayer && !nativePlaybackStarted && activePlayerStreamUrl == currentStreamUrl) {
                         tryNextCandidateOrFailover(
                             failedUrl = currentStreamUrl,
