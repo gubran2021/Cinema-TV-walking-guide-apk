@@ -453,6 +453,8 @@ fun PlayerScreen(
             ?: HardwareAccelMode.HW_PLUS
         mutableStateOf(initial)
     }
+    var hwTempFallbackActive by remember { mutableStateOf(false) }
+    var hwFallbackAttemptedForStream by remember { mutableStateOf<String?>(null) }
 
     // Web Mode TV State
     var webModeTv by remember { mutableStateOf(true) }
@@ -639,6 +641,8 @@ fun PlayerScreen(
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         droppedVideoFramesCounter[0] = 0
+        hwTempFallbackActive = false
+        hwFallbackAttemptedForStream = null
         pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
         activeOnlineCueText = null
@@ -724,26 +728,62 @@ fun PlayerScreen(
         }
     }
 
-    // Watchdog: if ExoPlayer received a stream URL but stays stuck buffering without reaching STATE_READY, auto-switch server
-    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled) {
-        if (isUsingNativePlayer && !nativePlaybackStarted && !activePlayerStreamUrl.isNullOrBlank() && autoServerEnabled && customStreamUrl.isNullOrBlank()) {
-            delay(14_000L)
-            if (isUsingNativePlayer && !nativePlaybackStarted) {
-                val total = orderedServers.size
-                if (autoSwitchAttempts < total - 1) {
-                    exoPlayerInstance?.stop()
-                    isUsingNativePlayer = false
-                    nativeIsBuffering = false
-                    showBufferingOverlay = false
-                    sniffedStream = null
-                    autoSwitchAttempts += 1
-                    val nextIdx = (serverIndex + 1) % total
-                    val nextServer = orderedServers[nextIdx]
-                    serverIndex = nextIdx
-                    isLoading = true
-                    hasBridgeTime = false
-                    resumeBackgroundWebView(webViewInstance)
-                    triggerHudBanner("🔄 تأخر استجابة البث — انتقال تلقائي إلى: ${nextServer.name}")
+    // Auto HW+ Recovery: return from temporary SW fallback back to HW+ after 5 seconds
+    LaunchedEffect(hwTempFallbackActive) {
+        if (hwTempFallbackActive) {
+            delay(5_000L)
+            if (hwTempFallbackActive && hwAccelMode == HardwareAccelMode.SW) {
+                val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
+                if (isUsingNativePlayer && currentPos >= 3_000L) {
+                    pendingModeSwitchPosMs = currentPos
+                }
+                activeVideoDecoderName = null
+                activeVideoDecoderIsHardware = null
+                droppedVideoFramesCounter[0] = 0
+                hwTempFallbackActive = false
+                hwAccelMode = HardwareAccelMode.HW_PLUS
+                triggerHudBanner("⚡ Auto HW+ Recovery — تمت العودة تلقائياً إلى HW+")
+            }
+        }
+    }
+
+    // Watchdog: if ExoPlayer stalls on HW+, automatically fall back to SW first (and recover to HW+ after 5s);
+    // otherwise auto-switch to the next server when buffering stays stuck without reaching STATE_READY.
+    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode) {
+        val currentStreamUrl = activePlayerStreamUrl
+        if (isUsingNativePlayer && !nativePlaybackStarted && !currentStreamUrl.isNullOrBlank()) {
+            if (hwAccelMode == HardwareAccelMode.HW_PLUS && hwFallbackAttemptedForStream != currentStreamUrl) {
+                delay(8_000L)
+                if (isUsingNativePlayer && !nativePlaybackStarted && hwAccelMode == HardwareAccelMode.HW_PLUS && hwFallbackAttemptedForStream != currentStreamUrl) {
+                    hwFallbackAttemptedForStream = currentStreamUrl
+                    activeVideoDecoderName = null
+                    activeVideoDecoderIsHardware = null
+                    droppedVideoFramesCounter[0] = 0
+                    hwTempFallbackActive = true
+                    hwAccelMode = HardwareAccelMode.SW
+                    triggerHudBanner("⚡ تعذر البدء بـ HW+ — تحويل تلقائي إلى SW (العودة إلى HW+ بعد 5 ثوانٍ)")
+                    return@LaunchedEffect
+                }
+            }
+            if (autoServerEnabled && customStreamUrl.isNullOrBlank()) {
+                delay(14_000L)
+                if (isUsingNativePlayer && !nativePlaybackStarted) {
+                    val total = orderedServers.size
+                    if (autoSwitchAttempts < total - 1) {
+                        exoPlayerInstance?.stop()
+                        isUsingNativePlayer = false
+                        nativeIsBuffering = false
+                        showBufferingOverlay = false
+                        sniffedStream = null
+                        autoSwitchAttempts += 1
+                        val nextIdx = (serverIndex + 1) % total
+                        val nextServer = orderedServers[nextIdx]
+                        serverIndex = nextIdx
+                        isLoading = true
+                        hasBridgeTime = false
+                        resumeBackgroundWebView(webViewInstance)
+                        triggerHudBanner("🔄 تأخر استجابة البث — انتقال تلقائي إلى: ${nextServer.name}")
+                    }
                 }
             }
         }
@@ -1094,6 +1134,24 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    // Auto HW+ Recovery: retry same stream temporarily on SW before failing over to next server
+                    if (hwAccelMode == HardwareAccelMode.HW_PLUS && hwFallbackAttemptedForStream != stream.streamUrl) {
+                        val currentPos = player.currentPosition.coerceAtLeast(0L)
+                        if (currentPos >= 3_000L) {
+                            pendingModeSwitchPosMs = currentPos
+                        }
+                        hwFallbackAttemptedForStream = stream.streamUrl
+                        activeVideoDecoderName = null
+                        activeVideoDecoderIsHardware = null
+                        droppedVideoFramesCounter[0] = 0
+                        nativePlaybackStarted = false
+                        nativeIsBuffering = true
+                        hwTempFallbackActive = true
+                        hwAccelMode = HardwareAccelMode.SW
+                        triggerHudBanner("⚡ تعذر التشغيل بـ HW+ — تحويل تلقائي إلى SW (العودة إلى HW+ بعد 5 ثوانٍ)")
+                        return
+                    }
+
                     // Keep raw web page hidden behind a solid black screen and automatically advance to next server
                     isUsingNativePlayer = false
                     nativePlaybackStarted = false
@@ -1250,6 +1308,7 @@ fun PlayerScreen(
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         droppedVideoFramesCounter[0] = 0
+        hwTempFallbackActive = false
         hwAccelMode = nextMode
         onSaveHwAccelMode(nextMode.name)
         triggerHudBanner("⚡ تسريع العتاد: ${nextMode.labelAr}")
