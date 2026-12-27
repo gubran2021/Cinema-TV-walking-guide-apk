@@ -22,6 +22,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -484,9 +485,15 @@ fun PlayerScreen(
     }
     var lastSavedPositionMs by remember { mutableLongStateOf(0L) }
 
-    // Automatic Server Failover State
+    // Automatic Server Failover State (only switches after confirming the current server truly cannot play)
     var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
     var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
+    var failedStreamUrlsForServer by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var serverReloadRetryDone by remember { mutableStateOf(false) }
+    var directStreamRetryDone by remember { mutableStateOf(false) }
+    var streamRetryNonce by remember { mutableIntStateOf(0) }
+    var mainFrameFatalErrorCode by remember { mutableIntStateOf(0) }
+    var mainFrameFatalErrorUrl by remember { mutableStateOf<String?>(null) }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -612,10 +619,138 @@ fun PlayerScreen(
         }
     }
 
+    fun resetServerVerificationState() {
+        failedStreamUrlsForServer = emptySet()
+        serverReloadRetryDone = false
+        directStreamRetryDone = false
+        mainFrameFatalErrorCode = 0
+        mainFrameFatalErrorUrl = null
+    }
+
+    fun tryAdvanceToNextServerConfirmed(bannerPrefix: String): Boolean {
+        val total = orderedServers.size
+        if (autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
+            exoPlayerInstance?.stop()
+            exoPlayerInstance?.clearMediaItems()
+            resetServerVerificationState()
+            isUsingNativePlayer = false
+            nativePlaybackStarted = false
+            nativeIsBuffering = false
+            showBufferingOverlay = false
+            webFallbackRevealed = false
+            sniffedStream = null
+            hasBridgeTime = false
+            isLoading = true
+            hwTempFallbackActive = false
+            recoveryCountdownSec = 0
+            decoderEngine.resetForStream(null)
+            autoSwitchAttempts += 1
+            val nextIdx = (serverIndex + 1) % total
+            val nextServer = orderedServers[nextIdx]
+            serverIndex = nextIdx
+            resumeBackgroundWebView(webViewInstance)
+            triggerHudBanner("$bannerPrefix ${nextServer.name}")
+            return true
+        }
+        return false
+    }
+
+    // Attempts every recovery option on the current server before allowing failover to another server.
+    // Returns true if staying on the current server for another check; false if failover/exhausted.
+    fun tryNextCandidateOrFailover(failedUrl: String?, confirmBannerPrefix: String): Boolean {
+        val updatedFailed = if (!failedUrl.isNullOrBlank()) {
+            failedStreamUrlsForServer + failedUrl
+        } else {
+            failedStreamUrlsForServer
+        }
+        failedStreamUrlsForServer = updatedFailed
+        hwTempFallbackActive = false
+        recoveryCountdownSec = 0
+
+        // 1. Try any other untried captured stream on the exact same server first
+        val nextCandidate = discoveredStreams
+            .filter { it.streamUrl !in updatedFailed }
+            .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+        if (nextCandidate != null) {
+            exoPlayerInstance?.stop()
+            exoPlayerInstance?.clearMediaItems()
+            availableQualityTracks = emptyList()
+            manualQualityTrackId = null
+            activeVideoBitrateBps = 0
+            activeVideoResolution = null
+            nativePlaybackStarted = false
+            nativeIsBuffering = true
+            showBufferingOverlay = false
+            webFallbackRevealed = false
+            isLoading = true
+            sniffedStream = nextCandidate
+            triggerHudBanner("🔄 تجربة رابط بث بديل على نفس السيرفر...")
+            return true
+        }
+
+        // 2. For direct media links, retry once cleanly before declaring the link dead
+        if (NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
+            if (!directStreamRetryDone) {
+                directStreamRetryDone = true
+                failedStreamUrlsForServer = emptySet()
+                nativePlaybackStarted = false
+                nativeIsBuffering = true
+                showBufferingOverlay = false
+                isLoading = true
+                streamRetryNonce += 1
+                triggerHudBanner("🔄 إعادة التحقق من رابط البث المباشر قبل الانتقال...")
+                return true
+            }
+        } else if (!serverReloadRetryDone) {
+            // 3. Reload the current server's embed page once to obtain fresh tokens/streams
+            serverReloadRetryDone = true
+            mainFrameFatalErrorCode = 0
+            mainFrameFatalErrorUrl = null
+            exoPlayerInstance?.stop()
+            exoPlayerInstance?.clearMediaItems()
+            isUsingNativePlayer = false
+            nativePlaybackStarted = false
+            nativeIsBuffering = false
+            showBufferingOverlay = false
+            webFallbackRevealed = false
+            hasBridgeTime = false
+            isLoading = true
+            sniffedStream = null
+            webViewInstance?.let { wv ->
+                resumeBackgroundWebView(wv)
+                loadUrlInWebView(wv, activeUrl)
+            }
+            triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
+            return true
+        }
+
+        // 4. Only now is the current server confirmed unplayable — allow switching to the next server
+        val switched = tryAdvanceToNextServerConfirmed(confirmBannerPrefix)
+        if (!switched) {
+            exoPlayerInstance?.stop()
+            isUsingNativePlayer = false
+            nativePlaybackStarted = false
+            nativeIsBuffering = false
+            showBufferingOverlay = false
+            webFallbackRevealed = false
+            isLoading = true
+            sniffedStream = null
+            val wv = webViewInstance
+            resumeBackgroundWebView(wv)
+            if (autoServerEnabled && customStreamUrl.isNullOrBlank()) {
+                triggerHudBanner("⚠️ تم التأكد من تعذر تشغيل جميع السيرفرات، جرّب إعادة المحاولة أو التبديل يدوياً")
+            } else {
+                triggerHudBanner("⚠️ تم التأكد من تعذر تشغيل رابط هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
+            }
+        }
+        return false
+    }
+
     // Check immediately if the passed URL is already a direct video stream (.m3u8 / .mp4 / .mpd)
     LaunchedEffect(activeUrl) {
         exoPlayerInstance?.stop()
         exoPlayerInstance?.clearMediaItems()
+        resetServerVerificationState()
         isUsingNativePlayer = false
         nativePlaybackStarted = false
         nativeIsBuffering = false
@@ -664,30 +799,58 @@ fun PlayerScreen(
         }
     }
 
-    // Keep background web player permanently hidden behind a solid black screen, retry autoplay (including same-origin iframes), and auto-switch server fast if current server doesn't start
+    // Keep background web player hidden behind a solid black screen, retry autoplay (including same-origin iframes),
+    // and only switch servers after verifying that the current server yields no playback and fails a full reload retry.
     LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, autoServerEnabled) {
         if (!isUsingNativePlayer) {
-            var elapsedMs = 0L
+            var stageElapsedMs = 0L
+            var announcedAllExhausted = false
             while (!isUsingNativePlayer && sniffedStream == null) {
                 delay(1_500L)
-                elapsedMs += 1_500L
+                stageElapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    if (autoServerEnabled && customStreamUrl.isNullOrBlank() && elapsedMs >= 12_000L) {
-                        val total = orderedServers.size
-                        if (autoSwitchAttempts < total - 1) {
-                            autoSwitchAttempts += 1
-                            val nextIdx = (serverIndex + 1) % total
-                            val nextServer = orderedServers[nextIdx]
-                            serverIndex = nextIdx
-                            isLoading = true
-                            hasBridgeTime = false
-                            webFallbackRevealed = false
-                            triggerHudBanner("🔄 Server Auto — انتقال سريع إلى: ${nextServer.name}")
-                            break
-                        } else if (elapsedMs == 12_000L) {
-                            triggerHudBanner("⚠️ تعذر استقبال البث تلقائياً من جميع السيرفرات، جرّب إعادة المحاولة")
+                    // Never abandon a server if an untried captured stream is already waiting
+                    val pendingCandidate = discoveredStreams
+                        .filter { it.streamUrl !in failedStreamUrlsForServer }
+                        .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                    if (preferBuiltInPlayer && pendingCandidate != null) {
+                        sniffedStream = pendingCandidate
+                        break
+                    }
+
+                    // Never switch away while the embedded server is actively reporting playback/time
+                    if (!hasBridgeTime) {
+                        val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
+                        if (!serverReloadRetryDone && (stageElapsedMs >= 22_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 6_000L))) {
+                            // Stage 1: Always reload and re-verify the current server once before ever giving up
+                            serverReloadRetryDone = true
+                            mainFrameFatalErrorCode = 0
+                            mainFrameFatalErrorUrl = null
+                            stageElapsedMs = 0L
+                            webViewInstance?.let { wv ->
+                                resumeBackgroundWebView(wv)
+                                loadUrlInWebView(wv, activeUrl)
+                            }
+                            triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
+                            continue
+                        }
+
+                        if (serverReloadRetryDone &&
+                            autoServerEnabled &&
+                            customStreamUrl.isNullOrBlank() &&
+                            (stageElapsedMs >= 25_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 6_000L))
+                        ) {
+                            // Stage 2: Current server failed initial load AND full reload retry with zero streams and zero playback
+                            val switched = tryAdvanceToNextServerConfirmed("⚠️ تم التأكد من عدم عمل السيرفر — انتقال تلقائي إلى:")
+                            if (switched) {
+                                break
+                            } else if (!announcedAllExhausted) {
+                                announcedAllExhausted = true
+                                triggerHudBanner("⚠️ تم التحقق من جميع السيرفرات وتعذر استقبال البث تلقائياً")
+                            }
                         }
                     }
+
                     webViewInstance?.evaluateJavascript(
                         """
                         (function() {
@@ -753,7 +916,6 @@ fun PlayerScreen(
                 droppedVideoFramesCounter[0] = 0
                 hwTempFallbackActive = false
                 hwAccelMode = HardwareAccelMode.HW_PLUS
-                triggerHudBanner(action.reasonAr)
             } else {
                 hwTempFallbackActive = false
             }
@@ -764,8 +926,8 @@ fun PlayerScreen(
     }
 
     // Watchdog: if ExoPlayer stalls on HW+, let SmartAdaptiveDecoderEngine trigger temporary SW fallback (3s playback auto-recovery);
-    // otherwise auto-switch to the next server when buffering stays stuck without reaching STATE_READY.
-    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode) {
+    // only escalate after confirming buffer progress completely stalled and exhausting alternative streams/reload on the same server.
+    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode, streamRetryNonce) {
         val currentStreamUrl = activePlayerStreamUrl
         if (isUsingNativePlayer && !nativePlaybackStarted && !currentStreamUrl.isNullOrBlank()) {
             if (hwAccelMode == HardwareAccelMode.HW_PLUS) {
@@ -779,37 +941,39 @@ fun PlayerScreen(
                         droppedVideoFramesCounter[0] = 0
                         hwTempFallbackActive = action.scheduleRecoveryMs != null
                         hwAccelMode = HardwareAccelMode.SW
-                        triggerHudBanner(action.reasonAr)
                         return@LaunchedEffect
                     }
                 }
             }
-            if (autoServerEnabled && customStreamUrl.isNullOrBlank()) {
-                delay(14_000L)
-                if (isUsingNativePlayer && !nativePlaybackStarted) {
-                    val total = orderedServers.size
-                    if (autoSwitchAttempts < total - 1) {
-                        exoPlayerInstance?.stop()
-                        isUsingNativePlayer = false
-                        nativeIsBuffering = false
-                        showBufferingOverlay = false
-                        sniffedStream = null
-                        autoSwitchAttempts += 1
-                        val nextIdx = (serverIndex + 1) % total
-                        val nextServer = orderedServers[nextIdx]
-                        serverIndex = nextIdx
-                        isLoading = true
-                        hasBridgeTime = false
-                        resumeBackgroundWebView(webViewInstance)
-                        triggerHudBanner("🔄 تأخر استجابة البث — انتقال تلقائي إلى: ${nextServer.name}")
+            var stallElapsedMs = 0L
+            var totalWaitMs = 0L
+            var lastBufferedPosMs = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
+            while (isUsingNativePlayer && !nativePlaybackStarted && activePlayerStreamUrl == currentStreamUrl) {
+                delay(2_000L)
+                totalWaitMs += 2_000L
+                val currentBuffered = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
+                if (currentBuffered > lastBufferedPosMs + 500L) {
+                    // Stream is actively downloading/buffering — do NOT abandon the server
+                    lastBufferedPosMs = currentBuffered
+                    stallElapsedMs = 0L
+                } else if (!hasBridgeTime) {
+                    stallElapsedMs += 2_000L
+                }
+                if (stallElapsedMs >= 24_000L || totalWaitMs >= 45_000L) {
+                    if (!hasBridgeTime && isUsingNativePlayer && !nativePlaybackStarted && activePlayerStreamUrl == currentStreamUrl) {
+                        tryNextCandidateOrFailover(
+                            failedUrl = currentStreamUrl,
+                            confirmBannerPrefix = "⚠️ تم التأكد من تعذر تشغيل السيرفر — انتقال تلقائي إلى:"
+                        )
                     }
+                    break
                 }
             }
         }
     }
 
     // Initialize and play inside Built-in Native Media3 ExoPlayer whenever a stream is captured or HW mode changes
-    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode) {
+    LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode, streamRetryNonce) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
             // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
@@ -980,7 +1144,6 @@ fun PlayerScreen(
                                 droppedVideoFramesCounter[0] = 0
                                 hwTempFallbackActive = action.scheduleRecoveryMs != null
                                 hwAccelMode = HardwareAccelMode.SW
-                                triggerHudBanner(action.reasonAr)
                             }
                         }
                     }
@@ -1201,42 +1364,14 @@ fun PlayerScreen(
                         nativeIsBuffering = true
                         hwTempFallbackActive = action.scheduleRecoveryMs != null
                         hwAccelMode = HardwareAccelMode.SW
-                        triggerHudBanner(action.reasonAr)
                         return
                     }
 
-                    // Keep raw web page hidden behind a solid black screen and automatically advance to next server
-                    hwTempFallbackActive = false
-                    recoveryCountdownSec = 0
-                    isUsingNativePlayer = false
-                    nativePlaybackStarted = false
-                    webFallbackRevealed = false
-                    nativeIsBuffering = false
-                    showBufferingOverlay = false
-                    isLoading = true
-                    sniffedStream = null
-                    val wv = webViewInstance
-                    val needsManualReload = backgroundWebViewBlanked[0]
-                    resumeBackgroundWebView(wv)
-                    val total = orderedServers.size
-                    if (autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
-                        autoSwitchAttempts += 1
-                        val nextIdx = (serverIndex + 1) % total
-                        val nextServer = orderedServers[nextIdx]
-                        serverIndex = nextIdx
-                        hasBridgeTime = false
-                        triggerHudBanner("🔄 Server Auto — انتقال تلقائي إلى: ${nextServer.name}")
-                    } else {
-                        if (needsManualReload && !NativeStreamSniffer.isDirectMediaUrl(activeUrl)) {
-                            wv?.let { loadUrlInWebView(it, activeUrl) }
-                        } else {
-                            wv?.evaluateJavascript(
-                                "window.__cinemaNativeActive = false; if (typeof window.__cinemaForceAutoPlay === 'function') window.__cinemaForceAutoPlay();",
-                                null
-                            )
-                        }
-                        triggerHudBanner("⚠️ تعذر التشغيل المباشر على هذا السيرفر، بدّل السيرفر بـ CH+/CH-")
-                    }
+                    // Before abandoning the server, exhaust all untried captured streams and retry/reload once.
+                    tryNextCandidateOrFailover(
+                        failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
+                        confirmBannerPrefix = "⚠️ تم التأكد من عدم عمل رابط السيرفر — انتقال تلقائي إلى:"
+                    )
                 }
             })
 
@@ -1332,6 +1467,7 @@ fun PlayerScreen(
         }
         serverIndex = (serverIndex + delta + total) % total
         autoSwitchAttempts = 0
+        resetServerVerificationState()
         val newServer = orderedServers[serverIndex]
         triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
         isLoading = true
@@ -2005,6 +2141,56 @@ fun PlayerScreen(
                             }
                         }
 
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (isUsingNativePlayer || hasBridgeTime || request == null || error == null) return
+                            val reqUrl = request.url?.toString().orEmpty()
+                            val activeHost = runCatching { Uri.parse(activeUrl).host?.lowercase() }.getOrNull()
+                            val reqHost = request.url?.host?.lowercase()
+                            val matchesServerDocument = request.isForMainFrame ||
+                                (!activeHost.isNullOrBlank() && reqHost == activeHost && reqUrl.startsWith(activeUrl.substringBefore('?'), ignoreCase = true))
+                            if (!matchesServerDocument) return
+                            val code = error.errorCode
+                            val isFatalLinkError = code == WebViewClient.ERROR_HOST_LOOKUP ||
+                                code == WebViewClient.ERROR_CONNECT ||
+                                code == WebViewClient.ERROR_FILE_NOT_FOUND ||
+                                code == WebViewClient.ERROR_TIMEOUT ||
+                                code == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE
+                            if (isFatalLinkError) {
+                                mainHandler.post {
+                                    mainFrameFatalErrorCode = code
+                                    mainFrameFatalErrorUrl = reqUrl
+                                }
+                            }
+                        }
+
+                        override fun onReceivedHttpError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            errorResponse: WebResourceResponse?
+                        ) {
+                            super.onReceivedHttpError(view, request, errorResponse)
+                            if (isUsingNativePlayer || hasBridgeTime || request == null || errorResponse == null) return
+                            val reqUrl = request.url?.toString().orEmpty()
+                            val activeHost = runCatching { Uri.parse(activeUrl).host?.lowercase() }.getOrNull()
+                            val reqHost = request.url?.host?.lowercase()
+                            val matchesServerDocument = request.isForMainFrame ||
+                                (!activeHost.isNullOrBlank() && reqHost == activeHost && reqUrl.startsWith(activeUrl.substringBefore('?'), ignoreCase = true))
+                            if (!matchesServerDocument) return
+                            // Only treat definitive dead-link HTTP codes as fatal; exclude 403/503 (often Cloudflare challenges)
+                            val status = errorResponse.statusCode
+                            if (status == 404 || status == 410 || status == 502 || status == 504) {
+                                mainHandler.post {
+                                    mainFrameFatalErrorCode = status
+                                    mainFrameFatalErrorUrl = reqUrl
+                                }
+                            }
+                        }
+
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?
@@ -2024,7 +2210,7 @@ fun PlayerScreen(
                                             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                                             .take(20)
                                     }
-                                    if (preferBuiltInPlayer && !nativePlaybackStarted) {
+                                    if (preferBuiltInPlayer && !nativePlaybackStarted && captured.streamUrl !in failedStreamUrlsForServer) {
                                         val latest = sniffedStream
                                         if (latest == null || (
                                             !isUsingNativePlayer &&
@@ -2849,6 +3035,7 @@ fun PlayerScreen(
                                         exoPlayerInstance?.prepare()
                                         exoPlayerInstance?.play()
                                     } else {
+                                        resetServerVerificationState()
                                         isLoading = true
                                         sniffedStream = null
                                         webViewInstance?.let { loadUrlInWebView(it, activeUrl) }
@@ -3139,6 +3326,7 @@ fun PlayerScreen(
                 onSelectServer = { server ->
                     serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
                     autoSwitchAttempts = 0
+                    resetServerVerificationState()
                     isLoading = true
                     hasBridgeTime = false
                     isUsingNativePlayer = false
