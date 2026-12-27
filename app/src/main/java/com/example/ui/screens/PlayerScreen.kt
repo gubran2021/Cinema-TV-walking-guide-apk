@@ -151,6 +151,7 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.R
@@ -432,6 +433,9 @@ fun PlayerScreen(
     val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     val mediaCodecDecoder = remember { MediaCodecHardwareDecoder() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
+    var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
+    var pendingSeekSetAtMs by remember { mutableLongStateOf(0L) }
+    var pendingSeekRetried by remember { mutableStateOf(false) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
     val sharedOkHttpClient = remember {
         OkHttpClient.Builder()
@@ -763,6 +767,9 @@ fun PlayerScreen(
         droppedVideoFramesCounter[0] = 0
         mediaCodecDecoder.reset()
         pendingModeSwitchPosMs = 0L
+        pendingSeekTargetMs = null
+        pendingSeekSetAtMs = 0L
+        pendingSeekRetried = false
         activePlayerStreamUrl = null
         activeOnlineCueText = null
         hasEmbeddedSubtitles = false
@@ -975,6 +982,8 @@ fun PlayerScreen(
                 put("Referer", stream.referer)
                 put("User-Agent", stream.userAgent)
                 put("Accept", "*/*")
+                // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
+                put("Accept-Encoding", "identity")
                 if (!stream.origin.isNullOrBlank()) {
                     put("Origin", stream.origin)
                 }
@@ -984,6 +993,10 @@ fun PlayerScreen(
             }
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
+            val extractorsFactory = DefaultExtractorsFactory()
+                .setConstantBitrateSeekingEnabled(true)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
             // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
             // Media3's built-in fallback seamlessly selects the next supported codec when needed.
@@ -1040,7 +1053,7 @@ fun PlayerScreen(
             val player = ExoPlayer.Builder(context, renderersFactory)
                 .setTrackSelector(trackSelector)
                 .setLoadControl(loadControl)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(mediaSourceFactory)
                 .setAudioAttributes(audioAttributes, true)
                 .setHandleAudioBecomingNoisy(true)
                 .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -1048,7 +1061,8 @@ fun PlayerScreen(
                 .setUsePlatformDiagnostics(false)
                 .build()
                 .apply {
-                    setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    // Use exact/default seeking so streams with sparse keyframes never jump back toward 0:00
+                    setSeekParameters(SeekParameters.DEFAULT)
                 }
 
             droppedVideoFramesCounter[0] = 0
@@ -1278,6 +1292,32 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    val code = error.errorCode
+                    val intendedPos = (pendingSeekTargetMs ?: player.currentPosition.coerceAtLeast(0L))
+                        .coerceAtLeast(playbackPosMs)
+
+                    // Recover inline if a seek temporarily landed past a live/range window instead of jumping back to 0:00
+                    if (code == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW ||
+                        code == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE
+                    ) {
+                        val dur = player.duration
+                        val safeTarget = if (dur > 0L) intendedPos.coerceIn(0L, (dur - 2_000L).coerceAtLeast(0L)) else 0L
+                        pendingSeekTargetMs = safeTarget.takeIf { it > 0L }
+                        pendingSeekSetAtMs = SystemClock.elapsedRealtime()
+                        player.seekTo(safeTarget)
+                        player.prepare()
+                        player.playWhenReady = true
+                        player.play()
+                        return
+                    }
+
+                    // Preserve the user's current/sought timestamp if another stream on the same server recovers
+                    if (intendedPos >= 3_000L) {
+                        pendingModeSwitchPosMs = intendedPos
+                    }
+                    pendingSeekTargetMs = null
+                    pendingSeekRetried = false
+
                     // Before abandoning the server, exhaust all untried captured streams and retry/reload once.
                     tryNextCandidateOrFailover(
                         failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
@@ -1331,12 +1371,49 @@ fun PlayerScreen(
                     activeOnlineCueText = activeCueText
                     lastCueText = activeCueText
                 }
-                if (showControls && (lastEmittedPosMs < 0L || kotlin.math.abs(pos - lastEmittedPosMs) >= 400L)) {
-                    playbackPosMs = pos
-                    lastEmittedPosMs = pos
-                } else if (lastEmittedPosMs < 0L) {
-                    playbackPosMs = pos
-                    lastEmittedPosMs = pos
+                val activeSeekTarget = pendingSeekTargetMs
+                val seekAgeMs = if (activeSeekTarget != null) SystemClock.elapsedRealtime() - pendingSeekSetAtMs else Long.MAX_VALUE
+                if (activeSeekTarget != null) {
+                    val arrivedNearTarget = kotlin.math.abs(pos - activeSeekTarget) <= 3_500L
+                    val snappedBackToStart = activeSeekTarget >= 10_000L &&
+                        pos < 3_000L &&
+                        player.playbackState == Player.STATE_READY &&
+                        !player.isLoading &&
+                        seekAgeMs >= 900L
+
+                    if (arrivedNearTarget) {
+                        pendingSeekTargetMs = null
+                        pendingSeekRetried = false
+                    } else if (snappedBackToStart) {
+                        if (!pendingSeekRetried) {
+                            // Retry once in case the server dropped the first byte-range seek handshake
+                            pendingSeekRetried = true
+                            pendingSeekSetAtMs = SystemClock.elapsedRealtime()
+                            player.seekTo(activeSeekTarget)
+                            playbackPosMs = activeSeekTarget
+                        } else {
+                            pendingSeekTargetMs = null
+                            pendingSeekRetried = false
+                            playbackPosMs = pos
+                            triggerHudBanner("⚠️ هذا السيرفر لا يدعم التقديم على هذا الرابط — جرّب سيرفراً آخر")
+                        }
+                    } else if (seekAgeMs >= 4_500L) {
+                        pendingSeekTargetMs = null
+                        pendingSeekRetried = false
+                    }
+                }
+
+                val holdPendingSeekUi = pendingSeekTargetMs != null &&
+                    (SystemClock.elapsedRealtime() - pendingSeekSetAtMs) < 4_500L
+
+                if (!holdPendingSeekUi) {
+                    if (showControls && (lastEmittedPosMs < 0L || kotlin.math.abs(pos - lastEmittedPosMs) >= 400L)) {
+                        playbackPosMs = pos
+                        lastEmittedPosMs = pos
+                    } else if (lastEmittedPosMs < 0L) {
+                        playbackPosMs = pos
+                        lastEmittedPosMs = pos
+                    }
                 }
                 if (tmdbId > 0 && pos >= 3_000L && kotlin.math.abs(pos - lastSavedPositionMs) >= 20_000L) {
                     lastSavedPositionMs = pos
@@ -1531,15 +1608,35 @@ fun PlayerScreen(
         }
     }
 
+    fun seekNativeTo(targetMs: Long, bannerLabel: String? = null) {
+        val player = exoPlayerInstance ?: return
+        if (!isUsingNativePlayer) return
+        val knownDur = player.duration.takeIf { it > 0L } ?: nativeDurationMs.takeIf { it > 0L }
+        val target = if (knownDur != null && knownDur > 0L) {
+            targetMs.coerceIn(0L, (knownDur - 500L).coerceAtLeast(0L))
+        } else {
+            targetMs.coerceAtLeast(0L)
+        }
+        pendingSeekTargetMs = target
+        pendingSeekSetAtMs = SystemClock.elapsedRealtime()
+        pendingSeekRetried = false
+        playbackPosMs = target
+        player.seekTo(target)
+        if (player.playbackState == Player.STATE_ENDED) {
+            player.playWhenReady = true
+            player.play()
+        }
+        if (!bannerLabel.isNullOrBlank()) {
+            triggerHudBanner(bannerLabel)
+        }
+    }
+
     fun seekNativeBy(deltaMs: Long) {
         val player = exoPlayerInstance ?: return
         if (!isUsingNativePlayer) return
-        val maxDur = if (player.duration > 0L) player.duration else Long.MAX_VALUE
-        val target = (player.currentPosition + deltaMs).coerceIn(0L, maxDur)
-        player.seekTo(target)
-        playbackPosMs = target
+        val basePos = pendingSeekTargetMs ?: player.currentPosition.coerceAtLeast(0L)
         val secLabel = if (deltaMs > 0) "+${deltaMs / 1000} ثانية ⏩" else "${deltaMs / 1000} ثانية ⏪"
-        triggerHudBanner(secLabel)
+        seekNativeTo(basePos + deltaMs, bannerLabel = secLabel)
     }
 
     fun togglePlayPause() {
@@ -2752,21 +2849,26 @@ fun PlayerScreen(
 
                                 Spacer(modifier = Modifier.width(8.dp))
 
-                                Text(
-                                    text = formatDurationMs(playbackPosMs),
-                                    color = CinemaGold,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-
                                 val maxDur = nativeDurationMs.coerceAtLeast(1L)
                                 var isSeekbarFocused by remember { mutableStateOf(false) }
                                 var dragFraction by remember { mutableStateOf<Float?>(null) }
                                 val currentFraction = (dragFraction ?: (playbackPosMs.toFloat() / maxDur.toFloat())).coerceIn(0f, 1f)
-                                val isLtr = false
+                                val displayPosMs = dragFraction?.let { (it * maxDur).toLong() } ?: playbackPosMs
                                 val thumbInsetPx = with(LocalDensity.current) { 10.dp.toPx() }
+                                val latestMaxDur by rememberUpdatedState(maxDur)
+                                val latestThumbInsetPx by rememberUpdatedState(thumbInsetPx)
+                                val latestSeekTo by rememberUpdatedState<((Long) -> Unit)> { target ->
+                                    seekNativeTo(target)
+                                }
                                 val trackHeightDp = if (isSeekbarFocused) 5.dp else 3.dp
                                 val thumbRadiusDp = if (isSeekbarFocused) 7.dp else 5.dp
+
+                                Text(
+                                    text = formatDurationMs(displayPosMs),
+                                    color = CinemaGold,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
 
                                 Box(
                                     contentAlignment = Alignment.Center,
@@ -2806,37 +2908,38 @@ fun PlayerScreen(
                                             }
                                         }
                                         .focusable()
-                                        .pointerInput(maxDur, isLtr) {
+                                        .pointerInput(Unit) {
                                             detectTapGestures { offset ->
-                                                val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                                val rawFrac = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                val inset = latestThumbInsetPx
+                                                val usableWidth = (size.width - inset * 2f).coerceAtLeast(1f)
+                                                val rawFrac = ((offset.x - inset) / usableWidth).coerceIn(0f, 1f)
                                                 val fraction = 1f - rawFrac
-                                                val target = (fraction * maxDur).toLong()
-                                                exoPlayerInstance?.seekTo(target)
-                                                playbackPosMs = target
+                                                val target = (fraction * latestMaxDur).toLong()
+                                                latestSeekTo(target)
                                                 interactionTick++
                                             }
                                         }
-                                        .pointerInput(maxDur, isLtr) {
+                                        .pointerInput(Unit) {
                                             detectHorizontalDragGestures(
                                                 onDragStart = { offset ->
-                                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                                    val rawFrac = ((offset.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                    val inset = latestThumbInsetPx
+                                                    val usableWidth = (size.width - inset * 2f).coerceAtLeast(1f)
+                                                    val rawFrac = ((offset.x - inset) / usableWidth).coerceIn(0f, 1f)
                                                     dragFraction = 1f - rawFrac
                                                     interactionTick++
                                                 },
                                                 onHorizontalDrag = { change, _ ->
                                                     change.consume()
-                                                    val usableWidth = (size.width - thumbInsetPx * 2f).coerceAtLeast(1f)
-                                                    val rawFrac = ((change.position.x - thumbInsetPx) / usableWidth).coerceIn(0f, 1f)
+                                                    val inset = latestThumbInsetPx
+                                                    val usableWidth = (size.width - inset * 2f).coerceAtLeast(1f)
+                                                    val rawFrac = ((change.position.x - inset) / usableWidth).coerceIn(0f, 1f)
                                                     dragFraction = 1f - rawFrac
                                                     interactionTick++
                                                 },
                                                 onDragEnd = {
                                                     dragFraction?.let { frac ->
-                                                        val target = (frac * maxDur).toLong()
-                                                        exoPlayerInstance?.seekTo(target)
-                                                        playbackPosMs = target
+                                                        val target = (frac * latestMaxDur).toLong()
+                                                        latestSeekTo(target)
                                                     }
                                                     dragFraction = null
                                                     interactionTick++
