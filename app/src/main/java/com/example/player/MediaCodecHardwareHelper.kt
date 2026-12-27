@@ -14,13 +14,14 @@ data class HardwareCodecCapability(
     val formatLabel: String,
     val mimeType: String,
     val decoderName: String,
-    val isAdaptive: Boolean = false
+    val isAdaptive: Boolean = false,
+    val maxResolutionLabel: String? = null
 )
 
 /**
- * Helper for real Android MediaCodec adaptive hardware-accelerated video decoding.
- * Queries android.media.MediaCodecList for adaptive playback support and builds a
- * smart, adaptive, quarantine-aware Media3 MediaCodecSelector.
+ * Helper for real Android MediaCodec hardware-accelerated video decoding.
+ * Queries android.media.MediaCodecList for hardware decoders, adaptive playback support,
+ * and VideoCapabilities resolution limits, building a clean hardware-first Media3 selector.
  */
 object MediaCodecHardwareHelper {
 
@@ -45,10 +46,8 @@ object MediaCodecHardwareHelper {
     @OptIn(UnstableApi::class)
     fun buildSelector(
         preferSoftware: Boolean,
-        quarantinedCodecs: Set<String> = emptySet(),
         preferAdaptiveHardware: Boolean = true
     ): MediaCodecSelector {
-        val normalizedQuarantine = quarantinedCodecs.map { it.lowercase(Locale.ROOT) }.toSet()
         return MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
                 mimeType,
@@ -58,28 +57,20 @@ object MediaCodecHardwareHelper {
             if (preferSoftware) {
                 decoders.sortedWith(
                     compareBy<MediaCodecInfo> { info ->
-                        val isQuarantined = info.name.lowercase(Locale.ROOT) in normalizedQuarantine
                         when {
-                            !isQuarantined && (isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated) -> 0
-                            !isQuarantined -> 1
-                            isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated -> 2
-                            else -> 3
+                            isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated -> 0
+                            else -> 1
                         }
                     }
                 )
             } else {
                 decoders.sortedWith(
                     compareBy<MediaCodecInfo> { info ->
-                        val isQuarantined = info.name.lowercase(Locale.ROOT) in normalizedQuarantine
-                        if (isQuarantined) {
-                            10
-                        } else {
-                            when {
-                                preferAdaptiveHardware && isHardwareDecoder(info) && info.adaptive -> 0
-                                isHardwareDecoder(info) -> 1
-                                !isLikelySoftwareDecoder(info.name) -> 2
-                                else -> 3
-                            }
+                        when {
+                            preferAdaptiveHardware && isHardwareDecoder(info) && info.adaptive -> 0
+                            isHardwareDecoder(info) -> 1
+                            !isLikelySoftwareDecoder(info.name) -> 2
+                            else -> 3
                         }
                     }
                 )
@@ -130,20 +121,27 @@ object MediaCodecHardwareHelper {
                     }
                     isHw && !isLikelySoftwareDecoder(info.name)
                 }.map { info ->
+                    val caps = runCatching { info.getCapabilitiesForType(mime) }.getOrNull()
                     val adaptive = runCatching {
-                        info.getCapabilitiesForType(mime)
-                            .isFeatureSupported(AndroidMediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                        caps?.isFeatureSupported(AndroidMediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback) == true
                     }.getOrDefault(false)
-                    info to adaptive
+                    val maxRes = runCatching {
+                        val vc = caps?.videoCapabilities
+                        val w = vc?.supportedWidths?.upper ?: 0
+                        val h = vc?.supportedHeights?.upper ?: 0
+                        if (w > 0 && h > 0) "${w}x${h}" else null
+                    }.getOrNull()
+                    Triple(info, adaptive, maxRes)
                 }
 
                 val best = matching.sortedByDescending { it.second }.firstOrNull()
-                best?.let { (info, adaptive) ->
+                best?.let { (info, adaptive, maxRes) ->
                     HardwareCodecCapability(
                         formatLabel = label,
                         mimeType = mime,
                         decoderName = info.name,
-                        isAdaptive = adaptive
+                        isAdaptive = adaptive,
+                        maxResolutionLabel = maxRes
                     )
                 }
             }

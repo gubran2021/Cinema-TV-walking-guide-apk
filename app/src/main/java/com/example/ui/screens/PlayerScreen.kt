@@ -157,9 +157,8 @@ import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.data.model.StreamServer
-import com.example.player.DecoderAction
+import com.example.player.MediaCodecHardwareDecoder
 import com.example.player.MediaCodecHardwareHelper
-import com.example.player.SmartAdaptiveDecoderEngine
 import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleLoadState
@@ -323,21 +322,21 @@ enum class HardwareAccelMode(
     val preferSoftwareCodec: Boolean
 ) {
     HW_PLUS(
-        labelAr = "محرك التكيّف الذكي (HW+)",
+        labelAr = "MediaCodec Hardware Decoder (HW+)",
         badge = "HW+",
         extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
         asyncQueueing = true,
         preferSoftwareCodec = false
     ),
     HW(
-        labelAr = "تسريع عتاد قياسي (HW)",
+        labelAr = "MediaCodec قياسي (HW)",
         badge = "HW",
         extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF,
         asyncQueueing = false,
         preferSoftwareCodec = false
     ),
     SW(
-        labelAr = "معالجة برمجية احتياطية (SW)",
+        labelAr = "معالجة برمجية (SW)",
         badge = "SW",
         extensionMode = DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON,
         asyncQueueing = false,
@@ -431,7 +430,7 @@ fun PlayerScreen(
     val droppedVideoFramesCounter = remember { IntArray(1) }
     val backgroundWebViewBlanked = remember { BooleanArray(1) }
     val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
-    val decoderEngine = remember { SmartAdaptiveDecoderEngine() }
+    val mediaCodecDecoder = remember { MediaCodecHardwareDecoder() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
     val sharedOkHttpClient = remember {
@@ -445,14 +444,12 @@ fun PlayerScreen(
             .build()
     }
 
-    // Hardware Acceleration Mode State (Default: HW+ powered by Smart Adaptive Decoder Engine)
+    // Hardware Acceleration Mode State (Default: MediaCodec Hardware Decoder HW+)
     var hwAccelMode by remember(initialHwAccelMode) {
         val initial = HardwareAccelMode.entries.firstOrNull { it.name == initialHwAccelMode }
             ?: HardwareAccelMode.HW_PLUS
         mutableStateOf(initial)
     }
-    var hwTempFallbackActive by remember { mutableStateOf(false) }
-    var recoveryCountdownSec by remember { mutableIntStateOf(0) }
 
     // Web Mode TV State
     var webModeTv by remember { mutableStateOf(true) }
@@ -641,9 +638,7 @@ fun PlayerScreen(
             sniffedStream = null
             hasBridgeTime = false
             isLoading = true
-            hwTempFallbackActive = false
-            recoveryCountdownSec = 0
-            decoderEngine.resetForStream(null)
+            mediaCodecDecoder.reset()
             autoSwitchAttempts += 1
             val nextIdx = (serverIndex + 1) % total
             val nextServer = orderedServers[nextIdx]
@@ -664,8 +659,6 @@ fun PlayerScreen(
             failedStreamUrlsForServer
         }
         failedStreamUrlsForServer = updatedFailed
-        hwTempFallbackActive = false
-        recoveryCountdownSec = 0
 
         // 1. Try any other untried captured stream on the exact same server first
         val nextCandidate = discoveredStreams
@@ -768,9 +761,7 @@ fun PlayerScreen(
         activeVideoDecoderIsHardware = null
         activeVideoDecoderIsAdaptive = false
         droppedVideoFramesCounter[0] = 0
-        decoderEngine.resetForStream(null)
-        hwTempFallbackActive = false
-        recoveryCountdownSec = 0
+        mediaCodecDecoder.reset()
         pendingModeSwitchPosMs = 0L
         activePlayerStreamUrl = null
         activeOnlineCueText = null
@@ -884,67 +875,10 @@ fun PlayerScreen(
         }
     }
 
-    // Smart Adaptive Decoder Engine: once the movie is actively PLAYING on SW for 3 seconds, auto-switch to HW+
-    LaunchedEffect(hwAccelMode, isUsingNativePlayer, nativePlaybackStarted, isVideoPlaying, nativeIsBuffering) {
-        val isActivelyPlayingOnSw = hwAccelMode == HardwareAccelMode.SW &&
-            isUsingNativePlayer &&
-            nativePlaybackStarted &&
-            isVideoPlaying &&
-            !nativeIsBuffering
-        if (isActivelyPlayingOnSw) {
-            val totalSeconds = (decoderEngine.getRecoveryDelayMs() / 1000L).toInt().coerceAtLeast(1)
-            for (remaining in totalSeconds downTo 1) {
-                if (hwAccelMode != HardwareAccelMode.SW || !isUsingNativePlayer || !nativePlaybackStarted || !isVideoPlaying || nativeIsBuffering) {
-                    recoveryCountdownSec = 0
-                    decoderEngine.onRecoveryCountdownTick(0)
-                    return@LaunchedEffect
-                }
-                recoveryCountdownSec = remaining
-                decoderEngine.onRecoveryCountdownTick(remaining)
-                delay(1_000L)
-            }
-            recoveryCountdownSec = 0
-            val action = decoderEngine.onRecoveryTimerComplete(currentlyOnSw = hwAccelMode == HardwareAccelMode.SW)
-            if (action is DecoderAction.RecoverToHwPlus) {
-                val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
-                if (isUsingNativePlayer && currentPos >= 3_000L) {
-                    pendingModeSwitchPosMs = currentPos
-                }
-                activeVideoDecoderName = null
-                activeVideoDecoderIsHardware = null
-                activeVideoDecoderIsAdaptive = false
-                droppedVideoFramesCounter[0] = 0
-                hwTempFallbackActive = false
-                hwAccelMode = HardwareAccelMode.HW_PLUS
-            } else {
-                hwTempFallbackActive = false
-            }
-        } else {
-            recoveryCountdownSec = 0
-            decoderEngine.onRecoveryCountdownTick(0)
-        }
-    }
-
-    // Watchdog: if ExoPlayer stalls on HW+, let SmartAdaptiveDecoderEngine trigger temporary SW fallback (3s playback auto-recovery);
-    // only escalate after confirming buffer progress completely stalled and exhausting alternative streams/reload on the same server.
+    // Watchdog: escalate only after confirming buffer progress completely stalled and exhausting alternative streams/reload on the same server.
     LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode, streamRetryNonce) {
         val currentStreamUrl = activePlayerStreamUrl
         if (isUsingNativePlayer && !nativePlaybackStarted && !currentStreamUrl.isNullOrBlank()) {
-            if (hwAccelMode == HardwareAccelMode.HW_PLUS) {
-                delay(decoderEngine.getStallTimeoutMs())
-                if (isUsingNativePlayer && !nativePlaybackStarted && hwAccelMode == HardwareAccelMode.HW_PLUS) {
-                    val action = decoderEngine.onStartupStall(currentlyOnHwPlus = true)
-                    if (action is DecoderAction.SwitchToFallbackSw) {
-                        activeVideoDecoderName = null
-                        activeVideoDecoderIsHardware = null
-                        activeVideoDecoderIsAdaptive = false
-                        droppedVideoFramesCounter[0] = 0
-                        hwTempFallbackActive = action.scheduleRecoveryMs != null
-                        hwAccelMode = HardwareAccelMode.SW
-                        return@LaunchedEffect
-                    }
-                }
-            }
             var stallElapsedMs = 0L
             var totalWaitMs = 0L
             var lastBufferedPosMs = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
@@ -982,9 +916,7 @@ fun PlayerScreen(
                 pendingModeSwitchPosMs = existingPos
             } else if (activePlayerStreamUrl != stream.streamUrl) {
                 pendingModeSwitchPosMs = 0L
-                decoderEngine.resetForStream(stream.streamUrl)
-                hwTempFallbackActive = false
-                recoveryCountdownSec = 0
+                mediaCodecDecoder.reset()
             }
             activePlayerStreamUrl = stream.streamUrl
 
@@ -1028,24 +960,14 @@ fun PlayerScreen(
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
 
-            // Smart adaptive MediaCodec selection (prioritizes adaptive SoC hardware decoders & avoids quarantined codecs)
-            val codecSelector = MediaCodecHardwareHelper.buildSelector(
+            // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
+            // Media3's built-in fallback seamlessly selects the next supported codec when needed.
+            val renderersFactory = mediaCodecDecoder.createRenderersFactory(
+                context = context,
+                extensionMode = hwAccelMode.extensionMode,
                 preferSoftware = hwAccelMode.preferSoftwareCodec,
-                quarantinedCodecs = decoderEngine.getQuarantinedCodecs(),
                 preferAdaptiveHardware = !hwAccelMode.preferSoftwareCodec
             )
-
-            // Avoid forcing async MediaCodec queueing on devices where it causes micro-pause / catch-up bursts;
-            // Media3 automatically uses verified async queueing where supported by the SoC.
-            val renderersFactory = DefaultRenderersFactory(context)
-                .setExtensionRendererMode(hwAccelMode.extensionMode)
-                .setMediaCodecSelector(codecSelector)
-                .setEnableDecoderFallback(true)
-                .apply {
-                    if (hwAccelMode.preferSoftwareCodec) {
-                        forceDisableMediaCodecAsynchronousQueueing()
-                    }
-                }
 
             // Quality Auto ABR: start fast on any server, ramp up quickly to HD/FHD/4K when bandwidth allows,
             // and step down promptly to avoid buffering stalls.
@@ -1117,7 +1039,12 @@ fun PlayerScreen(
                     activeVideoDecoderName = decoderName
                     activeVideoDecoderIsHardware = isHw
                     activeVideoDecoderIsAdaptive = isAdaptive
-                    decoderEngine.onDecoderInitialized(decoderName, isHw, isAdaptive)
+                    mediaCodecDecoder.onDecoderInitialized(
+                        decoderName = decoderName,
+                        isHardware = isHw,
+                        isAdaptive = isAdaptive,
+                        initDurationMs = initializationDurationMs
+                    )
                 }
 
                 override fun onDroppedVideoFrames(
@@ -1127,26 +1054,6 @@ fun PlayerScreen(
                 ) {
                     // Store in a non-Compose counter so dropping 1 frame never triggers a full-screen recomposition snowball
                     droppedVideoFramesCounter[0] += droppedFrames
-                    val action = decoderEngine.onDroppedFrames(
-                        droppedFrames = droppedFrames,
-                        currentlyOnHwPlus = hwAccelMode == HardwareAccelMode.HW_PLUS
-                    )
-                    if (action is DecoderAction.SwitchToFallbackSw) {
-                        mainHandler.post {
-                            if (hwAccelMode == HardwareAccelMode.HW_PLUS && isUsingNativePlayer) {
-                                val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
-                                if (currentPos >= 3_000L) {
-                                    pendingModeSwitchPosMs = currentPos
-                                }
-                                activeVideoDecoderName = null
-                                activeVideoDecoderIsHardware = null
-                                activeVideoDecoderIsAdaptive = false
-                                droppedVideoFramesCounter[0] = 0
-                                hwTempFallbackActive = action.scheduleRecoveryMs != null
-                                hwAccelMode = HardwareAccelMode.SW
-                            }
-                        }
-                    }
                 }
             })
 
@@ -1289,7 +1196,6 @@ fun PlayerScreen(
                         }
                     }
                     if (playbackState == Player.STATE_READY) {
-                        decoderEngine.onPlaybackReady()
                         if (!nativePlaybackStarted) {
                             nativePlaybackStarted = true
                             // Fully unload the hidden embed WebView once ExoPlayer is confirmed ready
@@ -1347,26 +1253,6 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    val action = decoderEngine.onPlaybackError(
-                        currentlyOnHwPlus = hwAccelMode == HardwareAccelMode.HW_PLUS,
-                        currentlyOnSwFallback = hwTempFallbackActive && hwAccelMode == HardwareAccelMode.SW
-                    )
-                    if (action is DecoderAction.SwitchToFallbackSw) {
-                        val currentPos = player.currentPosition.coerceAtLeast(0L)
-                        if (currentPos >= 3_000L) {
-                            pendingModeSwitchPosMs = currentPos
-                        }
-                        activeVideoDecoderName = null
-                        activeVideoDecoderIsHardware = null
-                        activeVideoDecoderIsAdaptive = false
-                        droppedVideoFramesCounter[0] = 0
-                        nativePlaybackStarted = false
-                        nativeIsBuffering = true
-                        hwTempFallbackActive = action.scheduleRecoveryMs != null
-                        hwAccelMode = HardwareAccelMode.SW
-                        return
-                    }
-
                     // Before abandoning the server, exhaust all untried captured streams and retry/reload once.
                     tryNextCandidateOrFailover(
                         failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
@@ -1478,9 +1364,7 @@ fun PlayerScreen(
         showBufferingOverlay = false
         webFallbackRevealed = false
         sniffedStream = null
-        decoderEngine.resetForStream(null)
-        hwTempFallbackActive = false
-        recoveryCountdownSec = 0
+        mediaCodecDecoder.reset()
         resumeBackgroundWebView(webViewInstance)
     }
 
@@ -1499,9 +1383,7 @@ fun PlayerScreen(
         if (isUsingNativePlayer && currentPos >= 3_000L) {
             pendingModeSwitchPosMs = currentPos
         }
-        decoderEngine.onManualModeChange()
-        hwTempFallbackActive = false
-        recoveryCountdownSec = 0
+        mediaCodecDecoder.reset()
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         activeVideoDecoderIsAdaptive = false
@@ -2680,30 +2562,25 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.width(6.dp))
 
                     var isHwFocused by remember { mutableStateOf(false) }
-                    val hwButtonLabel = if (hwAccelMode == HardwareAccelMode.SW && recoveryCountdownSec > 0) {
-                        "SW ${recoveryCountdownSec}s"
-                    } else {
-                        hwAccelMode.badge
-                    }
                     Button(
                         onClick = { cycleHardwareAccel() },
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isHwFocused) CinemaGold else if (hwTempFallbackActive) CinemaGold.copy(alpha = 0.22f) else CinemaSurfaceVariant,
-                            contentColor = if (isHwFocused) CinemaBlack else if (hwTempFallbackActive) CinemaGold else if (hwAccelMode == HardwareAccelMode.SW) TextWhite else CinemaCyan
+                            containerColor = if (isHwFocused) CinemaGold else CinemaSurfaceVariant,
+                            contentColor = if (isHwFocused) CinemaBlack else if (hwAccelMode == HardwareAccelMode.SW) TextWhite else CinemaCyan
                         ),
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier
                             .onFocusChanged { isHwFocused = it.isFocused }
                             .border(
                                 width = 1.5.dp,
-                                color = if (isHwFocused) FocusBorderGlow else if (hwTempFallbackActive) CinemaGold else Color.Transparent,
+                                color = if (isHwFocused) FocusBorderGlow else Color.Transparent,
                                 shape = RoundedCornerShape(8.dp)
                             )
                             .testTag("btn_hw_accel")
                     ) {
-                        Icon(Icons.Default.Speed, contentDescription = "محرك فك الترميز التكيفي الذكي", modifier = Modifier.size(15.dp))
+                        Icon(Icons.Default.Speed, contentDescription = "MediaCodec Hardware Decoder", modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text(hwButtonLabel, fontSize = 11.sp, fontWeight = FontWeight.Black)
+                        Text(hwAccelMode.badge, fontSize = 11.sp, fontWeight = FontWeight.Black)
                     }
 
                     Spacer(modifier = Modifier.width(6.dp))
@@ -3453,7 +3330,7 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        val decoderSnapshot = decoderEngine.snapshot(currentlyOnSw = hwAccelMode == HardwareAccelMode.SW)
+                        val decoderStatus = mediaCodecDecoder.snapshot()
                         Text(
                             text = "محرك فك الترميز: ${hwAccelMode.labelAr}",
                             color = CinemaCyan,
@@ -3461,8 +3338,8 @@ fun PlayerScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "حالة Smart Adaptive Engine: ${decoderSnapshot.statusLabelAr}",
-                            color = if (hwTempFallbackActive) CinemaGold else CinemaCyan,
+                            text = "حالة MediaCodec Hardware Decoder: ${decoderStatus.statusLabelAr}",
+                            color = CinemaCyan,
                             fontSize = 11.sp
                         )
                         if (!activeVideoDecoderName.isNullOrBlank()) {
@@ -3480,10 +3357,10 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                             val currentDroppedFrames = droppedVideoFramesCounter[0]
-                            val switchNote = if (decoderSnapshot.switchCount > 0) " • تبديلات تكيفية: ${decoderSnapshot.switchCount}" else ""
-                            val quarantineNote = if (decoderSnapshot.quarantinedCodecs.isNotEmpty()) " • معزول: ${decoderSnapshot.quarantinedCodecs.size}" else ""
+                            val initNote = if (decoderStatus.initDurationMs > 0L) " • تهيئة: ${decoderStatus.initDurationMs}ms" else ""
+                            val maxResNote = decoderStatus.maxResolutionLabel?.let { " • أقصى دقة: $it" }.orEmpty()
                             Text(
-                                text = "الإطارات المتساقطة: $currentDroppedFrames$switchNote$quarantineNote",
+                                text = "الإطارات المتساقطة: $currentDroppedFrames$initNote$maxResNote",
                                 color = if (currentDroppedFrames > 15) CinemaRed else TextGray,
                                 fontSize = 11.sp
                             )
@@ -3492,7 +3369,8 @@ fun PlayerScreen(
                             Text(
                                 text = "عتاد MediaCodec المدعوم: " + deviceHardwareCodecs.joinToString(" • ") {
                                     val adaptiveTag = if (it.isAdaptive) " ★ Adaptive" else ""
-                                    "${it.formatLabel} (${it.decoderName}$adaptiveTag)"
+                                    val resTag = it.maxResolutionLabel?.let { res -> " $res" }.orEmpty()
+                                    "${it.formatLabel} (${it.decoderName}$adaptiveTag$resTag)"
                                 },
                                 color = TextGray,
                                 fontSize = 10.sp,
