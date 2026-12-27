@@ -363,7 +363,7 @@ fun MediaDetailsScreen(
                         // Play Button
                         var isPlayFocused by remember { mutableStateOf(false) }
                         Button(
-                            onClick = { showServerPicker = true },
+                            onClick = { onPlay(selectedSeason, selectedEpisode, activeServer.id) },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isPlayFocused) CinemaGold else CinemaRed,
                                 contentColor = if (isPlayFocused) CinemaBlack else Color.White
