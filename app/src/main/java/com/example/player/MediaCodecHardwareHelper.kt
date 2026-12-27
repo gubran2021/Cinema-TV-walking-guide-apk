@@ -1,5 +1,6 @@
 package com.example.player
 
+import android.media.MediaCodecInfo as AndroidMediaCodecInfo
 import android.media.MediaCodecList
 import android.os.Build
 import androidx.annotation.OptIn
@@ -12,12 +13,14 @@ import java.util.Locale
 data class HardwareCodecCapability(
     val formatLabel: String,
     val mimeType: String,
-    val decoderName: String
+    val decoderName: String,
+    val isAdaptive: Boolean = false
 )
 
 /**
- * Helper for real Android MediaCodec hardware-accelerated video decoding.
- * Queries android.media.MediaCodecList and builds a hardware-first Media3 MediaCodecSelector.
+ * Helper for real Android MediaCodec adaptive hardware-accelerated video decoding.
+ * Queries android.media.MediaCodecList for adaptive playback support and builds a
+ * smart, adaptive, quarantine-aware Media3 MediaCodecSelector.
  */
 object MediaCodecHardwareHelper {
 
@@ -40,7 +43,12 @@ object MediaCodecHardwareHelper {
     }
 
     @OptIn(UnstableApi::class)
-    fun buildSelector(preferSoftware: Boolean): MediaCodecSelector {
+    fun buildSelector(
+        preferSoftware: Boolean,
+        quarantinedCodecs: Set<String> = emptySet(),
+        preferAdaptiveHardware: Boolean = true
+    ): MediaCodecSelector {
+        val normalizedQuarantine = quarantinedCodecs.map { it.lowercase(Locale.ROOT) }.toSet()
         return MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
             val decoders = MediaCodecSelector.DEFAULT.getDecoderInfos(
                 mimeType,
@@ -48,23 +56,58 @@ object MediaCodecHardwareHelper {
                 requiresTunnelingDecoder
             )
             if (preferSoftware) {
-                decoders.sortedBy { info ->
-                    if (isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated) 0 else 1
-                }
-            } else {
-                decoders.sortedBy { info ->
-                    when {
-                        isHardwareDecoder(info) -> 0
-                        !isLikelySoftwareDecoder(info.name) -> 1
-                        else -> 2
+                decoders.sortedWith(
+                    compareBy<MediaCodecInfo> { info ->
+                        val isQuarantined = info.name.lowercase(Locale.ROOT) in normalizedQuarantine
+                        when {
+                            !isQuarantined && (isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated) -> 0
+                            !isQuarantined -> 1
+                            isLikelySoftwareDecoder(info.name) || !info.hardwareAccelerated -> 2
+                            else -> 3
+                        }
                     }
-                }
+                )
+            } else {
+                decoders.sortedWith(
+                    compareBy<MediaCodecInfo> { info ->
+                        val isQuarantined = info.name.lowercase(Locale.ROOT) in normalizedQuarantine
+                        if (isQuarantined) {
+                            10
+                        } else {
+                            when {
+                                preferAdaptiveHardware && isHardwareDecoder(info) && info.adaptive -> 0
+                                isHardwareDecoder(info) -> 1
+                                !isLikelySoftwareDecoder(info.name) -> 2
+                                else -> 3
+                            }
+                        }
+                    }
+                )
             }
         }
     }
 
     /**
-     * Queries the device's real MediaCodecList for hardware-accelerated video decoders.
+     * Checks whether the given decoder name supports adaptive resolution switching for its mime type.
+     */
+    fun isDecoderAdaptive(decoderName: String): Boolean {
+        if (decoderName.isBlank() || isLikelySoftwareDecoder(decoderName)) return false
+        return runCatching {
+            val allCodecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            val match = allCodecs.firstOrNull { !it.isEncoder && it.name.equals(decoderName, ignoreCase = true) }
+                ?: return@runCatching false
+            match.supportedTypes.any { type ->
+                runCatching {
+                    match.getCapabilitiesForType(type)
+                        .isFeatureSupported(AndroidMediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Queries the device's real MediaCodecList for hardware-accelerated video decoders,
+     * preferring adaptive decoders when multiple implementations exist for the same format.
      */
     fun queryDeviceHardwareCodecs(): List<HardwareCodecCapability> {
         val targets = listOf(
@@ -76,22 +119,31 @@ object MediaCodecHardwareHelper {
         return runCatching {
             val allCodecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
             targets.mapNotNull { (label, mime) ->
-                val hwCodec = allCodecs.firstOrNull { info ->
-                    if (info.isEncoder) return@firstOrNull false
+                val matching = allCodecs.filter { info ->
+                    if (info.isEncoder) return@filter false
                     val supportsMime = info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
-                    if (!supportsMime) return@firstOrNull false
+                    if (!supportsMime) return@filter false
                     val isHw = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         info.isHardwareAccelerated && !info.isSoftwareOnly
                     } else {
                         !isLikelySoftwareDecoder(info.name)
                     }
                     isHw && !isLikelySoftwareDecoder(info.name)
+                }.map { info ->
+                    val adaptive = runCatching {
+                        info.getCapabilitiesForType(mime)
+                            .isFeatureSupported(AndroidMediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                    }.getOrDefault(false)
+                    info to adaptive
                 }
-                hwCodec?.let {
+
+                val best = matching.sortedByDescending { it.second }.firstOrNull()
+                best?.let { (info, adaptive) ->
                     HardwareCodecCapability(
                         formatLabel = label,
                         mimeType = mime,
-                        decoderName = it.name
+                        decoderName = info.name,
+                        isAdaptive = adaptive
                     )
                 }
             }
