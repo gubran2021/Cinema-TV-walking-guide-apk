@@ -790,6 +790,30 @@ fun PlayerScreen(
         }
     }
 
+    // Authoritative 35-second wall-clock per-server timer:
+    // If 35 seconds elapse on the current server and the video has NOT appeared on screen, auto-switch to the next server.
+    LaunchedEffect(activeUrl, autoServerEnabled) {
+        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank()) return@LaunchedEffect
+        var elapsedMs = 0L
+        while (elapsedMs < 35_000L) {
+            delay(1_000L)
+            val isVideoVisible = (isUsingNativePlayer && nativePlaybackStarted) ||
+                (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
+            if (isVideoVisible) {
+                return@LaunchedEffect
+            }
+            elapsedMs += 1_000L
+        }
+        val isVideoVisibleAfterWait = (isUsingNativePlayer && nativePlaybackStarted) ||
+            (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
+        if (!isVideoVisibleAfterWait) {
+            val switched = tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية دون ظهور الفيديو — انتقال تلقائي إلى:")
+            if (!switched) {
+                triggerHudBanner("⚠️ تم التحقق من جميع السيرفرات دون ظهور الفيديو، جرّب التبديل يدوياً")
+            }
+        }
+    }
+
     // Keep background web player hidden behind a solid black screen, retry autoplay (including same-origin iframes),
     // and only switch servers after verifying that the current server yields no playback and fails a full reload retry.
     LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, autoServerEnabled) {
@@ -809,11 +833,12 @@ fun PlayerScreen(
                         break
                     }
 
-                    // Never switch away while the embedded server is actively reporting playback/time
-                    if (!hasBridgeTime) {
+                    // Never switch away while the embedded server is actively reporting real playback
+                    val hasRealWebPlayback = hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
+                    if (!hasRealWebPlayback) {
                         val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
-                        if (!serverReloadRetryDone && (stageElapsedMs >= 15_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))) {
-                            // Stage 1 (15s): Reload and re-verify the current server once before switching
+                        if (!serverReloadRetryDone && (stageElapsedMs >= 17_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))) {
+                            // Stage 1 (17s): Reload and re-verify the current server once inside the 35s window
                             serverReloadRetryDone = true
                             mainFrameFatalErrorCode = 0
                             mainFrameFatalErrorUrl = null
@@ -829,9 +854,9 @@ fun PlayerScreen(
                         if (serverReloadRetryDone &&
                             autoServerEnabled &&
                             customStreamUrl.isNullOrBlank() &&
-                            (stageElapsedMs >= 15_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))
+                            (stageElapsedMs >= 18_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))
                         ) {
-                            // Stage 2 (total 30s): Current server failed initial load AND full reload retry
+                            // Stage 2 (total 35s): Current server failed initial load AND full reload retry
                             val switched = tryAdvanceToNextServerConfirmed("⚠️ تم التأكد من عدم عمل السيرفر — انتقال تلقائي إلى:")
                             if (switched) {
                                 break
@@ -875,7 +900,7 @@ fun PlayerScreen(
         }
     }
 
-    // Watchdog: switch after 30 seconds without starting playback, exhausting alternative streams/reload on the same server first.
+    // Watchdog: escalate to alternative candidate streams / reload within the 35s server window if ExoPlayer stalls.
     LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl, autoServerEnabled, hwAccelMode, streamRetryNonce) {
         val currentStreamUrl = activePlayerStreamUrl
         if (isUsingNativePlayer && !nativePlaybackStarted && !currentStreamUrl.isNullOrBlank()) {
@@ -887,14 +912,14 @@ fun PlayerScreen(
                 totalWaitMs += 2_000L
                 val currentBuffered = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
                 if (currentBuffered > lastBufferedPosMs + 500L) {
-                    // Stream is actively downloading/buffering — do NOT abandon the server prematurely
+                    // Stream is actively downloading/buffering — give it a moment while respecting the 35s wall-clock cap
                     lastBufferedPosMs = currentBuffered
                     stallElapsedMs = 0L
-                } else if (!hasBridgeTime) {
+                } else {
                     stallElapsedMs += 2_000L
                 }
-                if (stallElapsedMs >= 30_000L || totalWaitMs >= 30_000L) {
-                    if (!hasBridgeTime && isUsingNativePlayer && !nativePlaybackStarted && activePlayerStreamUrl == currentStreamUrl) {
+                if (stallElapsedMs >= 15_000L || totalWaitMs >= 20_000L) {
+                    if (isUsingNativePlayer && !nativePlaybackStarted && activePlayerStreamUrl == currentStreamUrl) {
                         tryNextCandidateOrFailover(
                             failedUrl = currentStreamUrl,
                             confirmBannerPrefix = "⚠️ تم التأكد من تعذر تشغيل السيرفر — انتقال تلقائي إلى:"
