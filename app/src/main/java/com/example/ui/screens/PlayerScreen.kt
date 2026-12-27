@@ -2377,9 +2377,8 @@ fun PlayerScreen(
 
                             val allowedPatterns = listOf(
                                 "vidlink", "vidfast", "vidrock",
-                                "vidzee", "xpass", "vidy", "vidup",
-                                "vidqueen", "vidly", "movenerds", "cineruv", "hexa", "cinezo",
-                                "vidsrc", "vidstuck", "0vidads", "vidads",
+                                "vidzee", "vidy", "vidup",
+                                "vidqueen", "vidly", "movenerds", "cineruv", "cinezo",
                                 "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
                                 "hls", "m3u8", "mp4",
                                 "stream", "cdn", "themoviedb", "tmdb", "embed", "google"
