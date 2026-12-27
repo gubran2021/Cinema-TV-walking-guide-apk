@@ -1635,8 +1635,7 @@ fun PlayerScreen(
         val player = exoPlayerInstance ?: return
         if (!isUsingNativePlayer) return
         val basePos = pendingSeekTargetMs ?: player.currentPosition.coerceAtLeast(0L)
-        val secLabel = if (deltaMs > 0) "+${deltaMs / 1000} ثانية ⏩" else "${deltaMs / 1000} ثانية ⏪"
-        seekNativeTo(basePos + deltaMs, bannerLabel = secLabel)
+        seekNativeTo(basePos + deltaMs, bannerLabel = null)
     }
 
     fun togglePlayPause() {
@@ -2380,6 +2379,7 @@ fun PlayerScreen(
                                 "vidlink", "vidfast", "vidrock",
                                 "vidzee", "xpass", "vidy", "vidup",
                                 "vidqueen", "vidly", "movenerds", "cineruv", "hexa", "cinezo",
+                                "vidsrc", "vidstuck",
                                 "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
                                 "hls", "m3u8", "mp4",
                                 "stream", "cdn", "themoviedb", "tmdb", "embed", "google"

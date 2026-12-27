@@ -73,8 +73,8 @@ data class StreamServer(
                 id = "vidzee",
                 name = "VidZee (سيرفر 6)",
                 description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
-                movieUrlPattern = "https://vidzee.site/embed/movie/{id}",
-                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
+                movieUrlPattern = "https://player.vidzee.wtf/embed/movie/{id}",
+                tvUrlPattern = "https://player.vidzee.wtf/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_net",
@@ -125,6 +125,20 @@ data class StreamServer(
                 movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}?$CINEZO_PARAMS",
                 tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}?$CINEZO_PARAMS",
                 animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}?$CINEZO_PARAMS"
+            ),
+            StreamServer(
+                id = "vidsrc",
+                name = "VidSrc Server (سيرفر 14)",
+                description = "سيرفر رئيسي شهير يدعم الأفلام والمسلسلات بثبات عالي",
+                movieUrlPattern = "https://vidsrc.tw/embed/movie?tmdb={id}",
+                tvUrlPattern = "https://vidsrc.tw/embed/tv?tmdb={id}&season={s}&episode={e}"
+            ),
+            StreamServer(
+                id = "vidstuck",
+                name = "VidStuck Server (سيرفر 15)",
+                description = "سيرفر إضافي سريع وخفيف لمشاهدة الأفلام والمسلسلات",
+                movieUrlPattern = "https://www.vidstuck.cc/embed/movie/{id}",
+                tvUrlPattern = "https://www.vidstuck.cc/embed/tv/{id}/{s}/{e}"
             )
         )
 
