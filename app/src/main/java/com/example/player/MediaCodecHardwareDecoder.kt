@@ -71,13 +71,29 @@ class MediaCodecHardwareDecoder {
         context: Context,
         extensionMode: Int,
         preferSoftware: Boolean,
-        preferAdaptiveHardware: Boolean = true
+        preferAdaptiveHardware: Boolean = true,
+        audioProcessor: androidx.media3.common.audio.AudioProcessor? = null
     ): DefaultRenderersFactory {
         val selector = buildCodecSelector(
             preferSoftware = preferSoftware,
             preferAdaptiveHardware = preferAdaptiveHardware
         )
-        return DefaultRenderersFactory(context)
+        return object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): androidx.media3.exoplayer.audio.AudioSink? {
+                if (audioProcessor == null) {
+                    return super.buildAudioSink(context, enableFloatOutput, enableAudioTrackPlaybackParams)
+                }
+                return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf(audioProcessor))
+                    .build()
+            }
+        }
             .setExtensionRendererMode(extensionMode)
             .setMediaCodecSelector(selector)
             .setEnableDecoderFallback(true)

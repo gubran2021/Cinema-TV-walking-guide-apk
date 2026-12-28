@@ -3,11 +3,13 @@ package com.example
 import androidx.media3.common.MimeTypes
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.StreamExtractor
+import com.example.data.subtitles.AudioCueMatch
 import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SpokenAnchor
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleManager
 import com.example.data.subtitles.SubtitleParser
+import com.example.player.StreamAudioCaptureProcessor
 import com.example.ui.video.HdrColorPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -392,5 +394,67 @@ class ExampleUnitTest {
                 finalistCount = 3
             )
         )
+    }
+
+    @Test
+    fun testAudioCaptureWavAndAudioSyncConsensus() {
+        val silence = ShortArray(1600) { 0 }
+        assertEquals(0.0, StreamAudioCaptureProcessor.computeRms(silence), 0.001)
+
+        val speechLike = ShortArray(1600) { idx -> if (idx % 2 == 0) 2000 else -2000 }
+        assertEquals(2000.0, StreamAudioCaptureProcessor.computeRms(speechLike), 0.1)
+
+        val wav = StreamAudioCaptureProcessor.encodePcm16MonoWav(speechLike, 16_000)
+        assertEquals(44 + speechLike.size * 2, wav.size)
+        assertEquals('R'.code.toByte(), wav[0])
+        assertEquals('I'.code.toByte(), wav[1])
+        assertEquals('F'.code.toByte(), wav[2])
+        assertEquals('F'.code.toByte(), wav[3])
+        assertEquals('W'.code.toByte(), wav[8])
+        assertEquals('A'.code.toByte(), wav[9])
+        assertEquals('V'.code.toByte(), wav[10])
+        assertEquals('E'.code.toByte(), wav[11])
+
+        // Clip covers 100.0s .. 112.0s in the movie timeline
+        val cues = listOf(
+            SubtitleCue(1, 107_200L, 109_000L, "مرحباً بك في المنزل"),
+            SubtitleCue(2, 111_500L, 113_000L, "أين كنت طوال الليل؟"),
+            SubtitleCue(3, 145_000L, 147_000L, "جملة غير متطابقة")
+        )
+        // Heard line 1 at 2.2s into clip (102.2s) -> cue at 107.2s (+5000ms offset)
+        // Heard line 2 at 6.3s into clip (106.3s) -> cue at 111.5s (+5200ms offset)
+        // Outlier line 3 at 9.0s -> ignored
+        val consensus = SubtitleManager.computeAudioSyncConsensusOffsetMs(
+            clipStartPosMs = 100_000L,
+            clipDurationMs = 12_000L,
+            matches = listOf(
+                AudioCueMatch(2.2, 1),
+                AudioCueMatch(6.3, 2),
+                AudioCueMatch(9.0, 3)
+            ),
+            cues = cues,
+            confidence = 0.82
+        )
+        assertEquals(5_100L, consensus)
+
+        // Single confident match works (>= 0.85)
+        val singleMatch = SubtitleManager.computeAudioSyncConsensusOffsetMs(
+            clipStartPosMs = 100_000L,
+            clipDurationMs = 12_000L,
+            matches = listOf(AudioCueMatch(2.2, 1)),
+            cues = cues,
+            confidence = 0.90
+        )
+        assertEquals(5_000L, singleMatch)
+
+        // Out-of-clip timestamp rejected
+        val invalidOffset = SubtitleManager.computeAudioSyncConsensusOffsetMs(
+            clipStartPosMs = 100_000L,
+            clipDurationMs = 12_000L,
+            matches = listOf(AudioCueMatch(20.0, 1)),
+            cues = cues,
+            confidence = 0.95
+        )
+        assertNull(invalidOffset)
     }
 }

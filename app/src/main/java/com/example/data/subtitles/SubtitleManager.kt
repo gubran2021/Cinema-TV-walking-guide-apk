@@ -57,6 +57,18 @@ data class SpokenAnchor(
     val text: String
 )
 
+data class AudioCueMatch(
+    val audioOffsetSec: Double,
+    val cueIndex: Int
+)
+
+data class AudioSyncResult(
+    val offsetMs: Long?,
+    val heardEnglish: String,
+    val confidence: Double,
+    val statusNoteAr: String
+)
+
 sealed interface SubtitleLoadState {
     data object Loading : SubtitleLoadState
     data class Translating(
@@ -213,6 +225,43 @@ class SubtitleManager(
         )
     }
 
+    private val audioSyncSchema = Schema.obj(
+        properties = mapOf(
+            "heardEnglish" to Schema.string(
+                description = "Concise transcript of spoken dialogue heard in the audio clip, or empty string if only music/silence"
+            ),
+            "matches" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "audioOffsetSec" to Schema.double(
+                            description = "Exact second inside the audio clip (0.0 to clipDurationSec) when the matched dialogue line STARTS being spoken"
+                        ),
+                        "cueIndex" to Schema.integer(
+                            description = "Exact cue index from candidateArabicCues matching that spoken line"
+                        )
+                    )
+                ),
+                description = "Spoken dialogue moments matched to Arabic subtitle cue indices; empty if no clear match"
+            ),
+            "confidence" to Schema.double(
+                description = "Overall timing alignment confidence from 0.0 to 1.0"
+            )
+        )
+    )
+
+    private val audioSyncSystemPrompt = content {
+        text(
+            "You synchronize Arabic movie/TV subtitles to actual movie audio. " +
+                "Listen carefully to the provided audio clip (duration = clipDurationSec seconds, starting at video timeline clipStartSec). " +
+                "1) Ignore background music, explosions, and silence; transcribe the main spoken English (or foreign) dialogue you clearly hear in heardEnglish. " +
+                "2) Find the matching Arabic subtitle cue(s) in candidateArabicCues by meaning. " +
+                "3) For each match, report the EXACT audioOffsetSec (between 0.0 and clipDurationSec) when the speaker BEGINS saying that line inside the clip, " +
+                "paired with the matching cueIndex. " +
+                "4) Verify that (cue.startSec - (clipStartSec + audioOffsetSec)) is nearly constant across matches (within ~3.5s). " +
+                "If there is no clear speech or no confident match in candidateArabicCues, return an empty matches array and low confidence."
+        )
+    }
+
     private fun translationConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = translationSchema
@@ -225,6 +274,15 @@ class SubtitleManager(
     private fun syncConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = syncMatchSchema
+        maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private fun audioSyncConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = audioSyncSchema
         maxOutputTokens = 4096
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
@@ -313,6 +371,22 @@ class SubtitleManager(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = bestMatchConfig(ThinkingLevel.MINIMAL),
             systemInstruction = bestMatchSystemPrompt
+        )
+    }
+
+    private val primaryAudioSyncModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = audioSyncConfig(ThinkingLevel.LOW),
+            systemInstruction = audioSyncSystemPrompt
+        )
+    }
+
+    private val fallbackAudioSyncModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = audioSyncConfig(ThinkingLevel.MINIMAL),
+            systemInstruction = audioSyncSystemPrompt
         )
     }
 
@@ -546,6 +620,166 @@ class SubtitleManager(
             currentOffsetMs = currentOffsetMs,
             searchWindowMs = searchWindowMs
         )
+    }
+
+    /**
+     * Direct Audio-to-Subtitle Timing Alignment:
+     * Sends a real decoded ExoPlayer WAV audio clip directly to Gemini AI along with nearby
+     * Arabic subtitle cues (±3 min), matching actual spoken voice timestamps to subtitle startMs.
+     * Falls back automatically to a wider (±8 min) transcript search if needed.
+     */
+    suspend fun alignAudioClipToSubtitles(
+        clip: com.example.player.CapturedAudioClip,
+        cues: List<SubtitleCue>,
+        currentOffsetMs: Long = 0L,
+        searchWindowMs: Long = 180_000L
+    ): AudioSyncResult = withContext(Dispatchers.IO) {
+        if (cues.isEmpty() || clip.wavBytes.isEmpty()) {
+            return@withContext AudioSyncResult(
+                offsetMs = null,
+                heardEnglish = "",
+                confidence = 0.0,
+                statusNoteAr = "لا توجد ترجمة محملة للمطابقة"
+            )
+        }
+
+        val clipMidMs = clip.clipStartPosMs + (clip.durationMs / 2L)
+        val estimatedCuePosMs = (clipMidMs + currentOffsetMs).coerceAtLeast(0L)
+        val candidates = cues
+            .filter { abs(it.startMs - estimatedCuePosMs) <= searchWindowMs }
+            .sortedBy { abs(it.startMs - estimatedCuePosMs) }
+            .take(100)
+            .sortedBy { it.startMs }
+
+        if (candidates.isEmpty()) {
+            return@withContext AudioSyncResult(
+                offsetMs = null,
+                heardEnglish = "",
+                confidence = 0.0,
+                statusNoteAr = "لا توجد أسطر ترجمة قريبة من هذا المشهد"
+            )
+        }
+
+        val candidateArray = JSONArray()
+        candidates.forEach { cue ->
+            candidateArray.put(
+                JSONObject().apply {
+                    put("index", cue.index)
+                    put("startSec", formatSecondsOneDecimal(cue.startMs))
+                    put("text", cue.text.replace("\n", " "))
+                }
+            )
+        }
+
+        val clipStartSec = formatSecondsOneDecimal(clip.clipStartPosMs)
+        val clipDurationSec = formatSecondsOneDecimal(clip.durationMs)
+        val promptContent = content {
+            inlineData(clip.wavBytes, "audio/wav")
+            text(
+                "clipStartSec: $clipStartSec\n" +
+                    "clipDurationSec: $clipDurationSec\n\n" +
+                    "candidateArabicCues:\n$candidateArray"
+            )
+        }
+
+        try {
+            val jsonResponse = runWithFallback(
+                primary = primaryAudioSyncModel,
+                fallback = fallbackAudioSyncModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(promptContent).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+
+            if (jsonResponse.isBlank()) {
+                return@withContext AudioSyncResult(
+                    offsetMs = null,
+                    heardEnglish = "",
+                    confidence = 0.0,
+                    statusNoteAr = "لم يرجع الذكاء الاصطناعي نتيجة — حاول مجدداً"
+                )
+            }
+
+            val parsed = JSONObject(jsonResponse)
+            val heardEnglish = parsed.optString("heardEnglish").trim()
+            val confidence = parsed.optDouble("confidence", 0.0).coerceIn(0.0, 1.0)
+            val matchesArray = parsed.optJSONArray("matches")
+
+            val matches = buildList {
+                if (matchesArray != null) {
+                    for (i in 0 until matchesArray.length()) {
+                        val item = matchesArray.optJSONObject(i) ?: continue
+                        val audioOffsetSec = item.optDouble("audioOffsetSec", Double.NaN)
+                        val cueIdx = item.optInt("cueIndex", item.optString("cueIndex").toIntOrNull() ?: -1)
+                        if (!audioOffsetSec.isNaN() && cueIdx >= 0) {
+                            add(AudioCueMatch(audioOffsetSec = audioOffsetSec, cueIndex = cueIdx))
+                        }
+                    }
+                }
+            }
+
+            val alignedOffset = computeAudioSyncConsensusOffsetMs(
+                clipStartPosMs = clip.clipStartPosMs,
+                clipDurationMs = clip.durationMs,
+                matches = matches,
+                cues = candidates,
+                confidence = confidence
+            )
+
+            if (alignedOffset != null) {
+                return@withContext AudioSyncResult(
+                    offsetMs = alignedOffset,
+                    heardEnglish = heardEnglish,
+                    confidence = confidence,
+                    statusNoteAr = "تمت مطابقة الصوت مع الترجمة بدقة"
+                )
+            }
+
+            // Pass 2: if clear speech was heard but missed ±3 min window, widen search to ±8 min
+            val cleanedHeard = cleanSpokenLine(heardEnglish)
+            if (cleanedHeard.length >= 16) {
+                val wideOffset = computeMultiLineSmartSyncOffsetMs(
+                    spokenAnchors = listOf(SpokenAnchor(clipMidMs, cleanedHeard)),
+                    cues = cues,
+                    currentOffsetMs = currentOffsetMs,
+                    searchWindowMs = 480_000L
+                )
+                if (wideOffset != null) {
+                    return@withContext AudioSyncResult(
+                        offsetMs = wideOffset,
+                        heardEnglish = heardEnglish,
+                        confidence = 0.85,
+                        statusNoteAr = "تمت المطابقة بعد توسيع نطاق البحث"
+                    )
+                }
+            }
+
+            val note = if (cleanedHeard.length < 4) {
+                "لم يُسمع حوار واضح في المقطع الحالي (موسيقى أو صمت)"
+            } else {
+                "سُمع الحوار لكنه لم يُطابق هذا الملف — جرّب الضغط أثناء جملة أطول أو اختيار ترجمة أخرى"
+            }
+
+            AudioSyncResult(
+                offsetMs = null,
+                heardEnglish = heardEnglish,
+                confidence = confidence,
+                statusNoteAr = note
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Direct audio subtitle sync failed: ${e.message}", e)
+            AudioSyncResult(
+                offsetMs = null,
+                heardEnglish = "",
+                confidence = 0.0,
+                statusNoteAr = NetworkErrorFormatter.format(e, "تعذرت مطابقة الصوت بالذكاء الاصطناعي")
+            )
+        }
     }
 
     private data class SubtitleFinalist(
@@ -1580,6 +1814,58 @@ class SubtitleManager(
             val deltas = validMatches.map { it.second }
             val bestCluster = deltas
                 .map { center -> deltas.filter { abs(it - center) <= SYNC_CLUSTER_TOLERANCE_MS } }
+                .maxByOrNull { it.size }
+                .orEmpty()
+
+            if (bestCluster.size < 2) return null
+
+            val sorted = bestCluster.sorted()
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 0) {
+                (sorted[mid - 1] + sorted[mid]) / 2L
+            } else {
+                sorted[mid]
+            }
+        }
+
+        private const val MAX_AUDIO_SYNC_OFFSET_MS = 300_000L
+        private const val MIN_AUDIO_MULTI_CONFIDENCE = 0.70
+        private const val MIN_AUDIO_SINGLE_CONFIDENCE = 0.85
+
+        /**
+         * Verifies direct audio-to-subtitle timing matches and returns the consensus offset (ms).
+         * Formula: spokenMs = clipStartPosMs + audioOffsetSec * 1000; deltaMs = cue.startMs - spokenMs.
+         */
+        fun computeAudioSyncConsensusOffsetMs(
+            clipStartPosMs: Long,
+            clipDurationMs: Long,
+            matches: List<AudioCueMatch>,
+            cues: List<SubtitleCue>,
+            confidence: Double
+        ): Long? {
+            if (matches.isEmpty() || cues.isEmpty() || clipDurationMs <= 0L) return null
+            val cueByIndex = cues.associateBy { it.index }
+            val maxOffsetSec = (clipDurationMs / 1000.0) + 0.5
+            val seenCues = mutableSetOf<Int>()
+
+            val validDeltas = matches.mapNotNull { match ->
+                if (match.audioOffsetSec < -0.5 || match.audioOffsetSec > maxOffsetSec) return@mapNotNull null
+                if (!seenCues.add(match.cueIndex)) return@mapNotNull null
+                val cue = cueByIndex[match.cueIndex] ?: return@mapNotNull null
+                val spokenMs = clipStartPosMs + (match.audioOffsetSec * 1000.0).toLong()
+                val deltaMs = cue.startMs - spokenMs
+                if (abs(deltaMs) > MAX_AUDIO_SYNC_OFFSET_MS) return@mapNotNull null
+                deltaMs
+            }
+
+            if (validDeltas.isEmpty()) return null
+            if (validDeltas.size == 1) {
+                return if (confidence >= MIN_AUDIO_SINGLE_CONFIDENCE) validDeltas.first() else null
+            }
+            if (confidence < MIN_AUDIO_MULTI_CONFIDENCE) return null
+
+            val bestCluster = validDeltas
+                .map { center -> validDeltas.filter { abs(it - center) <= SYNC_CLUSTER_TOLERANCE_MS } }
                 .maxByOrNull { it.size }
                 .orEmpty()
 
