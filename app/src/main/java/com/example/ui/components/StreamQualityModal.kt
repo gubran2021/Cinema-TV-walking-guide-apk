@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.ui.screens.VideoQualityMode
 import com.example.ui.theme.CinemaBlack
@@ -230,11 +231,19 @@ fun StreamQualityModal(
     }.joinToString(" • ").ifBlank { if (isUsingNativePlayer) "مباشر" else "جاري الالتقاط" }
 
     val orderedStreams = remember(discoveredStreams, activeStream) {
-        if (activeStream == null) {
+        val combined = if (activeStream == null) {
             discoveredStreams
         } else {
-            (listOf(activeStream) + discoveredStreams).distinctBy { it.streamUrl }
+            listOf(activeStream) + discoveredStreams
         }
+        combined
+            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+            .distinctBy { it.streamUrl }
+            .sortedWith(
+                compareByDescending<SniffedStream> { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
+                    .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                    .thenByDescending { it.streamUrl == activeStream?.streamUrl }
+            )
     }
 
     Dialog(
@@ -529,6 +538,23 @@ fun StreamQualityModal(
                     item(key = "track_auto_abr") {
                         val isAutoActive = manualTrackSelectedId == null
                         var isFocused by remember { mutableStateOf(false) }
+                        val activeAutoHeightBadge = remember(activeResolution, qualityTracks) {
+                            val h = activeResolution
+                                ?.substringAfter('×', "")
+                                ?.substringAfter('x', "")
+                                ?.trim()
+                                ?.toIntOrNull() ?: 0
+                            when {
+                                h >= 2000 -> "4K"
+                                h >= 1400 -> "2K"
+                                h >= 1000 -> "1080p"
+                                h >= 680 -> "720p"
+                                h >= 460 -> "480p"
+                                h >= 340 -> "360p"
+                                h > 0 -> "${h}p"
+                                else -> qualityTracks.firstOrNull { it.isSelected && it.badge != "AUTO" }?.badge.orEmpty()
+                            }
+                        }
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -576,19 +602,20 @@ fun StreamQualityModal(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "تلقائي ذكي (Auto ABR)",
+                                        text = if (activeAutoHeightBadge.isNotBlank()) "تلقائي ذكي (Auto $activeAutoHeightBadge)" else "تلقائي ذكي (Auto ABR)",
                                         color = TextWhite,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                     Text(
-                                        text = "يختار أفضل جودة مناسبة لسرعة الإنترنت تلقائياً",
+                                        text = if (activeAutoHeightBadge.isNotBlank()) "الجودة النشطة حالياً: $activeAutoHeightBadge (تتكيف مع سرعة الإنترنت)" else "يختار أفضل جودة مناسبة لسرعة الإنترنت تلقائياً",
                                         color = TextGray,
                                         fontSize = 11.sp
                                     )
                                 }
                                 if (isAutoActive) {
-                                    QualityPillBadge(text = qualityMode.badge, accent = CinemaCyan)
+                                    val autoPillText = if (activeAutoHeightBadge.isNotBlank()) "Auto $activeAutoHeightBadge" else qualityMode.badge
+                                    QualityPillBadge(text = autoPillText, accent = CinemaCyan)
                                 }
                             }
                         }

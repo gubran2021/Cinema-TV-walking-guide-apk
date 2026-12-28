@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emitAll
@@ -133,7 +134,8 @@ class SubtitleManager(
     private val liveDialogueSystemPrompt = content {
         text(
             "You are a real-time Arabic subtitle translator for movies and TV shows. " +
-                "Translate the exact spoken line into concise, natural Arabic suitable for TV subtitles. " +
+                "Translate ONLY the current spoken line into concise, accurate, natural Modern Standard Arabic " +
+                "suitable for TV subtitles, using any provided previous line strictly for context (do not translate the previous line). " +
                 "Return ONLY the Arabic translation text with no quotes, explanations, or commentary."
         )
     }
@@ -195,6 +197,20 @@ class SubtitleManager(
         )
     }
 
+    // Failover model for live spoken dialogue translation on transient 429/503/timeout failures
+    private val liveDialogueFallbackModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = generationConfig {
+                maxOutputTokens = 1024
+                thinkingConfig = thinkingConfig {
+                    thinkingLevel = ThinkingLevel.LOW
+                }
+            },
+            systemInstruction = liveDialogueSystemPrompt
+        )
+    }
+
     private val primarySyncModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-4-hydrogen",
@@ -246,13 +262,15 @@ class SubtitleManager(
     private suspend fun <T> runWithFallback(
         primary: GenerativeModel = primaryModel,
         fallback: GenerativeModel = fallbackModel,
+        primaryTimeoutMs: Long = PRIMARY_TIMEOUT_MS,
+        fallbackTimeoutMs: Long = FALLBACK_TIMEOUT_MS,
         block: suspend (GenerativeModel) -> T
     ): T {
         try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+            return withTimeout(primaryTimeoutMs) { block(primary) }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary Gemini model timed out after ${PRIMARY_TIMEOUT_MS}ms; falling back", e)
+            Log.w(TAG, "Primary Gemini model timed out after ${primaryTimeoutMs}ms; falling back", e)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -261,14 +279,24 @@ class SubtitleManager(
             }
             Log.w(TAG, "Primary Gemini model hit transient error; falling back", e)
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+        return withTimeout(fallbackTimeoutMs) { block(fallback) }
+    }
+
+    fun getCachedLiveTranslation(rawLine: String): String? {
+        val cleaned = cleanSpokenLine(rawLine)
+        if (cleaned.isBlank()) return null
+        if (containsArabicLetters(cleaned)) return cleaned
+        return liveTranslationCache[cleaned.lowercase(Locale.ROOT).trim()]
     }
 
     /**
      * Real-time spoken dialogue translation (for embedded video stream cues like WebVTT/CEA-608/TTML).
-     * Locked directly to the exact speech timing of the playing video stream.
+     * Optionally uses the previous spoken line strictly for pronoun/gender/tone context.
      */
-    suspend fun translateLiveLineToArabic(rawLine: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun translateLiveLineToArabic(
+        rawLine: String,
+        previousLine: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         val cleaned = cleanSpokenLine(rawLine)
         if (cleaned.isBlank()) return@withContext Result.success("")
         if (containsArabicLetters(cleaned)) return@withContext Result.success(cleaned)
@@ -278,10 +306,22 @@ class SubtitleManager(
             return@withContext Result.success(cached)
         }
 
+        val cleanedPrev = previousLine?.let { cleanSpokenLine(it) }?.takeIf { it.isNotBlank() && it != cleaned }
+        val prompt = if (cleanedPrev != null) {
+            "Previous line (context only, DO NOT translate):\n\"$cleanedPrev\"\n\nTranslate this current line to Arabic:\n$cleaned"
+        } else {
+            cleaned
+        }
+
         try {
-            val translated = withTimeout(LIVE_LINE_TIMEOUT_MS) {
+            val translated = runWithFallback(
+                primary = liveDialogueModel,
+                fallback = liveDialogueFallbackModel,
+                primaryTimeoutMs = LIVE_LINE_TIMEOUT_MS,
+                fallbackTimeoutMs = LIVE_LINE_FALLBACK_TIMEOUT_MS
+            ) { model ->
                 val buffer = StringBuilder()
-                liveDialogueModel.generateContentStream(cleaned).collect { chunk ->
+                model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         buffer.append(delta)
@@ -289,14 +329,14 @@ class SubtitleManager(
                 }
                 buffer.toString().trim()
             }
-            if (translated.isNotBlank()) {
+            if (translated.isNotBlank() && containsArabicLetters(translated)) {
                 if (liveTranslationCache.size > 600) {
                     liveTranslationCache.clear()
                 }
                 liveTranslationCache[cacheKey] = translated
                 Result.success(translated)
             } else {
-                Result.failure(IllegalStateException("لم يُرجع الذكاء الاصطناعي نص ترجمة"))
+                Result.failure(IllegalStateException("لم يُرجع الذكاء الاصطناعي نص ترجمة عربية صالح"))
             }
         } catch (e: CancellationException) {
             throw e
@@ -315,15 +355,17 @@ class SubtitleManager(
         spokenPositionMs: Long,
         cues: List<SubtitleCue>,
         currentOffsetMs: Long = 0L,
-        searchWindowMs: Long = 90_000L
+        searchWindowMs: Long = 35_000L
     ): Long? = withContext(Dispatchers.IO) {
         val cleaned = cleanSpokenLine(spokenLine)
-        if (cleaned.length < 6 || cues.isEmpty()) return@withContext null
+        if (cleaned.length < 10 || cues.isEmpty()) return@withContext null
 
         val estimatedCuePosMs = (spokenPositionMs + currentOffsetMs).coerceAtLeast(0L)
         val candidates = cues.filter {
             abs(it.startMs - estimatedCuePosMs) <= searchWindowMs
-        }.take(35)
+        }
+            .sortedBy { abs(it.startMs - estimatedCuePosMs) }
+            .take(35)
         if (candidates.isEmpty()) return@withContext null
 
         try {
@@ -351,12 +393,12 @@ class SubtitleManager(
             val parsed = JSONObject(jsonResponse)
             val matchedIndex = parsed.optInt("matchedIndex", -1)
             val confidence = parsed.optDouble("confidence", 0.0)
-            if (matchedIndex < 0 || confidence < 0.72) return@withContext null
+            if (matchedIndex < 0 || confidence < 0.85) return@withContext null
 
             val matchedCue = candidates.firstOrNull { it.index == matchedIndex } ?: return@withContext null
             val newOffsetMs = matchedCue.startMs - spokenPositionMs
-            // Sanity guard: ignore absurd shifts (> 2 minutes)
-            if (abs(newOffsetMs) > 120_000L) return@withContext null
+            // Sanity guard: reject large accidental jumps (> 30 seconds)
+            if (abs(newOffsetMs) > 30_000L) return@withContext null
             newOffsetMs
         } catch (e: CancellationException) {
             throw e
@@ -466,34 +508,42 @@ class SubtitleManager(
             }
         }
 
-        // 5. Fallback: pick cleanest English track & translate via Firebase AI Logic (starting at playback second!)
-        val englishTrack = stremioTracks
+        // 5. Fallback: pick cleanest FULL English dialogue track & translate via Firebase AI Logic
+        // (never feed arbitrary foreign-language or forced/signs tracks into AI translation)
+        val stremioEnglish = stremioTracks
             .filter { track ->
                 val l = track.lang.lowercase(Locale.ROOT)
                 (l == "eng" || l == "en" || l.contains("english")) &&
                     !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
             }
             .sortedByDescending { rankReleaseQuality(it.fileName) }
-            .firstOrNull()
-            ?: stremioTracks.firstOrNull { !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") }
-            ?: fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
-                .sortedByDescending { rankReleaseQuality(it.fileName) }
-                .firstOrNull()
 
-        if (englishTrack == null) {
-            emit(SubtitleLoadState.Unavailable("لا تتوفر ترجمة أونلاين لهذا العمل حالياً"))
+        val restEnglish = fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
+            .sortedByDescending { rankReleaseQuality(it.fileName) }
+
+        val candidateSourceTracks = (stremioEnglish + restEnglish)
+            .distinctBy { it.url }
+            .take(5)
+
+        if (candidateSourceTracks.isEmpty()) {
+            emit(SubtitleLoadState.Unavailable("لا تتوفر ترجمة إنجليزية مصدرية للترجمة الذكية حالياً"))
             return@flow
         }
 
-        val englishText = downloadSubtitleText(englishTrack.url, englishTrack.encoding)
-        if (englishText.isNullOrBlank()) {
-            emit(SubtitleLoadState.Unavailable("تعذر تحميل ملف الترجمة أونلاين"))
-            return@flow
+        var sourceCues: List<SubtitleCue> = emptyList()
+        for (candidate in candidateSourceTracks) {
+            val rawText = downloadSubtitleText(candidate.url, candidate.encoding)
+            if (!rawText.isNullOrBlank()) {
+                val parsed = SubtitleParser.parseSrtOrVtt(rawText)
+                if (parsed.size >= 15 || (sourceCues.isEmpty() && parsed.isNotEmpty())) {
+                    sourceCues = parsed
+                    if (parsed.size >= 15) break
+                }
+            }
         }
 
-        val sourceCues = SubtitleParser.parseSrtOrVtt(englishText)
         if (sourceCues.isEmpty()) {
-            emit(SubtitleLoadState.Unavailable("ملف الحوارات فارغ"))
+            emit(SubtitleLoadState.Unavailable("تعذر تحميل ملف الترجمة أونلاين لبدء الترجمة الذكية"))
             return@flow
         }
 
@@ -506,7 +556,10 @@ class SubtitleManager(
             }
 
             if (outcome.cues.isNotEmpty() && outcome.translatedCount > 0) {
-                if (hasArabicCues(outcome.cues) && outcome.translatedCount >= (sourceCues.size * 0.7f).toInt()) {
+                if (outcome.lastError == null &&
+                    hasArabicCues(outcome.cues) &&
+                    outcome.translatedCount >= (sourceCues.size * 0.85f).toInt()
+                ) {
                     saveCuesToCache(cacheFile, outcome.cues)
                 }
                 val label = if (outcome.lastError != null) {
@@ -549,18 +602,35 @@ class SubtitleManager(
         embeddedStreamLang: String? = null
     ): List<RemoteSubtitleTrack> = withContext(Dispatchers.IO) {
         val smartAiOption = if (hasEmbeddedStreamSubtitles) {
-            val langText = embeddedStreamLang?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: "STREAM"
-            listOf(
-                RemoteSubtitleTrack(
-                    id = EMBEDDED_AI_TRACK_ID,
-                    url = EMBEDDED_AI_TRACK_ID,
-                    lang = embeddedStreamLang ?: "en",
-                    fileName = "ترجمة ذكية متزامنة مع الصوت ($langText → عربي AI)",
-                    sourceName = "دقة تزامن 100% مع الكلام الفعلي",
-                    requiresAiTranslation = true,
-                    isEmbeddedStream = true
+            val normalizedLang = embeddedStreamLang?.trim()?.lowercase(Locale.ROOT).orEmpty()
+            val isEmbeddedArabic = normalizedLang == "ar" || normalizedLang == "ara" ||
+                normalizedLang == "arb" || normalizedLang.startsWith("ar-") || normalizedLang.startsWith("ar_")
+            if (isEmbeddedArabic) {
+                listOf(
+                    RemoteSubtitleTrack(
+                        id = EMBEDDED_AI_TRACK_ID,
+                        url = EMBEDDED_AI_TRACK_ID,
+                        lang = embeddedStreamLang ?: "ar",
+                        fileName = "ترجمة عربية مدمجة مع الفيديو (الأولوية عن الأونلاين)",
+                        sourceName = "مدمجة داخل البث • تزامن 100%",
+                        requiresAiTranslation = false,
+                        isEmbeddedStream = true
+                    )
                 )
-            )
+            } else {
+                val langText = embeddedStreamLang?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: "STREAM"
+                listOf(
+                    RemoteSubtitleTrack(
+                        id = EMBEDDED_AI_TRACK_ID,
+                        url = EMBEDDED_AI_TRACK_ID,
+                        lang = embeddedStreamLang ?: "en",
+                        fileName = "ترجمة ذكية متزامنة مع الصوت ($langText → عربي AI)",
+                        sourceName = "دقة تزامن 100% مع الكلام الفعلي",
+                        requiresAiTranslation = true,
+                        isEmbeddedStream = true
+                    )
+                )
+            }
         } else {
             listOf(
                 RemoteSubtitleTrack(
@@ -678,7 +748,10 @@ class SubtitleManager(
                 emit(SubtitleLoadState.Translating(done, total, partial, note))
             }
             if (outcome.cues.isNotEmpty() && outcome.translatedCount > 0) {
-                if (hasArabicCues(outcome.cues) && outcome.translatedCount >= (parsedCues.size * 0.7f).toInt()) {
+                if (outcome.lastError == null &&
+                    hasArabicCues(outcome.cues) &&
+                    outcome.translatedCount >= (parsedCues.size * 0.85f).toInt()
+                ) {
                     saveCuesToCache(cacheFile, outcome.cues)
                 }
                 emit(
@@ -713,23 +786,28 @@ class SubtitleManager(
 
     /**
      * Translates cues starting from the user's current playback timestamp outward,
-     * keeping all translated cues even if an individual batch hits a transient error.
+     * emitting ONLY translated Arabic cues so untranslated English never leaks to screen.
      */
     private suspend fun translateCuesWithGeminiPriority(
         sourceCues: List<SubtitleCue>,
         priorityPositionProvider: () -> Long,
         onProgress: suspend (done: Int, total: Int, partialCues: List<SubtitleCue>, note: String?) -> Unit
     ): TranslationOutcome {
-        val result = MutableList(sourceCues.size) { sourceCues[it] }
-        val total = sourceCues.size
-        val batchSize = 20
+        val translatableCues = sourceCues.filter { cleanSpokenLine(it.text).isNotBlank() }
+        if (translatableCues.isEmpty()) {
+            return TranslationOutcome(emptyList(), 0, "ملف الحوارات لا يحتوي على نصوص قابلة للترجمة")
+        }
+
+        val total = translatableCues.size
+        val translatedByPos = arrayOfNulls<SubtitleCue>(total)
+        val batchSize = 15
         val batchRanges = mutableListOf<IntRange>()
         for (start in 0 until total step batchSize) {
             batchRanges.add(start until minOf(start + batchSize, total))
         }
 
-        // Order batches dynamically outward from the current spoken playback position
         val completedBatches = mutableSetOf<Int>()
+        val batchAttempts = IntArray(batchRanges.size)
         var translatedCuesCount = 0
         var consecutiveFailures = 0
         var lastError: String? = null
@@ -741,44 +819,66 @@ class SubtitleManager(
             val targetBatchIdx = pickNextPriorityBatch(
                 batchRanges = batchRanges,
                 completedBatches = completedBatches,
-                sourceCues = sourceCues,
+                sourceCues = translatableCues,
                 playbackPosMs = currentPos
             ) ?: break
 
-            completedBatches.add(targetBatchIdx)
+            batchAttempts[targetBatchIdx]++
             val range = batchRanges[targetBatchIdx]
-            val batch = sourceCues.subList(range.first, range.last + 1)
+            val batch = translatableCues.subList(range.first, range.last + 1)
 
             val batchResult = translateSingleBatch(batch)
             if (batchResult.isSuccess) {
                 val translatedMap = batchResult.getOrDefault(emptyMap())
+                var matchedInBatch = 0
                 for (i in range) {
-                    val orig = sourceCues[i]
+                    val orig = translatableCues[i]
                     val ar = translatedMap[orig.index]
-                    if (!ar.isNullOrBlank()) {
-                        result[i] = orig.copy(text = ar)
-                        translatedCuesCount++
+                    if (!ar.isNullOrBlank() && containsArabicLetters(ar)) {
+                        if (translatedByPos[i] == null) {
+                            translatedCuesCount++
+                        }
+                        translatedByPos[i] = orig.copy(text = ar)
+                        matchedInBatch++
                     }
                 }
-                consecutiveFailures = 0
-                onProgress(
-                    translatedCuesCount,
-                    total,
-                    result.toList(),
-                    null
-                )
+                if (matchedInBatch > 0) {
+                    completedBatches.add(targetBatchIdx)
+                    consecutiveFailures = 0
+                    val arabicOnlyCues = translatedByPos.filterNotNull()
+                    onProgress(
+                        translatedCuesCount,
+                        total,
+                        arabicOnlyCues,
+                        null
+                    )
+                } else {
+                    consecutiveFailures++
+                    lastError = "لم تتطابق أرقام سطور الترجمة الذكية مع الدفعة"
+                    if (batchAttempts[targetBatchIdx] >= 2) {
+                        completedBatches.add(targetBatchIdx)
+                    } else {
+                        delay(800L)
+                    }
+                    if (consecutiveFailures >= 3) break
+                }
             } else {
                 val err = batchResult.exceptionOrNull()
                 if (err is CancellationException) throw err
                 val errMsg = NetworkErrorFormatter.format(err, "تعذرت ترجمة دفعة من الحوارات")
                 lastError = errMsg
                 consecutiveFailures++
-                Log.e(TAG, "Batch $targetBatchIdx translation failed: $errMsg", err)
+                Log.e(TAG, "Batch $targetBatchIdx attempt ${batchAttempts[targetBatchIdx]} failed: $errMsg", err)
 
                 // Immediately abort on fatal App Check / HTTP 403 / 401 / 400 errors so error surfaces clearly
                 val rawLower = (err?.message ?: err?.localizedMessage).orEmpty().lowercase(Locale.ROOT)
                 if ("app check" in rawLower || NON_TRANSIENT_HTTP_STATUS_REGEX.containsMatchIn(rawLower)) {
                     break
+                }
+                if (batchAttempts[targetBatchIdx] >= 2) {
+                    completedBatches.add(targetBatchIdx)
+                } else {
+                    delay(1_200L)
                 }
                 // Stop retrying blindly after 3 consecutive failures
                 if (consecutiveFailures >= 3) {
@@ -788,7 +888,7 @@ class SubtitleManager(
         }
 
         return TranslationOutcome(
-            cues = result,
+            cues = translatedByPos.filterNotNull(),
             translatedCount = translatedCuesCount,
             lastError = lastError
         )
@@ -818,12 +918,18 @@ class SubtitleManager(
     ): Result<Map<Int, String>> {
         val inputJsonArray = JSONArray()
         batch.forEach { cue ->
-            inputJsonArray.put(
-                JSONObject().apply {
-                    put("index", cue.index)
-                    put("text", cleanSpokenLine(cue.text))
-                }
-            )
+            val cleaned = cleanSpokenLine(cue.text)
+            if (cleaned.isNotBlank()) {
+                inputJsonArray.put(
+                    JSONObject().apply {
+                        put("index", cue.index)
+                        put("text", cleaned)
+                    }
+                )
+            }
+        }
+        if (inputJsonArray.length() == 0) {
+            return Result.failure(IllegalStateException("لا توجد حوارات نصية في هذه الدفعة"))
         }
         val prompt = "Translate these subtitle cues into natural Arabic matching the spoken dialogue:\n$inputJsonArray"
 
@@ -850,11 +956,14 @@ class SubtitleManager(
             val translatedMap = mutableMapOf<Int, String>()
             for (i in 0 until translationsArray.length()) {
                 val item = translationsArray.optJSONObject(i) ?: continue
-                val idx = item.optInt("index", -1)
+                val idx = item.optInt("index", item.optString("index").toIntOrNull() ?: -1)
                 val arText = item.optString("arabic").trim()
-                if (idx >= 0 && arText.isNotBlank()) {
+                if (idx >= 0 && arText.isNotBlank() && containsArabicLetters(arText)) {
                     translatedMap[idx] = arText
                 }
+            }
+            if (translatedMap.isEmpty()) {
+                return Result.failure(IllegalStateException("لم يُرجع الذكاء الاصطناعي ترجمة عربية صالحة"))
             }
             Result.success(translatedMap)
         } catch (e: CancellationException) {
@@ -1011,6 +1120,7 @@ class SubtitleManager(
         private const val PRIMARY_TIMEOUT_MS = 25_000L
         private const val FALLBACK_TIMEOUT_MS = 35_000L
         private const val LIVE_LINE_TIMEOUT_MS = 8_000L
+        private const val LIVE_LINE_FALLBACK_TIMEOUT_MS = 15_000L
         private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
         private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
         private val SDH_BRACKETS_REGEX = Regex("""\[[^\]]*]|\([^)]*\)""")
@@ -1049,6 +1159,9 @@ class SubtitleManager(
             if (lower.contains("bluray") || lower.contains("brrip") || lower.contains("bdrip")) score += 4
             if (lower.contains("1080p") || lower.contains("2160p") || lower.contains("4k")) score += 2
             if (lower.contains("sdh") || lower.contains(".hi.")) score -= 2
+            if (lower.contains("forced") || lower.contains("signs") || lower.contains("songs") ||
+                lower.contains("commentary") || lower.contains("trailer")
+            ) score -= 12
             if (lower.contains("cam") || lower.contains("ts.") || lower.contains("hdcam")) score -= 6
             return score
         }

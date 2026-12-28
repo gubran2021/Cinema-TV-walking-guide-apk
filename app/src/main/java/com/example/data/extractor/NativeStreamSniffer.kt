@@ -31,10 +31,64 @@ object NativeStreamSniffer {
         "/api/", "/graphql", "subtitle", "captions", "thumb", "poster", "sprite"
     )
 
+    private val AUDIO_EXTENSIONS = listOf(
+        ".m4a", ".aac", ".mp3", ".ogg", ".oga", ".opus", ".wav", ".flac",
+        ".ac3", ".eac3", ".dts", ".dtshd"
+    )
+
+    /**
+     * Identifies standalone audio-only links and HLS/DASH audio sub-renditions so the player
+     * exclusively plays the full video stream instead of an audio-only link.
+     */
+    fun isAudioOnlyUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        // Never treat master playlists, dual/multi-audio video releases, or explicit video streams as audio-only
+        if (lower.contains("master.m3u8") || lower.contains("master.txt") ||
+            lower.contains("mime=video") || lower.contains("type=video") ||
+            lower.contains("format=video") ||
+            lower.contains("dual-audio") || lower.contains("dual_audio") ||
+            lower.contains("multi-audio") || lower.contains("multi_audio") ||
+            lower.contains("with-audio") || lower.contains("with_audio")
+        ) {
+            return false
+        }
+
+        val pathWithoutQuery = lower.substringBefore('?')
+        if (AUDIO_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) {
+            return true
+        }
+
+        // Query parameters explicitly marking audio-only stream
+        if (lower.contains("mime=audio") || lower.contains("type=audio") ||
+            lower.contains("kind=audio") || lower.contains("format=audio") ||
+            lower.contains("content=audio") || lower.contains("audio_only") ||
+            lower.contains("audio-only") || lower.contains("only_audio=1") ||
+            lower.contains("is_audio=1") || lower.contains("is_audio=true")
+        ) {
+            return true
+        }
+
+        // HLS/DASH audio sub-rendition paths (e.g. audio.m3u8, /audio/, /audios/)
+        val hasAudioSegment = lower.contains("/audio/") || lower.contains("/audios/") ||
+            lower.contains("audio.m3u8") || lower.contains("/audio.") ||
+            lower.contains("_audio.") || lower.contains("_audio/") ||
+            lower.contains("-audio.") || lower.contains("/audio-") ||
+            lower.contains("/audio_") || lower.contains("/sound/") ||
+            lower.contains("/snd/") || lower.contains("audio_track") ||
+            lower.contains("audiotrack") || lower.contains("/audio-rendition/") ||
+            lower.contains("/audio_rendition/")
+        if (hasAudioSegment) {
+            return !lower.contains("video")
+        }
+
+        return false
+    }
+
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
+        if (isAudioOnlyUrl(url)) return false
 
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
@@ -97,14 +151,21 @@ object NativeStreamSniffer {
         }
     }
 
+    fun isMasterM3u8(url: String): Boolean {
+        return !isAudioOnlyUrl(url) && url.lowercase().contains("master.m3u8")
+    }
+
     /**
-     * Scores candidate stream URLs so master playlists and higher-resolution streams are preferred
-     * over lower-resolution variant playlists during stream extraction.
+     * Scores candidate stream URLs so master.m3u8 playlists always take top priority,
+     * followed by other master/DASH manifests and higher-resolution streams.
      */
     fun streamQualityScore(url: String): Int {
+        if (isAudioOnlyUrl(url)) return -100
         val lower = url.lowercase()
         return when {
-            lower.contains("master.m3u8") || lower.contains("master.txt") || lower.contains(".mpd") -> 100
+            lower.contains("master.m3u8") -> 150
+            lower.contains("master.txt") -> 110
+            lower.contains(".mpd") -> 105
             lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 90
             lower.contains("1440") || lower.contains("2k") -> 80
             lower.contains("1080") || lower.contains("fhd") -> 75
@@ -125,25 +186,31 @@ object NativeStreamSniffer {
         requestHeaders: Map<String, String>?,
         userAgent: String
     ): SniffedStream {
+        val normalizedFallbackReferer = when {
+            pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
+            pageUrl.contains("vidzee.wtf", ignoreCase = true) -> "https://vidzee.wtf/"
+            else -> pageUrl
+        }
+
         val referer = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
             ?.value
-            ?.takeIf { it.isNotBlank() }
-            ?: pageUrl
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: normalizedFallbackReferer
 
         val origin = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
             ?.value
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             ?: runCatching {
-                val uri = Uri.parse(referer)
-                if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}" else null
+                val uri = java.net.URI(referer)
+                if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) "${uri.scheme}://${uri.host}" else null
             }.getOrNull()
 
         val effectiveUa = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
             ?.value
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             ?: userAgent
 
         return SniffedStream(

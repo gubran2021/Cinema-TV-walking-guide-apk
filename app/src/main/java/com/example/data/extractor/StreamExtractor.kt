@@ -61,17 +61,23 @@ object StreamExtractor {
             val response = httpClient.newCall(request).execute()
             val body = response.body?.string() ?: return@runCatching null
 
-            // Look for .m3u8 or .mp4 in page source
+            // Look for video .m3u8 or .mp4 in page source, ignoring audio-only URLs
             val m3u8Pattern = Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*")
             val m3u8Matcher = m3u8Pattern.matcher(body)
-            if (m3u8Matcher.find()) {
-                return@runCatching m3u8Matcher.group(0)
+            while (m3u8Matcher.find()) {
+                val candidate = m3u8Matcher.group(0)
+                if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
+                    return@runCatching candidate
+                }
             }
 
             val mp4Pattern = Pattern.compile("https?://[^\"'\\s]+\\.mp4[^\"'\\s]*")
             val mp4Matcher = mp4Pattern.matcher(body)
-            if (mp4Matcher.find()) {
-                return@runCatching mp4Matcher.group(0)
+            while (mp4Matcher.find()) {
+                val candidate = mp4Matcher.group(0)
+                if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
+                    return@runCatching candidate
+                }
             }
 
             null

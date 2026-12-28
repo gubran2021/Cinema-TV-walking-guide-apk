@@ -58,6 +58,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
@@ -86,6 +87,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -134,6 +136,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -141,6 +144,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -165,6 +169,9 @@ import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleLoadState
 import com.example.data.subtitles.SubtitleManager
 import com.example.data.subtitles.SubtitleParser
+import com.example.ui.components.AudioSubtitlesModal
+import com.example.ui.components.EmbeddedAudioTrack
+import com.example.ui.components.EmbeddedSubtitleTrack
 import com.example.ui.components.ServerPickerModal
 import com.example.ui.components.StreamQualityModal
 import com.example.ui.components.SubtitlePickerModal
@@ -206,8 +213,17 @@ private fun isCinezoUrl(url: String): Boolean {
     return url.contains("player.cinezo.live/", ignoreCase = true)
 }
 
+private fun isVidzeeUrl(url: String): Boolean {
+    return url.contains("vidzee.site/", ignoreCase = true) ||
+        url.contains("vidzee.wtf/", ignoreCase = true)
+}
+
 private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
-    val safeUrl = streamUrl.replace("\"", "&quot;")
+    val safeUrl = streamUrl
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
     return """
         <!DOCTYPE html>
         <html>
@@ -236,8 +252,10 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
             width="100%"
             height="100%"
             frameborder="0"
+            loading="eager"
+            referrerpolicy="origin"
             allowfullscreen
-            allow="autoplay; encrypted-media; picture-in-picture"
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
           ></iframe>
         </body>
         </html>
@@ -245,13 +263,26 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
 }
 
 private class PlayerJsBridge(
-    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit
+    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit,
+    private val onStreamUrlDetected: (url: String) -> Unit = {}
 ) {
     @JavascriptInterface
     fun reportPlayback(seconds: Double, playing: Boolean) {
         runCatching {
             if (seconds >= 0) {
                 onTimeUpdate((seconds * 1000.0).toLong(), playing)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun reportStreamUrl(rawUrl: String) {
+        runCatching {
+            val trimmed = rawUrl.trim()
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                onStreamUrlDetected(trimmed)
             }
         }
     }
@@ -311,6 +342,19 @@ enum class VideoQualityMode(
     fun next(): VideoQualityMode {
         val all = entries
         return all[(ordinal + 1) % all.size]
+    }
+}
+
+internal fun formatQualityHeightBadge(height: Int): String? {
+    return when {
+        height >= 2000 -> "4K"
+        height >= 1400 -> "2K"
+        height >= 1000 -> "1080p"
+        height >= 680 -> "720p"
+        height >= 460 -> "480p"
+        height >= 340 -> "360p"
+        height > 0 -> "${height}p"
+        else -> null
     }
 }
 
@@ -421,6 +465,7 @@ fun PlayerScreen(
     var showBufferingOverlay by remember { mutableStateOf(false) }
     var nativePlaybackStarted by remember { mutableStateOf(false) }
     var activeVideoResolution by remember { mutableStateOf<String?>(null) }
+    var activeVideoHeight by remember { mutableIntStateOf(0) }
     var activeVideoBitrateBps by remember { mutableIntStateOf(0) }
     var availableQualityTracks by remember { mutableStateOf<List<VideoQualityTrack>>(emptyList()) }
     var manualQualityTrackId by remember { mutableStateOf<String?>(null) }
@@ -507,6 +552,17 @@ fun PlayerScreen(
     var subtitleOffsetMs by remember { mutableLongStateOf(0L) }
     var subtitleReloadTrigger by remember { mutableIntStateOf(0) }
     var showSubtitlePicker by remember { mutableStateOf(false) }
+    var showAudioSubtitlesModal by remember { mutableStateOf(false) }
+    var availableEmbeddedAudioTracks by remember { mutableStateOf<List<EmbeddedAudioTrack>>(emptyList()) }
+    var availableEmbeddedSubtitleTracks by remember { mutableStateOf<List<EmbeddedSubtitleTrack>>(emptyList()) }
+    var selectedEmbeddedAudioTrackId by remember { mutableStateOf<String?>(null) }
+    var selectedEmbeddedSubtitleTrackId by remember { mutableStateOf<String?>(null) }
+    var embeddedSubtitlesEnabled by remember { mutableStateOf(false) }
+    var appliedAutoAudioLanguage by remember { mutableStateOf(false) }
+    var appliedAutoEmbeddedSubtitle by remember { mutableStateOf(false) }
+    var userSelectedOnlineSubtitleThisStream by remember { mutableStateOf(false) }
+    var subtitlesAutoDisabledForArabicAudio by remember { mutableStateOf(false) }
+    var userManuallyEnabledSubsThisStream by remember { mutableStateOf(false) }
     var availableSubtitleTracks by remember { mutableStateOf<List<RemoteSubtitleTrack>>(emptyList()) }
     var isLoadingSubtitleList by remember { mutableStateOf(false) }
     var selectedSubtitleTrack by remember { mutableStateOf<RemoteSubtitleTrack?>(null) }
@@ -516,6 +572,7 @@ fun PlayerScreen(
     var hasEmbeddedSubtitles by remember { mutableStateOf(false) }
     var embeddedSubtitleLang by remember { mutableStateOf<String?>(null) }
     var embeddedCueRawText by remember { mutableStateOf<String?>(null) }
+    var previousEmbeddedCueRawText by remember { mutableStateOf<String?>(null) }
     var embeddedCuePositionMs by remember { mutableLongStateOf(0L) }
     var liveAiArabicText by remember { mutableStateOf<String?>(null) }
     var liveAiError by remember { mutableStateOf<String?>(null) }
@@ -548,14 +605,19 @@ fun PlayerScreen(
         }
     }
 
-    fun loadUrlInWebView(wv: WebView, url: String) {
+    fun loadUrlInWebView(wv: WebView, url: String, forceIframe: Boolean = false) {
         lastLoadedWebUrl = url
         val baseDomain = runCatching {
             val uri = Uri.parse(url)
             if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}/" else null
         }.getOrNull()
 
-        if (baseDomain != null) {
+        // Load VidZee SPA directly on first attempt so Origin, cookies, pushState, and workers work cleanly;
+        // fallback to the iframe wrapper on retry if a specific title expects an iframe host.
+        if (isVidzeeUrl(url) && !forceIframe) {
+            val referer = baseDomain ?: "https://vidzee.site/"
+            wv.loadUrl(url, mapOf("Referer" to referer))
+        } else if (baseDomain != null) {
             wv.loadDataWithBaseURL(
                 baseDomain,
                 buildUniversalEmbedIframeHtml(url),
@@ -664,17 +726,31 @@ fun PlayerScreen(
         }
         failedStreamUrlsForServer = updatedFailed
 
-        // 1. Try any other untried captured stream on the exact same server first
+        // 1. Try any other untried captured stream on the exact same server first (strictly excluding audio-only links)
         val nextCandidate = discoveredStreams
-            .filter { it.streamUrl !in updatedFailed }
+            .filter { it.streamUrl !in updatedFailed && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
             .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
         if (nextCandidate != null) {
             exoPlayerInstance?.stop()
             exoPlayerInstance?.clearMediaItems()
             availableQualityTracks = emptyList()
             manualQualityTrackId = null
+            availableEmbeddedAudioTracks = emptyList()
+            availableEmbeddedSubtitleTracks = emptyList()
+            selectedEmbeddedAudioTrackId = null
+            selectedEmbeddedSubtitleTrackId = null
+            embeddedSubtitlesEnabled = false
+            appliedAutoAudioLanguage = false
+            appliedAutoEmbeddedSubtitle = false
+            userSelectedOnlineSubtitleThisStream = false
+            userManuallyEnabledSubsThisStream = false
+            if (subtitlesAutoDisabledForArabicAudio) {
+                subtitlesEnabled = true
+                subtitlesAutoDisabledForArabicAudio = false
+            }
             activeVideoBitrateBps = 0
             activeVideoResolution = null
+            activeVideoHeight = 0
             nativePlaybackStarted = false
             nativeIsBuffering = true
             showBufferingOverlay = false
@@ -757,9 +833,33 @@ fun PlayerScreen(
         playbackPosMs = 0L
         hasBridgeTime = false
         activeVideoResolution = null
+        activeVideoHeight = 0
         activeVideoBitrateBps = 0
         availableQualityTracks = emptyList()
         manualQualityTrackId = null
+        availableEmbeddedAudioTracks = emptyList()
+        availableEmbeddedSubtitleTracks = emptyList()
+        selectedEmbeddedAudioTrackId = null
+        selectedEmbeddedSubtitleTrackId = null
+        embeddedSubtitlesEnabled = false
+        appliedAutoAudioLanguage = false
+        appliedAutoEmbeddedSubtitle = false
+        userSelectedOnlineSubtitleThisStream = false
+        userManuallyEnabledSubsThisStream = false
+        if (subtitlesAutoDisabledForArabicAudio) {
+            subtitlesEnabled = true
+            subtitlesAutoDisabledForArabicAudio = false
+        }
+        (exoPlayerInstance?.trackSelector as? DefaultTrackSelector)?.let { selector ->
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setPreferredAudioLanguages("ar", "ara", "arb", "en", "eng")
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            )
+        }
         discoveredStreams = emptyList()
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
@@ -775,6 +875,7 @@ fun PlayerScreen(
         hasEmbeddedSubtitles = false
         embeddedSubtitleLang = null
         embeddedCueRawText = null
+        previousEmbeddedCueRawText = null
         liveAiArabicText = null
         liveAiError = null
         isLoading = true
@@ -831,9 +932,9 @@ fun PlayerScreen(
                 delay(1_500L)
                 stageElapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    // Never abandon a server if an untried captured stream is already waiting
+                    // Never abandon a server if an untried captured stream is already waiting (excluding audio links)
                     val pendingCandidate = discoveredStreams
-                        .filter { it.streamUrl !in failedStreamUrlsForServer }
+                        .filter { it.streamUrl !in failedStreamUrlsForServer && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
                         .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     if (preferBuiltInPlayer && pendingCandidate != null) {
                         sniffedStream = pendingCandidate
@@ -852,7 +953,7 @@ fun PlayerScreen(
                             stageElapsedMs = 0L
                             webViewInstance?.let { wv ->
                                 resumeBackgroundWebView(wv)
-                                loadUrlInWebView(wv, activeUrl)
+                                loadUrlInWebView(wv, activeUrl, forceIframe = isVidzeeUrl(activeUrl))
                             }
                             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
                             continue
@@ -1027,9 +1128,10 @@ fun PlayerScreen(
                         .setAllowAudioMixedChannelCountAdaptiveness(true)
                         .setAllowAudioMixedSampleRateAdaptiveness(true)
                         .setConstrainAudioChannelCountToDeviceCapabilities(true)
+                        .setPreferredAudioLanguages("ar", "ara", "arb", "en", "eng")
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .setPreferredTextLanguages("ar", "ara", "en", "eng")
-                        .setSelectUndeterminedTextLanguage(true)
+                        .setPreferredTextLanguages("ar", "ara", "arb")
+                        .setSelectUndeterminedTextLanguage(false)
                 )
             }
 
@@ -1094,6 +1196,25 @@ fun PlayerScreen(
                     // Store in a non-Compose counter so dropping 1 frame never triggers a full-screen recomposition snowball
                     droppedVideoFramesCounter[0] += droppedFrames
                 }
+
+                override fun onVideoInputFormatChanged(
+                    eventTime: AnalyticsListener.EventTime,
+                    format: Format,
+                    decoderReuseEvaluation: DecoderReuseEvaluation?
+                ) {
+                    if (format.width > 0 && format.height > 0) {
+                        val newRes = "${format.width}×${format.height}"
+                        if (newRes != activeVideoResolution) {
+                            activeVideoResolution = newRes
+                        }
+                    }
+                    if (format.height > 0 && format.height != activeVideoHeight) {
+                        activeVideoHeight = format.height
+                    }
+                    if (format.bitrate > 0) {
+                        activeVideoBitrateBps = format.bitrate
+                    }
+                }
             })
 
             val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
@@ -1110,6 +1231,9 @@ fun PlayerScreen(
                         if (newRes != activeVideoResolution) {
                             activeVideoResolution = newRes
                         }
+                        if (videoSize.height != activeVideoHeight) {
+                            activeVideoHeight = videoSize.height
+                        }
                     }
                 }
 
@@ -1117,10 +1241,16 @@ fun PlayerScreen(
                     var foundText = false
                     var bestLang: String? = null
                     var selectedBitrate = 0
+                    var hasAnyVideoTrackGroup = false
                     val extractedVideoTracks = mutableListOf<VideoQualityTrack>()
+                    val extractedAudioTracks = mutableListOf<EmbeddedAudioTrack>()
+                    val extractedSubtitleTracks = mutableListOf<EmbeddedSubtitleTrack>()
 
                     tracks.groups.forEachIndexed { groupIndex, group ->
                         if (group.type == C.TRACK_TYPE_VIDEO) {
+                            if (group.length > 0) {
+                                hasAnyVideoTrackGroup = true
+                            }
                             for (i in 0 until group.length) {
                                 val fmt = group.getTrackFormat(i)
                                 val isSupported = group.isTrackSupported(i)
@@ -1145,11 +1275,51 @@ fun PlayerScreen(
                                     )
                                 }
                             }
+                        } else if (group.type == C.TRACK_TYPE_AUDIO) {
+                            for (i in 0 until group.length) {
+                                val fmt = group.getTrackFormat(i)
+                                val isSupported = group.isTrackSupported(i)
+                                val isSelected = group.isTrackSelected(i)
+                                extractedAudioTracks.add(
+                                    EmbeddedAudioTrack(
+                                        id = "aud_${groupIndex}_${i}_${fmt.language.orEmpty()}_${fmt.codecs.orEmpty()}_${fmt.channelCount}_${fmt.bitrate}",
+                                        groupIndex = groupIndex,
+                                        trackIndex = i,
+                                        label = fmt.label,
+                                        languageCode = fmt.language,
+                                        channelCount = fmt.channelCount,
+                                        sampleRate = fmt.sampleRate,
+                                        bitrateBps = fmt.bitrate,
+                                        codecs = fmt.codecs,
+                                        mimeType = fmt.sampleMimeType,
+                                        isSelected = isSelected,
+                                        isSupported = isSupported
+                                    )
+                                )
+                            }
                         } else if (group.type == C.TRACK_TYPE_TEXT) {
                             for (i in 0 until group.length) {
-                                if (group.isTrackSupported(i)) {
+                                val fmt = group.getTrackFormat(i)
+                                val isSupported = group.isTrackSupported(i)
+                                val isSelected = group.isTrackSelected(i)
+                                val embeddedSubTrack = EmbeddedSubtitleTrack(
+                                    id = "sub_${groupIndex}_${i}_${fmt.language.orEmpty()}_${fmt.label.orEmpty()}_${fmt.sampleMimeType.orEmpty()}",
+                                    groupIndex = groupIndex,
+                                    trackIndex = i,
+                                    label = fmt.label,
+                                    languageCode = fmt.language,
+                                    mimeType = fmt.sampleMimeType,
+                                    isSelected = isSelected,
+                                    isSupported = isSupported
+                                )
+                                extractedSubtitleTracks.add(embeddedSubTrack)
+                                if (isSupported) {
                                     foundText = true
-                                    val lang = group.getTrackFormat(i).language
+                                    val lang = when {
+                                        embeddedSubTrack.isArabicTrack -> "ar"
+                                        embeddedSubTrack.isEnglishTrack -> "en"
+                                        else -> fmt.language
+                                    }
                                     if (!lang.isNullOrBlank()) {
                                         if (bestLang == null || lang.startsWith("ar", ignoreCase = true) ||
                                             (lang.startsWith("en", ignoreCase = true) && !bestLang.startsWith("ar", ignoreCase = true))
@@ -1160,6 +1330,127 @@ fun PlayerScreen(
                                 }
                             }
                         }
+                    }
+
+                    availableEmbeddedAudioTracks = extractedAudioTracks
+                    availableEmbeddedSubtitleTracks = extractedSubtitleTracks
+
+                    if (selectedEmbeddedAudioTrackId != null &&
+                        extractedAudioTracks.none { it.id == selectedEmbeddedAudioTrackId }
+                    ) {
+                        selectedEmbeddedAudioTrackId = null
+                    }
+                    if (selectedEmbeddedSubtitleTrackId != null &&
+                        extractedSubtitleTracks.none { it.id == selectedEmbeddedSubtitleTrackId }
+                    ) {
+                        selectedEmbeddedSubtitleTrackId = null
+                        embeddedSubtitlesEnabled = false
+                        appliedAutoEmbeddedSubtitle = false
+                    }
+
+                    // Auto-select embedded audio: Arabic first, fallback to English
+                    var effectiveActiveAudio = extractedAudioTracks.firstOrNull { it.isSelected }
+                    if (!appliedAutoAudioLanguage && extractedAudioTracks.isNotEmpty()) {
+                        val supportedAudio = extractedAudioTracks.filter { it.isSupported }
+                        val preferredTrack = supportedAudio.firstOrNull { it.isArabicTrack }
+                            ?: supportedAudio.firstOrNull { it.isEnglishTrack }
+                        if (preferredTrack != null) {
+                            appliedAutoAudioLanguage = true
+                            val group = tracks.groups.getOrNull(preferredTrack.groupIndex)
+                            if (group != null && group.type == C.TRACK_TYPE_AUDIO) {
+                                selectedEmbeddedAudioTrackId = preferredTrack.id
+                                effectiveActiveAudio = preferredTrack
+                                if (!preferredTrack.isSelected) {
+                                    trackSelector.setParameters(
+                                        trackSelector.buildUponParameters()
+                                            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                                            .setPreferredAudioLanguages("ar", "ara", "arb", "en", "eng")
+                                            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                                            .setOverrideForType(
+                                                TrackSelectionOverride(group.mediaTrackGroup, preferredTrack.trackIndex)
+                                            )
+                                    )
+                                    if (!preferredTrack.isArabicTrack && preferredTrack.isEnglishTrack) {
+                                        triggerHudBanner("🔊 تم اختيار الصوت الإنجليزي تلقائياً (العربية غير متوفرة)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Automatically turn off subtitles whenever active audio is Arabic
+                    val activeAudioIsArabic = effectiveActiveAudio?.isArabicTrack == true
+                    if (activeAudioIsArabic) {
+                        if (!userManuallyEnabledSubsThisStream && !subtitlesAutoDisabledForArabicAudio) {
+                            subtitlesAutoDisabledForArabicAudio = true
+                            appliedAutoEmbeddedSubtitle = false
+                            subtitlesEnabled = false
+                            embeddedSubtitlesEnabled = false
+                            selectedEmbeddedSubtitleTrackId = null
+                            liveAiArabicText = null
+                            embeddedCueRawText = null
+                            subtitleStatusLabel = "تم إيقاف الترجمة (الصوت بالعربية)"
+                            trackSelector.setParameters(
+                                trackSelector.buildUponParameters()
+                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            )
+                            triggerHudBanner("🔊 الصوت بالعربية — تم إيقاف الترجمة تلقائياً")
+                        }
+                    } else {
+                        if (effectiveActiveAudio != null && subtitlesAutoDisabledForArabicAudio) {
+                            subtitlesAutoDisabledForArabicAudio = false
+                            appliedAutoEmbeddedSubtitle = false
+                            subtitlesEnabled = true
+                            subtitleStatusLabel = "تم إعادة تفعيل الترجمة"
+                            trackSelector.setParameters(
+                                trackSelector.buildUponParameters()
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            )
+                        }
+
+                        // Priority rule: Auto-select ONLY embedded Arabic subtitles first.
+                        // English (or other non-Arabic) embedded subtitles are never shown automatically;
+                        // when no embedded Arabic track exists, fall back to online Arabic subtitles.
+                        val embeddedArabicSub = extractedSubtitleTracks.firstOrNull { it.isSupported && it.isArabicTrack }
+                        if (embeddedArabicSub != null &&
+                            !appliedAutoEmbeddedSubtitle &&
+                            !userSelectedOnlineSubtitleThisStream &&
+                            subtitlesEnabled
+                        ) {
+                            val subGroup = tracks.groups.getOrNull(embeddedArabicSub.groupIndex)
+                            if (subGroup != null && subGroup.type == C.TRACK_TYPE_TEXT) {
+                                appliedAutoEmbeddedSubtitle = true
+                                embeddedSubtitlesEnabled = true
+                                selectedEmbeddedSubtitleTrackId = embeddedArabicSub.id
+                                selectedSubtitleTrack = null
+                                liveAiArabicText = null
+                                embeddedCueRawText = null
+                                subtitleStatusLabel = "ترجمة عربية مدمجة (الأولوية عن الأونلاين)"
+                                trackSelector.setParameters(
+                                    trackSelector.buildUponParameters()
+                                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                        .setPreferredTextLanguages("ar", "ara", "arb")
+                                        .setOverrideForType(
+                                            TrackSelectionOverride(subGroup.mediaTrackGroup, embeddedArabicSub.trackIndex)
+                                        )
+                                )
+                                triggerHudBanner("💬 تم تفعيل الترجمة العربية المدمجة تلقائياً")
+                            }
+                        }
+                    }
+
+                    // Guard against audio-only streams: only reject when there is NO video track group at all
+                    // (HLS/DASH streams can briefly report a video group before width/height/bitrate metadata parses)
+                    if (!hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
+                        val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
+                        if (!failedUrl.isNullOrBlank()) {
+                            failedStreamUrlsForServer = failedStreamUrlsForServer + failedUrl
+                        }
+                        triggerHudBanner("⚠️ تم استبعاد رابط الصوت — جاري تشغيل رابط الفيديو...")
+                        tryNextCandidateOrFailover(failedUrl, "⚠️ استبعاد رابط الصوت — الانتقال إلى")
+                        return
                     }
 
                     val sortedTracks = extractedVideoTracks
@@ -1215,6 +1506,9 @@ fun PlayerScreen(
                         .joinToString("\n")
                     val nextRaw = SubtitleManager.cleanSpokenLine(text).ifBlank { null }
                     if (nextRaw != embeddedCueRawText) {
+                        if (!embeddedCueRawText.isNullOrBlank()) {
+                            previousEmbeddedCueRawText = embeddedCueRawText
+                        }
                         embeddedCueRawText = nextRaw
                         if (nextRaw != null) {
                             embeddedCuePositionMs = player.currentPosition.coerceAtLeast(0L)
@@ -1235,6 +1529,18 @@ fun PlayerScreen(
                         }
                     }
                     if (playbackState == Player.STATE_READY) {
+                        val currentUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl.orEmpty()
+                        if (!NativeStreamSniffer.isMasterM3u8(currentUrl)) {
+                            val waitingMaster = discoveredStreams.firstOrNull {
+                                NativeStreamSniffer.isMasterM3u8(it.streamUrl) &&
+                                    it.streamUrl !in failedStreamUrlsForServer
+                            }
+                            if (waitingMaster != null) {
+                                nativePlaybackStarted = false
+                                sniffedStream = waitingMaster
+                                return
+                            }
+                        }
                         if (!nativePlaybackStarted) {
                             nativePlaybackStarted = true
                             // Fully unload the hidden embed WebView once ExoPlayer is confirmed ready
@@ -1572,13 +1878,156 @@ fun PlayerScreen(
         }
         availableQualityTracks = emptyList()
         manualQualityTrackId = null
+        availableEmbeddedAudioTracks = emptyList()
+        availableEmbeddedSubtitleTracks = emptyList()
+        selectedEmbeddedAudioTrackId = null
+        selectedEmbeddedSubtitleTrackId = null
+        embeddedSubtitlesEnabled = false
+        appliedAutoAudioLanguage = false
+        appliedAutoEmbeddedSubtitle = false
+        userSelectedOnlineSubtitleThisStream = false
+        userManuallyEnabledSubsThisStream = false
+        if (subtitlesAutoDisabledForArabicAudio) {
+            subtitlesEnabled = true
+            subtitlesAutoDisabledForArabicAudio = false
+        }
+        (exoPlayerInstance?.trackSelector as? DefaultTrackSelector)?.let { selector ->
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setPreferredAudioLanguages("ar", "ara", "arb", "en", "eng")
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+            )
+        }
         activeVideoBitrateBps = 0
         activeVideoResolution = null
+        activeVideoHeight = 0
         nativePlaybackStarted = false
         sniffedStream = stream
         showStreamQualityModal = false
         val proto = formatStreamProtocolBadge(stream.streamUrl, stream.mimeType)
         triggerHudBanner("📡 تم التبديل إلى بث $proto")
+    }
+
+    fun selectEmbeddedAudioTrack(track: EmbeddedAudioTrack?) {
+        val player = exoPlayerInstance
+        val selector = player?.trackSelector as? DefaultTrackSelector
+        if (track == null) {
+            selectedEmbeddedAudioTrackId = null
+            appliedAutoAudioLanguage = false
+            appliedAutoEmbeddedSubtitle = false
+            userSelectedOnlineSubtitleThisStream = false
+            userManuallyEnabledSubsThisStream = false
+            selector?.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                    .setPreferredAudioLanguages("ar", "ara", "arb", "en", "eng")
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+            )
+            triggerHudBanner("🔊 الصوت تلقائي (العربية أولاً ثم الإنجليزية)")
+            return
+        }
+        val group = player?.currentTracks?.groups?.getOrNull(track.groupIndex)
+        if (group != null && group.type == C.TRACK_TYPE_AUDIO && selector != null) {
+            selectedEmbeddedAudioTrackId = track.id
+            appliedAutoAudioLanguage = true
+            var paramsBuilder = selector.buildUponParameters()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
+                .setOverrideForType(
+                    TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex)
+                )
+
+            if (track.isArabicTrack) {
+                userManuallyEnabledSubsThisStream = false
+                appliedAutoEmbeddedSubtitle = false
+                subtitlesAutoDisabledForArabicAudio = true
+                subtitlesEnabled = false
+                embeddedSubtitlesEnabled = false
+                selectedEmbeddedSubtitleTrackId = null
+                liveAiArabicText = null
+                embeddedCueRawText = null
+                subtitleStatusLabel = "تم إيقاف الترجمة (الصوت بالعربية)"
+                paramsBuilder = paramsBuilder
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                selector.setParameters(paramsBuilder)
+                triggerHudBanner("🔊 الصوت بالعربية — تم إيقاف الترجمة تلقائياً")
+            } else {
+                if (subtitlesAutoDisabledForArabicAudio) {
+                    subtitlesAutoDisabledForArabicAudio = false
+                    appliedAutoEmbeddedSubtitle = false
+                    subtitlesEnabled = true
+                    paramsBuilder = paramsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+
+                    val embeddedArabicSub = availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && it.isArabicTrack }
+                    val subGroup = embeddedArabicSub?.let { player.currentTracks.groups.getOrNull(it.groupIndex) }
+                    if (embeddedArabicSub != null && subGroup != null && subGroup.type == C.TRACK_TYPE_TEXT && !userSelectedOnlineSubtitleThisStream) {
+                        appliedAutoEmbeddedSubtitle = true
+                        embeddedSubtitlesEnabled = true
+                        selectedEmbeddedSubtitleTrackId = embeddedArabicSub.id
+                        selectedSubtitleTrack = null
+                        liveAiArabicText = null
+                        embeddedCueRawText = null
+                        subtitleStatusLabel = "ترجمة عربية مدمجة (الأولوية عن الأونلاين)"
+                        paramsBuilder = paramsBuilder
+                            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                            .setPreferredTextLanguages("ar", "ara", "arb")
+                            .setOverrideForType(
+                                TrackSelectionOverride(subGroup.mediaTrackGroup, embeddedArabicSub.trackIndex)
+                            )
+                    } else {
+                        subtitleStatusLabel = "تم إعادة تفعيل الترجمة العربية"
+                    }
+                }
+                selector.setParameters(paramsBuilder)
+                triggerHudBanner("🔊 تم اختيار الصوت: ${track.displayTitle}")
+            }
+        }
+    }
+
+    fun selectEmbeddedSubtitleTrack(track: EmbeddedSubtitleTrack?) {
+        val player = exoPlayerInstance
+        val selector = player?.trackSelector as? DefaultTrackSelector
+        if (track == null) {
+            appliedAutoEmbeddedSubtitle = true
+            embeddedSubtitlesEnabled = false
+            selectedEmbeddedSubtitleTrackId = null
+            embeddedCueRawText = null
+            liveAiArabicText = null
+            selector?.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+            )
+            triggerHudBanner("💬 تم إيقاف الترجمة المدمجة")
+            return
+        }
+        val group = player?.currentTracks?.groups?.getOrNull(track.groupIndex)
+        if (group != null && group.type == C.TRACK_TYPE_TEXT && selector != null) {
+            appliedAutoEmbeddedSubtitle = true
+            userSelectedOnlineSubtitleThisStream = false
+            userManuallyEnabledSubsThisStream = true
+            subtitlesAutoDisabledForArabicAudio = false
+            subtitlesEnabled = true
+            embeddedSubtitlesEnabled = true
+            selectedEmbeddedSubtitleTrackId = track.id
+            selectedSubtitleTrack = null
+            embeddedCueRawText = null
+            liveAiArabicText = null
+            subtitleStatusLabel = "ترجمة مدمجة: ${track.displayTitle}"
+            selector.setParameters(
+                selector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(
+                        TrackSelectionOverride(group.mediaTrackGroup, track.trackIndex)
+                    )
+            )
+            triggerHudBanner("💬 ترجمة مدمجة: ${track.displayTitle}")
+        }
     }
 
     fun cycleVideoQuality() {
@@ -1635,8 +2084,7 @@ fun PlayerScreen(
         val player = exoPlayerInstance ?: return
         if (!isUsingNativePlayer) return
         val basePos = pendingSeekTargetMs ?: player.currentPosition.coerceAtLeast(0L)
-        val secLabel = if (deltaMs > 0) "+${deltaMs / 1000} ثانية ⏩" else "${deltaMs / 1000} ثانية ⏪"
-        seekNativeTo(basePos + deltaMs, bannerLabel = secLabel)
+        seekNativeTo(basePos + deltaMs, bannerLabel = null)
     }
 
     fun togglePlayPause() {
@@ -1657,11 +2105,22 @@ fun PlayerScreen(
     // Reset track list when episode/title changes
     LaunchedEffect(tmdbId, isTv, season, episode) {
         availableSubtitleTracks = emptyList()
+        activeVideoResolution = null
+        activeVideoHeight = 0
         selectedSubtitleTrack = null
         subtitlesEnabled = true
+        embeddedSubtitlesEnabled = false
+        selectedEmbeddedSubtitleTrackId = null
+        selectedEmbeddedAudioTrackId = null
+        appliedAutoAudioLanguage = false
+        appliedAutoEmbeddedSubtitle = false
+        userSelectedOnlineSubtitleThisStream = false
+        userManuallyEnabledSubsThisStream = false
+        subtitlesAutoDisabledForArabicAudio = false
         liveAiArabicText = null
         liveAiError = null
         embeddedCueRawText = null
+        previousEmbeddedCueRawText = null
         userForcedAiTranslation = false
     }
 
@@ -1700,30 +2159,54 @@ fun PlayerScreen(
         }
         flow.collect { state ->
             subtitleState = state
+            val embeddedPriorityActive = embeddedSubtitlesEnabled &&
+                selectedEmbeddedSubtitleTrackId != null &&
+                selectedSubtitleTrack == null
             when (state) {
                 is SubtitleLoadState.Loading -> {
-                    subtitleStatusLabel = "جاري جلب الترجمة العربية..."
+                    if (!embeddedPriorityActive && !subtitlesAutoDisabledForArabicAudio) {
+                        subtitleStatusLabel = "جاري جلب الترجمة العربية..."
+                    }
                 }
                 is SubtitleLoadState.Translating -> {
                     subtitleCues = state.partialCues
-                    subtitleStatusLabel = "ترجمة ذكية AI (${state.translatedCount}/${state.totalCount})..."
+                    if (!embeddedPriorityActive && !subtitlesAutoDisabledForArabicAudio) {
+                        subtitleStatusLabel = "ترجمة ذكية AI (${state.translatedCount}/${state.totalCount})..."
+                    }
                 }
                 is SubtitleLoadState.Ready -> {
                     subtitleCues = state.cues
-                    subtitleStatusLabel = state.sourceLabel
+                    if (!embeddedPriorityActive && !subtitlesAutoDisabledForArabicAudio) {
+                        subtitleStatusLabel = state.sourceLabel
+                    }
                 }
                 is SubtitleLoadState.Unavailable -> {
-                    subtitleStatusLabel = state.reason
+                    if (!embeddedPriorityActive && !subtitlesAutoDisabledForArabicAudio) {
+                        subtitleStatusLabel = state.reason
+                    }
                 }
             }
         }
     }
 
     // Real-time AI spoken dialogue translation for embedded video stream captions (100% locked to audio)
-    LaunchedEffect(embeddedCueRawText, aiSmartSubtitlesEnabled, subtitlesEnabled, selectedSubtitleTrack) {
+    LaunchedEffect(
+        embeddedCueRawText,
+        aiSmartSubtitlesEnabled,
+        subtitlesEnabled,
+        selectedSubtitleTrack,
+        embeddedSubtitlesEnabled,
+        selectedEmbeddedSubtitleTrackId,
+        subtitleCues.isEmpty()
+    ) {
         val raw = embeddedCueRawText
         if (!subtitlesEnabled || raw.isNullOrBlank()) {
             liveAiArabicText = null
+            return@LaunchedEffect
+        }
+        if (embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null) {
+            liveAiArabicText = null
+            subtitleStatusLabel = "ترجمة مدمجة متزامنة مع الصوت"
             return@LaunchedEffect
         }
         if (subtitleManager.containsArabicLetters(raw)) {
@@ -1732,16 +2215,32 @@ fun PlayerScreen(
             subtitleStatusLabel = "ترجمة مدمجة متزامنة مع الصوت (100%)"
             return@LaunchedEffect
         }
-        val useLiveAi = aiSmartSubtitlesEnabled || selectedSubtitleTrack?.isEmbeddedStream == true
+        val isExplicitLiveAi = selectedSubtitleTrack?.isEmbeddedStream == true
+        // Never overwrite an already-loaded full-context online/AI Arabic SRT with isolated single-line live translations.
+        // Live embedded AI runs ONLY when explicitly selected or when no SRT cues are available.
+        val useLiveAi = isExplicitLiveAi || (aiSmartSubtitlesEnabled && subtitleCues.isEmpty())
         if (!useLiveAi) {
             liveAiArabicText = null
             return@LaunchedEffect
         }
         // Only override an explicit human SRT selection when the user specifically chose Live AI
-        if (selectedSubtitleTrack != null && !selectedSubtitleTrack!!.isEmbeddedStream) {
+        if (selectedSubtitleTrack != null && !isExplicitLiveAi) {
             return@LaunchedEffect
         }
-        val result = subtitleManager.translateLiveLineToArabic(raw)
+        // Show cached Arabic instantly; otherwise clear stale subtitle from the previous spoken line
+        val cached = subtitleManager.getCachedLiveTranslation(raw)
+        if (!cached.isNullOrBlank()) {
+            liveAiArabicText = cached
+            liveAiError = null
+            subtitleStatusLabel = "ترجمة ذكية AI متزامنة مع الصوت"
+            return@LaunchedEffect
+        }
+        liveAiArabicText = null
+
+        val result = subtitleManager.translateLiveLineToArabic(
+            rawLine = raw,
+            previousLine = previousEmbeddedCueRawText
+        )
         if (result.isSuccess) {
             val translated = result.getOrNull()
             if (!translated.isNullOrBlank()) {
@@ -1750,41 +2249,14 @@ fun PlayerScreen(
                 subtitleStatusLabel = "ترجمة ذكية AI متزامنة مع الصوت"
             }
         } else {
-            liveAiError = NetworkErrorFormatter.format(
+            liveAiArabicText = null
+            val formattedErr = NetworkErrorFormatter.format(
                 result.exceptionOrNull(),
                 "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
             )
-        }
-    }
-
-    // Automatic Smart AI Offset Calibration when both embedded English speech & online Arabic SRT are available
-    LaunchedEffect(
-        embeddedCueRawText,
-        subtitleCues.isNotEmpty(),
-        hasAutoAlignedCurrentStream,
-        selectedSubtitleTrack
-    ) {
-        val raw = embeddedCueRawText
-        if (hasAutoAlignedCurrentStream ||
-            raw.isNullOrBlank() ||
-            subtitleCues.isEmpty() ||
-            subtitleManager.containsArabicLetters(raw) ||
-            selectedSubtitleTrack?.isEmbeddedStream == true ||
-            !aiSmartSubtitlesEnabled
-        ) {
-            return@LaunchedEffect
-        }
-        if (raw.length >= 12) {
-            hasAutoAlignedCurrentStream = true
-            val calibratedOffset = subtitleManager.computeSmartSyncOffsetMs(
-                spokenLine = raw,
-                spokenPositionMs = embeddedCuePositionMs,
-                cues = subtitleCues,
-                currentOffsetMs = subtitleOffsetMs
-            )
-            if (calibratedOffset != null && kotlin.math.abs(calibratedOffset - subtitleOffsetMs) >= 700L) {
-                subtitleOffsetMs = calibratedOffset
-                triggerHudBanner("✨ تمت مزامنة الترجمة تلقائياً بالذكاء الاصطناعي (${formatOffsetSec(calibratedOffset)})")
+            liveAiError = formattedErr
+            if (isExplicitLiveAi) {
+                subtitleStatusLabel = formattedErr
             }
         }
     }
@@ -1830,8 +2302,15 @@ fun PlayerScreen(
         }
     }
 
-    LaunchedEffect(showControls, showServerPicker, showSubtitlePicker, showStreamQualityModal, interactionTick) {
-        if (showControls && !showServerPicker && !showSubtitlePicker && !showStreamQualityModal) {
+    LaunchedEffect(
+        showControls,
+        showServerPicker,
+        showSubtitlePicker,
+        showAudioSubtitlesModal,
+        showStreamQualityModal,
+        interactionTick
+    ) {
+        if (showControls && !showServerPicker && !showSubtitlePicker && !showAudioSubtitlesModal && !showStreamQualityModal) {
             delay(8000)
             showControls = false
         }
@@ -1866,31 +2345,45 @@ fun PlayerScreen(
 
     // Choose the sharpest dialogue-locked Arabic line:
     // 1. Native embedded Arabic from the stream (0ms drift)
-    // 2. Real-time Gemini AI translation of embedded spoken speech (0ms drift)
-    // 3. Online Arabic / Gemini-translated SRT aligned with AI/manual offset
+    // 2. Explicit Live Embedded AI translation chosen by the user
+    // 3. Full-context online Arabic / batch AI-translated SRT
+    // 4. Fallback Live Embedded AI translation only when no SRT cues are loaded yet
     val displayedSubtitleText: String? = remember(
         subtitlesEnabled,
         selectedSubtitleTrack,
+        embeddedSubtitlesEnabled,
+        selectedEmbeddedSubtitleTrackId,
         hasEmbeddedSubtitles,
         embeddedCueRawText,
         liveAiArabicText,
         aiSmartSubtitlesEnabled,
-        activeSubtitleText
+        activeSubtitleText,
+        subtitleCues.isEmpty()
     ) {
         if (!subtitlesEnabled) return@remember null
         val rawEmbedded = embeddedCueRawText
         when {
+            embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null ->
+                rawEmbedded?.takeIf { it.isNotBlank() && subtitleManager.containsArabicLetters(it) }
+                    ?: activeSubtitleText?.takeIf { it.isNotBlank() }
             selectedSubtitleTrack?.isEmbeddedStream == true ->
                 liveAiArabicText?.takeIf { it.isNotBlank() }
             hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleManager.containsArabicLetters(rawEmbedded) ->
                 rawEmbedded
-            aiSmartSubtitlesEnabled && (selectedSubtitleTrack == null) && !liveAiArabicText.isNullOrBlank() ->
+            !activeSubtitleText.isNullOrBlank() ->
+                activeSubtitleText
+            aiSmartSubtitlesEnabled && selectedSubtitleTrack == null && subtitleCues.isEmpty() && !liveAiArabicText.isNullOrBlank() ->
                 liveAiArabicText
-            else -> activeSubtitleText?.takeIf { it.isNotBlank() }
+            else -> null
         }
     }
 
     fun triggerSmartAiSubtitleSync() {
+        liveAiError = null
+        subtitlesEnabled = true
+        userManuallyEnabledSubsThisStream = true
+        subtitlesAutoDisabledForArabicAudio = false
+
         val rawEmbedded = embeddedCueRawText
         if (hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleCues.isNotEmpty() && !subtitleManager.containsArabicLetters(rawEmbedded)) {
             if (isAiSyncing) return
@@ -1912,22 +2405,30 @@ fun PlayerScreen(
                     triggerHudBanner("✨ تم تفعيل الترجمة الذكية AI المباشرة على صوت الفيديو")
                 }
             }
+            return
+        }
+
+        val isAiTranslationExplicitlyActive =
+            userForcedAiTranslation || selectedSubtitleTrack?.id == SubtitleManager.AI_SMART_UNIVERSAL_ID
+
+        if (!aiSmartSubtitlesEnabled || !isAiTranslationExplicitlyActive) {
+            aiSmartSubtitlesEnabled = true
+            embeddedSubtitlesEnabled = false
+            selectedEmbeddedSubtitleTrackId = null
+            selectedSubtitleTrack = null
+            userSelectedOnlineSubtitleThisStream = true
+            userForcedAiTranslation = true
+            subtitleReloadTrigger++
+            triggerHudBanner(
+                if (hasEmbeddedSubtitles) "✨ تم تشغيل الترجمة الذكية AI (تزامن مع الصوت + ترجمة ذكية)"
+                else "✨ جاري تشغيل الترجمة الذكية AI (Gemini)..."
+            )
         } else {
-            aiSmartSubtitlesEnabled = !aiSmartSubtitlesEnabled
-            if (aiSmartSubtitlesEnabled) {
-                selectedSubtitleTrack = null
-                userForcedAiTranslation = !hasEmbeddedSubtitles
-                subtitleReloadTrigger++
-                triggerHudBanner(
-                    if (hasEmbeddedSubtitles) "✨ الترجمة الذكية AI مفعّلة ومتزامنة مع الصوت"
-                    else "✨ تم تفعيل الترجمة الذكية AI على جميع السيرفرات (${currentServer.name})"
-                )
-            } else {
-                userForcedAiTranslation = false
-                liveAiArabicText = null
-                subtitleReloadTrigger++
-                triggerHudBanner("💬 تم التبديل إلى الترجمة العادية")
-            }
+            aiSmartSubtitlesEnabled = false
+            userForcedAiTranslation = false
+            liveAiArabicText = null
+            subtitleReloadTrigger++
+            triggerHudBanner("💬 تم التبديل إلى الترجمة العادية")
         }
     }
 
@@ -2083,13 +2584,53 @@ fun PlayerScreen(
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                     addJavascriptInterface(
-                        PlayerJsBridge { timeMs, playing ->
-                            if (!isUsingNativePlayer) {
-                                hasBridgeTime = true
-                                playbackPosMs = timeMs
-                                isVideoPlaying = playing
+                        PlayerJsBridge(
+                            onTimeUpdate = { timeMs, playing ->
+                                if (!isUsingNativePlayer) {
+                                    hasBridgeTime = true
+                                    playbackPosMs = timeMs
+                                    isVideoPlaying = playing
+                                }
+                            },
+                            onStreamUrlDetected = { detectedUrl ->
+                                if (!NativeStreamSniffer.isAudioOnlyUrl(detectedUrl) &&
+                                    NativeStreamSniffer.isDirectMediaUrl(detectedUrl)
+                                ) {
+                                    val captured = NativeStreamSniffer.buildSniffedStream(
+                                        streamUrl = detectedUrl,
+                                        pageUrl = lastLoadedWebUrl ?: activeUrl,
+                                        requestHeaders = null,
+                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    )
+                                    mainHandler.post {
+                                        if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                            discoveredStreams = (discoveredStreams + captured)
+                                                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                                                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                                .take(20)
+                                        }
+                                        if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
+                                            val latest = sniffedStream
+                                            val isMasterUpgrade = latest != null &&
+                                                NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
+                                                !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
+                                            val canUpgradeToMaster = isMasterUpgrade &&
+                                                (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                                            if (latest == null ||
+                                                canUpgradeToMaster ||
+                                                (!nativePlaybackStarted && !isUsingNativePlayer &&
+                                                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
+                                            ) {
+                                                if (canUpgradeToMaster && nativePlaybackStarted) {
+                                                    nativePlaybackStarted = false
+                                                }
+                                                sniffedStream = captured
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        },
+                        ),
                         "AndroidPlayerBridge"
                     )
 
@@ -2200,27 +2741,36 @@ fun PlayerScreen(
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
-                            // Intercept real HLS (.m3u8) / DASH (.mpd) / MP4 stream URLs and collect all discovered streams
-                            if (NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
+                            // Intercept real video HLS (.m3u8) / DASH (.mpd) / MP4 streams, strictly rejecting audio-only URLs
+                            if (!NativeStreamSniffer.isAudioOnlyUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
                                 val captured = NativeStreamSniffer.buildSniffedStream(
                                     streamUrl = reqUrl,
-                                    pageUrl = activeUrl,
+                                    pageUrl = lastLoadedWebUrl ?: activeUrl,
                                     requestHeaders = request.requestHeaders,
                                     userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                 )
                                 mainHandler.post {
                                     if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
                                         discoveredStreams = (discoveredStreams + captured)
+                                            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
                                             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                                             .take(20)
                                     }
-                                    if (preferBuiltInPlayer && !nativePlaybackStarted && captured.streamUrl !in failedStreamUrlsForServer) {
+                                    if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
                                         val latest = sniffedStream
-                                        if (latest == null || (
-                                            !isUsingNativePlayer &&
-                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
-                                            )
+                                        val isMasterUpgrade = latest != null &&
+                                            NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
+                                            !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
+                                        val canUpgradeToMaster = isMasterUpgrade &&
+                                            (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                                        if (latest == null ||
+                                            canUpgradeToMaster ||
+                                            (!nativePlaybackStarted && !isUsingNativePlayer &&
+                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
                                         ) {
+                                            if (canUpgradeToMaster && nativePlaybackStarted) {
+                                                nativePlaybackStarted = false
+                                            }
                                             sniffedStream = captured
                                         }
                                     }
@@ -2271,6 +2821,51 @@ fun PlayerScreen(
                                         });
                                     }
 
+                                    function reportIfMediaUrl(raw) {
+                                        try {
+                                            if (!raw || typeof raw !== 'string') return;
+                                            if (raw.indexOf('http://') !== 0 && raw.indexOf('https://') !== 0) return;
+                                            var lower = raw.toLowerCase();
+                                            if (lower.indexOf('.m3u8') !== -1 ||
+                                                lower.indexOf('.mpd') !== -1 ||
+                                                lower.indexOf('.mp4') !== -1 ||
+                                                lower.indexOf('/master.txt') !== -1 ||
+                                                lower.indexOf('format=hls') !== -1 ||
+                                                lower.indexOf('/playlist') !== -1
+                                            ) {
+                                                AndroidPlayerBridge.reportStreamUrl(raw);
+                                            }
+                                        } catch (_) {}
+                                    }
+
+                                    function hookNetworkInDoc(win) {
+                                        try {
+                                            if (!win || win.__cinemaNetHooked) return;
+                                            win.__cinemaNetHooked = true;
+                                            if (typeof win.fetch === 'function') {
+                                                var origFetch = win.fetch;
+                                                win.fetch = function(input) {
+                                                    try {
+                                                        var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                                                        reportIfMediaUrl(u);
+                                                    } catch (_) {}
+                                                    return origFetch.apply(this, arguments);
+                                                };
+                                            }
+                                            if (win.XMLHttpRequest && win.XMLHttpRequest.prototype && win.XMLHttpRequest.prototype.open) {
+                                                var origOpen = win.XMLHttpRequest.prototype.open;
+                                                win.XMLHttpRequest.prototype.open = function(method, url) {
+                                                    try {
+                                                        reportIfMediaUrl(typeof url === 'string' ? url : String(url || ''));
+                                                    } catch (_) {}
+                                                    return origOpen.apply(this, arguments);
+                                                };
+                                            }
+                                        } catch (_) {}
+                                    }
+
+                                    hookNetworkInDoc(window);
+
                                     function findAnyVideo(doc) {
                                         if (!doc) return null;
                                         var v = doc.querySelector('video');
@@ -2293,26 +2888,35 @@ fun PlayerScreen(
                                             var v = findAnyVideo(document);
                                             if (v && !isNaN(v.currentTime)) {
                                                 AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
+                                                reportIfMediaUrl(v.currentSrc || v.src || '');
                                             }
                                         }, 450);
                                     }
 
                                     function nudgeDoc(doc) {
                                         if (!doc || window.__cinemaNativeActive) return;
+                                        var hasPlayingVideo = false;
                                         doc.querySelectorAll('video').forEach(function(v) {
                                             try {
+                                                reportIfMediaUrl(v.currentSrc || v.src || '');
+                                                v.querySelectorAll('source').forEach(function(s) {
+                                                    reportIfMediaUrl(s.src || '');
+                                                });
                                                 v.setAttribute('autoplay', 'autoplay');
                                                 v.setAttribute('playsinline', '');
                                                 v.setAttribute('muted', '');
                                                 v.autoplay = true;
                                                 v.playsInline = true;
                                                 v.muted = true;
-                                                if (v.paused) {
+                                                if (!v.paused && v.currentTime > 0) {
+                                                    hasPlayingVideo = true;
+                                                } else if (v.paused) {
                                                     var p = v.play();
                                                     if (p && typeof p.catch === 'function') p.catch(function(){});
                                                 }
                                             } catch (_) {}
                                         });
+                                        if (hasPlayingVideo) return;
                                         var playSelectors = [
                                             '.play-btn', '.jw-display-icon-container',
                                             '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
@@ -2329,9 +2933,11 @@ fun PlayerScreen(
 
                                     function nudgeAll() {
                                         if (window.__cinemaNativeActive) return;
+                                        hookNetworkInDoc(window);
                                         nudgeDoc(document);
                                         document.querySelectorAll('iframe').forEach(function(fr) {
                                             try {
+                                                if (fr.contentWindow) hookNetworkInDoc(fr.contentWindow);
                                                 if (fr.contentDocument) nudgeDoc(fr.contentDocument);
                                             } catch (_) {}
                                         });
@@ -2378,8 +2984,8 @@ fun PlayerScreen(
 
                             val allowedPatterns = listOf(
                                 "vidlink", "vidfast", "vidrock",
-                                "vidzee", "xpass", "vidy", "vidup",
-                                "vidqueen", "vidly", "movenerds", "cineruv", "hexa", "cinezo",
+                                "vidzee", "vidy", "vidup",
+                                "vidqueen", "vidly", "movenerds", "cineruv", "cinezo",
                                 "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
                                 "hls", "m3u8", "mp4",
                                 "stream", "cdn", "themoviedb", "tmdb", "embed", "google"
@@ -2707,10 +3313,29 @@ fun PlayerScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    val selectedQualityTrackBadge = availableQualityTracks.firstOrNull { it.isSelected }?.badge
+                    val currentQualityBadge = when {
+                        activeVideoHeight >= 2000 -> "4K"
+                        activeVideoHeight >= 1400 -> "2K"
+                        activeVideoHeight >= 1000 -> "1080p"
+                        activeVideoHeight >= 680 -> "720p"
+                        activeVideoHeight >= 460 -> "480p"
+                        activeVideoHeight >= 340 -> "360p"
+                        activeVideoHeight > 0 -> "${activeVideoHeight}p"
+                        !activeVideoResolution.isNullOrBlank() -> {
+                            val h = activeVideoResolution
+                                ?.substringAfter('×', "")
+                                ?.substringAfter('x', "")
+                                ?.trim()
+                                ?.toIntOrNull() ?: 0
+                            formatQualityHeightBadge(h)
+                        }
+                        else -> availableQualityTracks.firstOrNull { it.isSelected && it.badge != "AUTO" }?.badge
+                    }
                     val qualityButtonLabel = when {
-                        manualQualityTrackId != null && !selectedQualityTrackBadge.isNullOrBlank() -> selectedQualityTrackBadge
-                        !selectedQualityTrackBadge.isNullOrBlank() -> "${videoQualityMode.badge} • $selectedQualityTrackBadge"
+                        manualQualityTrackId != null && !currentQualityBadge.isNullOrBlank() -> currentQualityBadge
+                        videoQualityMode == VideoQualityMode.AUTO && !currentQualityBadge.isNullOrBlank() -> "Auto $currentQualityBadge"
+                        videoQualityMode == VideoQualityMode.AUTO -> "Auto"
+                        !currentQualityBadge.isNullOrBlank() -> "${videoQualityMode.badge} • $currentQualityBadge"
                         else -> videoQualityMode.badge
                     }
                     var isQualityFocused by remember { mutableStateOf(false) }
@@ -3105,6 +3730,59 @@ fun PlayerScreen(
                                 }
                             }
 
+                            // Embedded Audio & Subtitles Button
+                            var isAudioSubsFocused by remember { mutableStateOf(false) }
+                            val embeddedTotalCount = availableEmbeddedAudioTracks.size + availableEmbeddedSubtitleTracks.size
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        when {
+                                            isAudioSubsFocused -> CinemaGold
+                                            embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null -> CinemaCyan.copy(alpha = 0.2f)
+                                            else -> CinemaSurfaceVariant
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isAudioSubsFocused) 2.dp else 1.dp,
+                                        color = when {
+                                            isAudioSubsFocused -> FocusBorderGlow
+                                            embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null -> CinemaCyan
+                                            else -> CinemaGold.copy(alpha = 0.65f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isAudioSubsFocused = it.isFocused }
+                                    .clickable { showAudioSubtitlesModal = true }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("btn_audio_subtitles"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Audiotrack,
+                                        contentDescription = "الصوت والترجمات المدمجة",
+                                        tint = if (isAudioSubsFocused) CinemaBlack else CinemaGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (embeddedTotalCount > 0) {
+                                            "صوت وترجمة ($embeddedTotalCount)"
+                                        } else {
+                                            "صوت وترجمة"
+                                        },
+                                        color = if (isAudioSubsFocused) CinemaBlack else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
                             // Smart AI Subtitle Sync / Live Dialogue Translation Button
                             var isAiSubFocused by remember { mutableStateOf(false) }
                             Box(
@@ -3227,6 +3905,11 @@ fun PlayerScreen(
                                         .onFocusChanged { isSubReloadFocused = it.isFocused }
                                         .clickable {
                                             selectedSubtitleTrack = null
+                                            userSelectedOnlineSubtitleThisStream = true
+                                            userManuallyEnabledSubsThisStream = true
+                                            subtitlesAutoDisabledForArabicAudio = false
+                                            embeddedSubtitlesEnabled = false
+                                            selectedEmbeddedSubtitleTrackId = null
                                             subtitlesEnabled = true
                                             liveAiError = null
                                             hasAutoAlignedCurrentStream = false
@@ -3354,15 +4037,75 @@ fun PlayerScreen(
                 subtitlesEnabled = subtitlesEnabled,
                 isLoadingTracks = isLoadingSubtitleList,
                 onSelectTrack = { track ->
-                    subtitlesEnabled = true
-                    selectedSubtitleTrack = track
-                    triggerHudBanner("💬 جاري تحميل الترجمة: ${track.fileName.ifBlank { "عربي أونلاين" }}")
+                    if (track.isEmbeddedStream) {
+                        val embeddedArabic = availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && it.isArabicTrack }
+                        if (embeddedArabic != null) {
+                            selectEmbeddedSubtitleTrack(embeddedArabic)
+                        } else {
+                            userSelectedOnlineSubtitleThisStream = false
+                            userManuallyEnabledSubsThisStream = true
+                            subtitlesAutoDisabledForArabicAudio = false
+                            subtitlesEnabled = true
+                            aiSmartSubtitlesEnabled = true
+                            embeddedSubtitlesEnabled = false
+                            selectedEmbeddedSubtitleTrackId = null
+                            selectedSubtitleTrack = track
+                            liveAiError = null
+                            // Ensure ExoPlayer keeps decoding embedded text cues for live AI translation
+                            val player = exoPlayerInstance
+                            val selector = player?.trackSelector as? DefaultTrackSelector
+                            val englishEmbedded = availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && it.isEnglishTrack }
+                            val engGroup = englishEmbedded?.let { player?.currentTracks?.groups?.getOrNull(it.groupIndex) }
+                            if (selector != null) {
+                                var params = selector.buildUponParameters()
+                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                if (englishEmbedded != null && engGroup != null && engGroup.type == C.TRACK_TYPE_TEXT) {
+                                    params = params.setOverrideForType(
+                                        TrackSelectionOverride(engGroup.mediaTrackGroup, englishEmbedded.trackIndex)
+                                    )
+                                }
+                                selector.setParameters(params)
+                            }
+                            triggerHudBanner("💬 ترجمة عربية ذكية AI متزامنة مع الصوت")
+                        }
+                    } else {
+                        userSelectedOnlineSubtitleThisStream = true
+                        userManuallyEnabledSubsThisStream = true
+                        subtitlesAutoDisabledForArabicAudio = false
+                        subtitlesEnabled = true
+                        embeddedSubtitlesEnabled = false
+                        selectedEmbeddedSubtitleTrackId = null
+                        selectedSubtitleTrack = track
+                        triggerHudBanner("💬 جاري تحميل الترجمة: ${track.fileName.ifBlank { "عربي أونلاين" }}")
+                    }
                 },
                 onDisableSubtitles = {
+                    appliedAutoEmbeddedSubtitle = true
+                    userSelectedOnlineSubtitleThisStream = false
+                    userManuallyEnabledSubsThisStream = false
+                    subtitlesAutoDisabledForArabicAudio = false
                     subtitlesEnabled = false
+                    embeddedSubtitlesEnabled = false
+                    selectedEmbeddedSubtitleTrackId = null
                     triggerHudBanner("💬 تم إيقاف الترجمة")
                 },
                 onDismiss = { showSubtitlePicker = false }
+            )
+        }
+
+        if (showAudioSubtitlesModal) {
+            AudioSubtitlesModal(
+                audioTracks = availableEmbeddedAudioTracks,
+                subtitleTracks = availableEmbeddedSubtitleTracks,
+                selectedAudioTrackId = selectedEmbeddedAudioTrackId,
+                selectedSubtitleTrackId = selectedEmbeddedSubtitleTrackId,
+                embeddedSubtitlesEnabled = embeddedSubtitlesEnabled,
+                isUsingNativePlayer = isUsingNativePlayer,
+                onSelectAudioTrack = { track -> selectEmbeddedAudioTrack(track) },
+                onSelectSubtitleTrack = { track -> selectEmbeddedSubtitleTrack(track) },
+                onOpenOnlineSubtitles = { showSubtitlePicker = true },
+                onDismiss = { showAudioSubtitlesModal = false }
             )
         }
 
