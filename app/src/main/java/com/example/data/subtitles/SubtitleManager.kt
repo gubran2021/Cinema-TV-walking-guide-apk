@@ -49,6 +49,11 @@ data class SubtitleCue(
     val text: String
 )
 
+data class SpokenAnchor(
+    val positionMs: Long,
+    val text: String
+)
+
 sealed interface SubtitleLoadState {
     data object Loading : SubtitleLoadState
     data class Translating(
@@ -114,11 +119,21 @@ class SubtitleManager(
 
     private val syncMatchSchema = Schema.obj(
         properties = mapOf(
-            "matchedIndex" to Schema.integer(
-                description = "Exact cue index whose dialogue best matches the spoken line, or -1 if none match"
+            "matches" to Schema.array(
+                items = Schema.obj(
+                    properties = mapOf(
+                        "spokenIndex" to Schema.integer(
+                            description = "0-based index from the spokenLines array"
+                        ),
+                        "cueIndex" to Schema.integer(
+                            description = "Exact cue index from candidateArabicCues matching that spoken line"
+                        )
+                    )
+                ),
+                description = "Chronologically ordered pairs of spoken lines matched to Arabic subtitle cues; empty if no clear sequence matches"
             ),
             "confidence" to Schema.double(
-                description = "Confidence score from 0.0 to 1.0"
+                description = "Overall sequence alignment confidence score from 0.0 to 1.0"
             )
         )
     )
@@ -142,10 +157,13 @@ class SubtitleManager(
 
     private val syncSystemPrompt = content {
         text(
-            "You align movie/TV subtitles to spoken audio. " +
-                "Given a spoken English dialogue line and numbered candidate Arabic subtitle cues, " +
-                "pick the exact candidate index whose meaning matches the spoken dialogue. " +
-                "Return -1 if no candidate clearly matches."
+            "You align movie/TV Arabic subtitles to spoken English dialogue timestamps. " +
+                "You receive a chronological list of spoken English lines (with spokenIndex and startSec) " +
+                "and a chronological list of candidate Arabic subtitle cues (with index and startSec). " +
+                "Match each spoken English line to the exact Arabic cue with the same meaning AND " +
+                "consistent relative timing (cue.startSec - spoken.startSec must be nearly constant across matched lines, within ~3.5 seconds). " +
+                "Never match generic filler phrases unless neighboring lines confirm the same time offset. " +
+                "Return an empty matches array and low confidence if no reliable sequence match exists."
         )
     }
 
@@ -161,7 +179,7 @@ class SubtitleManager(
     private fun syncConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = syncMatchSchema
-        maxOutputTokens = 2048
+        maxOutputTokens = 4096
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -347,38 +365,58 @@ class SubtitleManager(
     }
 
     /**
-     * Smart AI Auto-Sync: compares an actual spoken embedded line (at spokenPositionMs)
-     * against nearby Arabic SRT cues and returns the exact offset delta (ms) to align them.
+     * Multi-line Smart AI Auto-Sync: aligns a rolling sequence of timestamped spoken English lines
+     * against chronological Arabic SRT cues and returns a consensus offset delta (ms).
      */
-    suspend fun computeSmartSyncOffsetMs(
-        spokenLine: String,
-        spokenPositionMs: Long,
+    suspend fun computeMultiLineSmartSyncOffsetMs(
+        spokenAnchors: List<SpokenAnchor>,
         cues: List<SubtitleCue>,
         currentOffsetMs: Long = 0L,
-        searchWindowMs: Long = 35_000L
+        searchWindowMs: Long = 90_000L
     ): Long? = withContext(Dispatchers.IO) {
-        val cleaned = cleanSpokenLine(spokenLine)
-        if (cleaned.length < 10 || cues.isEmpty()) return@withContext null
+        if (cues.isEmpty() || spokenAnchors.isEmpty()) return@withContext null
 
-        val estimatedCuePosMs = (spokenPositionMs + currentOffsetMs).coerceAtLeast(0L)
-        val candidates = cues.filter {
-            abs(it.startMs - estimatedCuePosMs) <= searchWindowMs
-        }
+        val normalizedAnchors = spokenAnchors
+            .mapNotNull { anchor ->
+                val cleaned = cleanSpokenLine(anchor.text)
+                if (cleaned.length < 4) null else SpokenAnchor(anchor.positionMs.coerceAtLeast(0L), cleaned)
+            }
+            .takeLast(5)
+        if (normalizedAnchors.isEmpty()) return@withContext null
+
+        val latestAnchor = normalizedAnchors.last()
+        val estimatedCuePosMs = (latestAnchor.positionMs + currentOffsetMs).coerceAtLeast(0L)
+        val candidates = cues
+            .filter { abs(it.startMs - estimatedCuePosMs) <= searchWindowMs }
             .sortedBy { abs(it.startMs - estimatedCuePosMs) }
-            .take(35)
+            .take(60)
+            .sortedBy { it.startMs }
         if (candidates.isEmpty()) return@withContext null
 
         try {
+            val spokenArray = JSONArray()
+            normalizedAnchors.forEachIndexed { idx, anchor ->
+                spokenArray.put(
+                    JSONObject().apply {
+                        put("spokenIndex", idx)
+                        put("startSec", formatSecondsOneDecimal(anchor.positionMs))
+                        put("text", anchor.text.replace("\n", " "))
+                    }
+                )
+            }
+
             val candidateArray = JSONArray()
             candidates.forEach { cue ->
                 candidateArray.put(
                     JSONObject().apply {
                         put("index", cue.index)
+                        put("startSec", formatSecondsOneDecimal(cue.startMs))
                         put("text", cue.text.replace("\n", " "))
                     }
                 )
             }
-            val prompt = "Spoken dialogue:\n\"$cleaned\"\n\nCandidate Arabic cues:\n$candidateArray"
+
+            val prompt = "spokenLines:\n$spokenArray\n\ncandidateArabicCues:\n$candidateArray"
             val jsonResponse = runWithFallback(
                 primary = primarySyncModel,
                 fallback = fallbackSyncModel
@@ -390,22 +428,53 @@ class SubtitleManager(
                 buffer.toString()
             }
             if (jsonResponse.isBlank()) return@withContext null
-            val parsed = JSONObject(jsonResponse)
-            val matchedIndex = parsed.optInt("matchedIndex", -1)
-            val confidence = parsed.optDouble("confidence", 0.0)
-            if (matchedIndex < 0 || confidence < 0.85) return@withContext null
 
-            val matchedCue = candidates.firstOrNull { it.index == matchedIndex } ?: return@withContext null
-            val newOffsetMs = matchedCue.startMs - spokenPositionMs
-            // Sanity guard: reject large accidental jumps (> 30 seconds)
-            if (abs(newOffsetMs) > 30_000L) return@withContext null
-            newOffsetMs
+            val parsed = JSONObject(jsonResponse)
+            val confidence = parsed.optDouble("confidence", 0.0)
+            val matchesArray = parsed.optJSONArray("matches") ?: return@withContext null
+            val matchedPairs = buildList {
+                for (i in 0 until matchesArray.length()) {
+                    val item = matchesArray.optJSONObject(i) ?: continue
+                    val spokenIdx = item.optInt("spokenIndex", -1)
+                    val cueIdx = item.optInt("cueIndex", -1)
+                    if (spokenIdx >= 0 && cueIdx >= 0) {
+                        add(spokenIdx to cueIdx)
+                    }
+                }
+            }
+
+            computeConsensusOffsetMs(
+                anchors = normalizedAnchors,
+                matchedPairs = matchedPairs,
+                cues = candidates,
+                confidence = confidence
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e(TAG, "Smart AI subtitle sync failed: ${e.message}", e)
+            Log.e(TAG, "Multi-line smart AI subtitle sync failed: ${e.message}", e)
             null
         }
+    }
+
+    /**
+     * Backward-compatible single-line wrapper delegating to multi-line sequence alignment.
+     */
+    suspend fun computeSmartSyncOffsetMs(
+        spokenLine: String,
+        spokenPositionMs: Long,
+        cues: List<SubtitleCue>,
+        currentOffsetMs: Long = 0L,
+        searchWindowMs: Long = 90_000L
+    ): Long? {
+        val cleaned = cleanSpokenLine(spokenLine)
+        if (cleaned.length < 16) return null
+        return computeMultiLineSmartSyncOffsetMs(
+            spokenAnchors = listOf(SpokenAnchor(spokenPositionMs, cleaned)),
+            cues = cues,
+            currentOffsetMs = currentOffsetMs,
+            searchWindowMs = searchWindowMs
+        )
     }
 
     /**
@@ -1138,6 +1207,69 @@ class SubtitleManager(
             "too many requests",
             "deadline exceeded"
         )
+
+        private const val MAX_SYNC_OFFSET_MS = 120_000L
+        private const val SYNC_CLUSTER_TOLERANCE_MS = 3_500L
+        private const val MIN_MULTI_LINE_CONFIDENCE = 0.78
+        private const val MIN_SINGLE_LINE_CONFIDENCE = 0.90
+        private const val MIN_SINGLE_LINE_LENGTH = 16
+
+        private fun formatSecondsOneDecimal(ms: Long): String {
+            return String.format(Locale.US, "%.1f", ms.coerceAtLeast(0L) / 1000.0)
+        }
+
+        /**
+         * Verifies matched (spokenIndex, cueIndex) pairs agree on a consistent time offset
+         * within ±3.5s and returns the median offset delta (ms), or null if ambiguous/inconsistent.
+         */
+        fun computeConsensusOffsetMs(
+            anchors: List<SpokenAnchor>,
+            matchedPairs: List<Pair<Int, Int>>,
+            cues: List<SubtitleCue>,
+            confidence: Double
+        ): Long? {
+            if (anchors.isEmpty() || matchedPairs.isEmpty() || cues.isEmpty()) return null
+            val cueByIndex = cues.associateBy { it.index }
+            val seenSpokenIndices = mutableSetOf<Int>()
+
+            val validMatches = matchedPairs.mapNotNull { (spokenIdx, cueIdx) ->
+                if (spokenIdx !in anchors.indices || !seenSpokenIndices.add(spokenIdx)) return@mapNotNull null
+                val anchor = anchors[spokenIdx]
+                val cue = cueByIndex[cueIdx] ?: return@mapNotNull null
+                val deltaMs = cue.startMs - anchor.positionMs
+                if (abs(deltaMs) > MAX_SYNC_OFFSET_MS) return@mapNotNull null
+                anchor to deltaMs
+            }
+
+            if (validMatches.isEmpty()) return null
+
+            if (validMatches.size == 1) {
+                val (anchor, deltaMs) = validMatches.first()
+                return if (confidence >= MIN_SINGLE_LINE_CONFIDENCE && anchor.text.length >= MIN_SINGLE_LINE_LENGTH) {
+                    deltaMs
+                } else {
+                    null
+                }
+            }
+
+            if (confidence < MIN_MULTI_LINE_CONFIDENCE) return null
+
+            val deltas = validMatches.map { it.second }
+            val bestCluster = deltas
+                .map { center -> deltas.filter { abs(it - center) <= SYNC_CLUSTER_TOLERANCE_MS } }
+                .maxByOrNull { it.size }
+                .orEmpty()
+
+            if (bestCluster.size < 2) return null
+
+            val sorted = bestCluster.sorted()
+            val mid = sorted.size / 2
+            return if (sorted.size % 2 == 0) {
+                (sorted[mid - 1] + sorted[mid]) / 2L
+            } else {
+                sorted[mid]
+            }
+        }
 
         fun cleanSpokenLine(raw: String): String {
             return raw

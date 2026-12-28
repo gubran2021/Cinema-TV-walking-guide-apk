@@ -165,6 +165,7 @@ import com.example.data.model.StreamServer
 import com.example.player.MediaCodecHardwareDecoder
 import com.example.player.MediaCodecHardwareHelper
 import com.example.data.subtitles.RemoteSubtitleTrack
+import com.example.data.subtitles.SpokenAnchor
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleLoadState
 import com.example.data.subtitles.SubtitleManager
@@ -574,9 +575,14 @@ fun PlayerScreen(
     var embeddedCueRawText by remember { mutableStateOf<String?>(null) }
     var previousEmbeddedCueRawText by remember { mutableStateOf<String?>(null) }
     var embeddedCuePositionMs by remember { mutableLongStateOf(0L) }
+    var recentEnglishAnchors by remember { mutableStateOf<List<SpokenAnchor>>(emptyList()) }
     var liveAiArabicText by remember { mutableStateOf<String?>(null) }
     var liveAiError by remember { mutableStateOf<String?>(null) }
     var isAiSyncing by remember { mutableStateOf(false) }
+    var pendingSmartSync by remember { mutableStateOf(false) }
+    var isSmartSyncActive by remember { mutableStateOf(false) }
+    var smartSyncAttempts by remember { mutableIntStateOf(0) }
+    var smartSyncStartedAtMs by remember { mutableLongStateOf(0L) }
     var hasAutoAlignedCurrentStream by remember(tmdbId, season, episode, activePlayerStreamUrl) {
         mutableStateOf(false)
     }
@@ -876,6 +882,11 @@ fun PlayerScreen(
         embeddedSubtitleLang = null
         embeddedCueRawText = null
         previousEmbeddedCueRawText = null
+        recentEnglishAnchors = emptyList()
+        pendingSmartSync = false
+        isSmartSyncActive = false
+        smartSyncAttempts = 0
+        isAiSyncing = false
         liveAiArabicText = null
         liveAiError = null
         isLoading = true
@@ -1511,7 +1522,21 @@ fun PlayerScreen(
                         }
                         embeddedCueRawText = nextRaw
                         if (nextRaw != null) {
-                            embeddedCuePositionMs = player.currentPosition.coerceAtLeast(0L)
+                            val posMs = player.currentPosition.coerceAtLeast(0L)
+                            embeddedCuePositionMs = posMs
+                            if (nextRaw.length >= 4 && !subtitleManager.containsArabicLetters(nextRaw)) {
+                                val currentList = recentEnglishAnchors
+                                val last = currentList.lastOrNull()
+                                recentEnglishAnchors = when {
+                                    last != null && nextRaw.length > last.text.length &&
+                                        nextRaw.startsWith(last.text, ignoreCase = true) ->
+                                        currentList.dropLast(1) + SpokenAnchor(last.positionMs, nextRaw)
+                                    last != null && last.text.equals(nextRaw, ignoreCase = true) ->
+                                        currentList
+                                    else ->
+                                        (currentList + SpokenAnchor(posMs, nextRaw)).takeLast(6)
+                                }
+                            }
                         }
                     }
                 }
@@ -2069,6 +2094,11 @@ fun PlayerScreen(
         pendingSeekTargetMs = target
         pendingSeekSetAtMs = SystemClock.elapsedRealtime()
         pendingSeekRetried = false
+        recentEnglishAnchors = emptyList()
+        pendingSmartSync = false
+        isSmartSyncActive = false
+        smartSyncAttempts = 0
+        isAiSyncing = false
         playbackPosMs = target
         player.seekTo(target)
         if (player.playbackState == Player.STATE_ENDED) {
@@ -2121,6 +2151,11 @@ fun PlayerScreen(
         liveAiError = null
         embeddedCueRawText = null
         previousEmbeddedCueRawText = null
+        recentEnglishAnchors = emptyList()
+        pendingSmartSync = false
+        isSmartSyncActive = false
+        smartSyncAttempts = 0
+        isAiSyncing = false
         userForcedAiTranslation = false
     }
 
@@ -2378,36 +2413,187 @@ fun PlayerScreen(
         }
     }
 
+    val latestEnglishAnchors by rememberUpdatedState(recentEnglishAnchors)
+    val latestSubtitleCues by rememberUpdatedState(subtitleCues)
+    val latestSubtitleOffsetMs by rememberUpdatedState(subtitleOffsetMs)
+
+    LaunchedEffect(pendingSmartSync, smartSyncStartedAtMs) {
+        if (!pendingSmartSync) {
+            isAiSyncing = false
+            return@LaunchedEffect
+        }
+        val deadlineMs = smartSyncStartedAtMs + 35_000L
+        var lastSignature = ""
+        var attempts = 0
+        var singleLongSeenAtMs: Long? = null
+
+        while (pendingSmartSync && SystemClock.elapsedRealtime() < deadlineMs) {
+            val cuesSnapshot = latestSubtitleCues
+            if (cuesSnapshot.isEmpty()) {
+                pendingSmartSync = false
+                isAiSyncing = false
+                return@LaunchedEffect
+            }
+
+            val anchors = latestEnglishAnchors
+            val strongCount = anchors.count { it.text.length >= 10 }
+            val hasSingleLong = anchors.any { it.text.length >= 16 }
+            val now = SystemClock.elapsedRealtime()
+
+            val anchorsToAlign: List<SpokenAnchor>? = when {
+                strongCount >= 2 -> anchors.takeLast(5)
+                hasSingleLong -> {
+                    val firstSeen = singleLongSeenAtMs ?: now.also { singleLongSeenAtMs = it }
+                    if (now - firstSeen >= 4_500L) {
+                        listOf(anchors.last { it.text.length >= 16 })
+                    } else {
+                        null
+                    }
+                }
+                else -> {
+                    singleLongSeenAtMs = null
+                    null
+                }
+            }
+
+            val signature = anchorsToAlign?.joinToString("|") { "${it.positionMs}:${it.text}" }.orEmpty()
+            if (anchorsToAlign != null && signature != lastSignature) {
+                lastSignature = signature
+                attempts += 1
+                smartSyncAttempts = attempts
+                isAiSyncing = true
+                val aligned = subtitleManager.computeMultiLineSmartSyncOffsetMs(
+                    spokenAnchors = anchorsToAlign,
+                    cues = cuesSnapshot,
+                    currentOffsetMs = latestSubtitleOffsetMs
+                )
+                isAiSyncing = false
+
+                if (!pendingSmartSync) return@LaunchedEffect
+
+                if (aligned != null) {
+                    subtitleOffsetMs = aligned
+                    pendingSmartSync = false
+                    isSmartSyncActive = true
+                    smartSyncAttempts = 0
+                    subtitleStatusLabel = "ترجمة عربية متزامنة بالذكاء الاصطناعي (${formatOffsetSec(aligned)})"
+                    triggerHudBanner("✅ تمت مزامنة الترجمة العربية بدقة (${formatOffsetSec(aligned)})")
+                    return@LaunchedEffect
+                } else if (attempts >= 3) {
+                    pendingSmartSync = false
+                    triggerHudBanner("⚠️ تعذرت المطابقة الدقيقة للحوار الحالي — جرّب الضغط أثناء جملتين متتاليتين")
+                    return@LaunchedEffect
+                } else {
+                    triggerHudBanner("✨ جاري جمع جمل إنجليزية إضافية لتأكيد المزامنة...")
+                }
+            }
+
+            delay(350L)
+        }
+
+        if (pendingSmartSync) {
+            pendingSmartSync = false
+            isAiSyncing = false
+            triggerHudBanner("⚠️ لم يلتقط كلام إنجليزي كافٍ للمزامنة — حاول الضغط أثناء الحوار")
+        }
+    }
+
+    fun enableSilentEnglishCueCaptureForSync(): Boolean {
+        val player = exoPlayerInstance ?: return false
+        val selector = player.trackSelector as? DefaultTrackSelector ?: return false
+        val captureTrack = availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && it.isEnglishTrack }
+            ?: availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && !it.isArabicTrack }
+            ?: return false
+        val trackGroup = player.currentTracks.groups.getOrNull(captureTrack.groupIndex) ?: return false
+        if (trackGroup.type != C.TRACK_TYPE_TEXT) return false
+
+        selector.setParameters(
+            selector.buildUponParameters()
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setOverrideForType(
+                    TrackSelectionOverride(trackGroup.mediaTrackGroup, captureTrack.trackIndex)
+                )
+        )
+        return true
+    }
+
     fun triggerSmartAiSubtitleSync() {
         liveAiError = null
         subtitlesEnabled = true
         userManuallyEnabledSubsThisStream = true
         subtitlesAutoDisabledForArabicAudio = false
 
-        val rawEmbedded = embeddedCueRawText
-        if (hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleCues.isNotEmpty() && !subtitleManager.containsArabicLetters(rawEmbedded)) {
-            if (isAiSyncing) return
-            isAiSyncing = true
-            triggerHudBanner("✨ جاري مزامنة الترجمة مع الكلام الفعلي بالذكاء الاصطناعي...")
-            playerCoroutineScope.launch {
-                val aligned = subtitleManager.computeSmartSyncOffsetMs(
-                    spokenLine = rawEmbedded,
-                    spokenPositionMs = embeddedCuePositionMs,
-                    cues = subtitleCues,
-                    currentOffsetMs = subtitleOffsetMs
-                )
-                isAiSyncing = false
-                if (aligned != null) {
-                    subtitleOffsetMs = aligned
-                    triggerHudBanner("✅ تمت المزامنة الذكية مع الكلام (${formatOffsetSec(aligned)})")
-                } else {
-                    aiSmartSubtitlesEnabled = true
-                    triggerHudBanner("✨ تم تفعيل الترجمة الذكية AI المباشرة على صوت الفيديو")
-                }
-            }
+        val activeEmbeddedArabic = embeddedSubtitlesEnabled &&
+            selectedEmbeddedSubtitleTrackId != null &&
+            (availableEmbeddedSubtitleTracks.firstOrNull { it.id == selectedEmbeddedSubtitleTrackId }?.isArabicTrack == true ||
+                (!embeddedCueRawText.isNullOrBlank() && subtitleManager.containsArabicLetters(embeddedCueRawText.orEmpty())))
+
+        // Case 1: Embedded Arabic track is already active -> already 100% synced
+        if (activeEmbeddedArabic) {
+            pendingSmartSync = false
+            isAiSyncing = false
+            isSmartSyncActive = true
+            triggerHudBanner("✅ الترجمة العربية المدمجة متزامنة 100% مع الكلام")
             return
         }
 
+        val syncableEmbeddedTrack = availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && it.isEnglishTrack }
+            ?: availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && !it.isArabicTrack }
+
+        // Case 2: Embedded English/non-Arabic track present + Arabic SRT loaded -> silent capture + multi-line AI sync
+        if (syncableEmbeddedTrack != null && subtitleCues.isNotEmpty()) {
+            if (pendingSmartSync || isAiSyncing) {
+                pendingSmartSync = false
+                isAiSyncing = false
+                triggerHudBanner("⏹️ تم إلغاء المزامنة الذكية")
+                return
+            }
+            enableSilentEnglishCueCaptureForSync()
+            embeddedSubtitlesEnabled = false
+            selectedEmbeddedSubtitleTrackId = null
+            aiSmartSubtitlesEnabled = true
+            isSmartSyncActive = false
+            smartSyncAttempts = 0
+            smartSyncStartedAtMs = SystemClock.elapsedRealtime()
+            pendingSmartSync = true
+            triggerHudBanner("✨ جاري التقاط الكلام الإنجليزي لمزامنة الترجمة العربية بدقة...")
+            return
+        }
+
+        // Case 3: Embedded English/non-Arabic track present + NO Arabic SRT loaded -> Live Embedded AI
+        if (syncableEmbeddedTrack != null && subtitleCues.isEmpty()) {
+            if (selectedSubtitleTrack?.isEmbeddedStream == true) {
+                selectedSubtitleTrack = null
+                liveAiArabicText = null
+                pendingSmartSync = false
+                isSmartSyncActive = false
+                subtitleReloadTrigger++
+                triggerHudBanner("💬 تم التبديل إلى الترجمة العادية")
+                return
+            }
+            enableSilentEnglishCueCaptureForSync()
+            embeddedSubtitlesEnabled = false
+            selectedEmbeddedSubtitleTrackId = null
+            userSelectedOnlineSubtitleThisStream = false
+            userForcedAiTranslation = false
+            aiSmartSubtitlesEnabled = true
+            pendingSmartSync = false
+            isSmartSyncActive = false
+            selectedSubtitleTrack = RemoteSubtitleTrack(
+                id = SubtitleManager.EMBEDDED_AI_TRACK_ID,
+                url = "embedded://ai",
+                lang = "ar",
+                fileName = "ترجمة AI مباشرة من الكلام الإنجليزي",
+                sourceName = "AI مباشر",
+                requiresAiTranslation = true,
+                isEmbeddedStream = true
+            )
+            triggerHudBanner("✨ تم تفعيل الترجمة الذكية المباشرة من الكلام الإنجليزي")
+            return
+        }
+
+        // Case 4: No embedded subtitle track -> toggle full-context Gemini AI batch translation from current playback position
         val isAiTranslationExplicitlyActive =
             userForcedAiTranslation || selectedSubtitleTrack?.id == SubtitleManager.AI_SMART_UNIVERSAL_ID
 
@@ -2418,14 +2604,15 @@ fun PlayerScreen(
             selectedSubtitleTrack = null
             userSelectedOnlineSubtitleThisStream = true
             userForcedAiTranslation = true
+            pendingSmartSync = false
+            isSmartSyncActive = false
             subtitleReloadTrigger++
-            triggerHudBanner(
-                if (hasEmbeddedSubtitles) "✨ تم تشغيل الترجمة الذكية AI (تزامن مع الصوت + ترجمة ذكية)"
-                else "✨ جاري تشغيل الترجمة الذكية AI (Gemini)..."
-            )
+            triggerHudBanner("✨ جاري تشغيل الترجمة الذكية AI (Gemini)...")
         } else {
             aiSmartSubtitlesEnabled = false
             userForcedAiTranslation = false
+            pendingSmartSync = false
+            isSmartSyncActive = false
             liveAiArabicText = null
             subtitleReloadTrigger++
             triggerHudBanner("💬 تم التبديل إلى الترجمة العادية")
@@ -3826,7 +4013,8 @@ fun PlayerScreen(
                                     )
                                     Text(
                                         text = when {
-                                            isAiSyncing -> "مزامنة..."
+                                            isAiSyncing || pendingSmartSync -> "مزامنة..."
+                                            isSmartSyncActive -> "AI متزامنة"
                                             aiSmartSubtitlesEnabled -> "AI ذكية"
                                             else -> "AI متوقفة"
                                         },

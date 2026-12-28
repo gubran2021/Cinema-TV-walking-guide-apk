@@ -3,6 +3,8 @@ package com.example
 import androidx.media3.common.MimeTypes
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.StreamExtractor
+import com.example.data.subtitles.SpokenAnchor
+import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleManager
 import com.example.data.subtitles.SubtitleParser
 import com.example.ui.video.HdrColorPreset
@@ -245,5 +247,72 @@ class ExampleUnitTest {
 
         assertEquals("", SubtitleManager.cleanSpokenLine("[MUSIC PLAYING]"))
         assertEquals("Hello world", SubtitleManager.cleanSpokenLine("♪ [sighs] Hello world ♪"))
+    }
+
+    @Test
+    fun testMultiLineSmartSyncConsensus() {
+        val anchors = listOf(
+            SpokenAnchor(10_000L, "We need to leave right now"),
+            SpokenAnchor(14_000L, "Are you sure about this plan?"),
+            SpokenAnchor(18_500L, "I don't know.")
+        )
+        val cues = listOf(
+            SubtitleCue(1, 52_000L, 54_000L, "علينا المغادرة فوراً"),
+            SubtitleCue(2, 56_100L, 58_000L, "هل أنت متأكد من هذه الخطة؟"),
+            SubtitleCue(3, 15_000L, 16_500L, "لا أعلم.")
+        )
+
+        // 2 lines agree around +42s shift while 1 ambiguous phrase is an outlier (-3.5s)
+        val medianWithOutlier = SubtitleManager.computeConsensusOffsetMs(
+            anchors = anchors,
+            matchedPairs = listOf(0 to 1, 1 to 2, 2 to 3),
+            cues = cues,
+            confidence = 0.85
+        )
+        assertEquals(42_050L, medianWithOutlier)
+
+        // Low confidence rejects multi-line matches
+        val lowConfidence = SubtitleManager.computeConsensusOffsetMs(
+            anchors = anchors,
+            matchedPairs = listOf(0 to 1, 1 to 2),
+            cues = cues,
+            confidence = 0.70
+        )
+        assertNull(lowConfidence)
+
+        // Inconsistent 2-line matches (> 3.5s apart) return null
+        val inconsistent = SubtitleManager.computeConsensusOffsetMs(
+            anchors = anchors.take(2),
+            matchedPairs = listOf(0 to 1, 1 to 3),
+            cues = cues,
+            confidence = 0.95
+        )
+        assertNull(inconsistent)
+
+        // Single long line with high confidence (>= 0.90) and length >= 16 is accepted
+        val singleAccepted = SubtitleManager.computeConsensusOffsetMs(
+            anchors = listOf(SpokenAnchor(10_000L, "We need to leave right now")),
+            matchedPairs = listOf(0 to 1),
+            cues = cues,
+            confidence = 0.92
+        )
+        assertEquals(42_000L, singleAccepted)
+
+        // Single short line or borderline confidence is rejected
+        val singleShortRejected = SubtitleManager.computeConsensusOffsetMs(
+            anchors = listOf(SpokenAnchor(18_500L, "I don't know.")),
+            matchedPairs = listOf(0 to 3),
+            cues = cues,
+            confidence = 0.95
+        )
+        assertNull(singleShortRejected)
+
+        val singleLowConfRejected = SubtitleManager.computeConsensusOffsetMs(
+            anchors = listOf(SpokenAnchor(10_000L, "We need to leave right now")),
+            matchedPairs = listOf(0 to 1),
+            cues = cues,
+            confidence = 0.88
+        )
+        assertNull(singleLowConfRejected)
     }
 }
