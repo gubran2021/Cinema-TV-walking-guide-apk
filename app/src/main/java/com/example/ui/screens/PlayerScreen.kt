@@ -43,6 +43,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -1785,6 +1787,27 @@ fun PlayerScreen(
             resumeBackgroundWebView(wv)
             if (wv != null && (backgroundWebViewBlanked[0] || lastLoadedWebUrl.isNullOrBlank())) {
                 loadUrlInWebView(wv, activeUrl)
+            } else {
+                wv?.evaluateJavascript(
+                    """
+                    (function() {
+                        window.__cinemaNativeActive = false;
+                        document.querySelectorAll('video').forEach(function(v) {
+                            try {
+                                v.muted = false;
+                                v.removeAttribute('muted');
+                                v.style.setProperty('opacity', '1', 'important');
+                                v.style.setProperty('visibility', 'visible', 'important');
+                                if (v.paused) {
+                                    var p = v.play();
+                                    if (p && typeof p.catch === 'function') p.catch(function(){});
+                                }
+                            } catch (_) {}
+                        });
+                    })();
+                    """.trimIndent(),
+                    null
+                )
             }
             triggerHudBanner("🌐 تم فتح مشغل السيرفر الأصلي للتبديل اليدوي")
         } else {
@@ -2357,12 +2380,12 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind ExoPlayer when native stream is active; visible & interactive when user reveals embed player)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .alpha(0f),
+                .alpha(if (webFallbackRevealed && !isUsingNativePlayer) 1f else 0f),
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
@@ -2551,7 +2574,7 @@ fun PlayerScreen(
                                             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                                             .take(20)
                                     }
-                                    if (preferBuiltInPlayer && !nativePlaybackStarted && captured.streamUrl !in failedStreamUrlsForServer) {
+                                    if (preferBuiltInPlayer && !nativePlaybackStarted && !webFallbackRevealed && captured.streamUrl !in failedStreamUrlsForServer) {
                                         val latest = sniffedStream
                                         if (latest == null || (
                                             !isUsingNativePlayer &&
@@ -2756,6 +2779,16 @@ fun PlayerScreen(
                 if (wv.visibility != targetVis) {
                     wv.visibility = targetVis
                 }
+                val interactiveWeb = webFallbackRevealed && !isUsingNativePlayer
+                if (wv.isFocusable != interactiveWeb) {
+                    wv.isFocusable = interactiveWeb
+                    wv.isFocusableInTouchMode = interactiveWeb
+                    wv.descendantFocusability = if (interactiveWeb) {
+                        ViewGroup.FOCUS_AFTER_DESCENDANTS
+                    } else {
+                        ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    }
+                }
                 if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     backgroundWebViewBlanked[0] = false
@@ -2919,12 +2952,53 @@ fun PlayerScreen(
             }
         }
 
+        // Floating return-to-native button when the embedded WebView player is manually revealed
+        if (webFallbackRevealed && !isUsingNativePlayer && !showControls) {
+            var isReturnNativeFocused by remember { mutableStateOf(false) }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 16.dp)
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(if (isReturnNativeFocused) CinemaGold else CinemaDark.copy(alpha = 0.92f))
+                    .border(
+                        width = 1.5.dp,
+                        color = if (isReturnNativeFocused) FocusBorderGlow else CinemaCyan,
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    .onFocusChanged { isReturnNativeFocused = it.isFocused }
+                    .clickable { toggleRevealWebPlayer() }
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("btn_return_native_player"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SmartDisplay,
+                        contentDescription = "العودة للمشغل الأصلي",
+                        tint = if (isReturnNativeFocused) CinemaBlack else CinemaCyan,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "العودة للمشغل الأصلي",
+                        color = if (isReturnNativeFocused) CinemaBlack else TextWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+            }
+        }
+
         // Solid Black Cover & Debounced Buffering Overlay
-        if (!isUsingNativePlayer || isLoading || showBufferingOverlay) {
+        if ((!isUsingNativePlayer && !webFallbackRevealed) || isLoading || showBufferingOverlay) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(if (!isUsingNativePlayer || isLoading) Color.Black else Color.Black.copy(alpha = 0.35f)),
+                    .background(if ((!isUsingNativePlayer && !webFallbackRevealed) || isLoading) Color.Black else Color.Black.copy(alpha = 0.35f)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -3376,68 +3450,38 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Bottom bar: Reload + Mandatory Arabic Subtitle Sync + Integrated Servers Box + Episodes
+                    // Bottom bar: Scrollable primary controls starting with Servers, Internal Servers, and Audio & Subtitles + pinned Episodes
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            var isReloadFocused by remember { mutableStateOf(false) }
-                            OutlinedButton(
-                                onClick = {
-                                    if (isUsingNativePlayer) {
-                                        exoPlayerInstance?.seekTo(0L)
-                                        exoPlayerInstance?.prepare()
-                                        exoPlayerInstance?.play()
-                                    } else {
-                                        resetServerVerificationState()
-                                        isLoading = true
-                                        sniffedStream = null
-                                        webViewInstance?.let { loadUrlInWebView(it, activeUrl) }
-                                    }
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (isReloadFocused) CinemaGold else Color.Transparent,
-                                    contentColor = if (isReloadFocused) CinemaBlack else TextWhite
-                                ),
-                                modifier = Modifier
-                                    .onFocusChanged { isReloadFocused = it.isFocused }
-                                    .border(
-                                        1.5.dp,
-                                        if (isReloadFocused) FocusBorderGlow else TextGray.copy(alpha = 0.4f),
-                                        RoundedCornerShape(8.dp)
-                                    )
-                            ) {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    tint = if (isReloadFocused) CinemaBlack else CinemaGold,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("إعادة تحميل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                            }
-
-                            // Prominent Subtitle Picker Button + Sync Controls
-                            var isSubPickFocused by remember { mutableStateOf(false) }
+                            // 1. Main Servers Button (always immediately visible)
+                            var isServersBoxFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .focusRequester(controlsEntryFocusRequester)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSubPickFocused) CinemaGold else CinemaSurfaceVariant)
+                                    .background(
+                                        if (isServersBoxFocused) CinemaRed else CinemaSurfaceVariant
+                                    )
                                     .border(
-                                        width = if (isSubPickFocused) 2.dp else 1.dp,
-                                        color = if (isSubPickFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
+                                        width = if (isServersBoxFocused) 2.dp else 1.dp,
+                                        color = if (isServersBoxFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.7f),
                                         shape = RoundedCornerShape(8.dp)
                                     )
-                                    .onFocusChanged { isSubPickFocused = it.isFocused }
-                                    .clickable { showSubtitlePicker = true }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .testTag("btn_pick_subtitle"),
+                                    .onFocusChanged { isServersBoxFocused = it.isFocused }
+                                    .clickable { showServerPicker = true }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("btn_show_servers_box"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
@@ -3445,21 +3489,78 @@ fun PlayerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Subtitles,
-                                        contentDescription = "اختر الترجمة",
-                                        tint = if (isSubPickFocused) CinemaBlack else CinemaGold,
+                                        imageVector = Icons.Default.Dns,
+                                        contentDescription = "عرض السيرفرات",
+                                        tint = if (isServersBoxFocused) Color.White else CinemaGold,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = if (subtitlesEnabled) "الترجمة" else "الترجمة (متوقفة)",
-                                        color = if (isSubPickFocused) CinemaBlack else TextWhite,
+                                        text = "السيرفرات (${serverIndex + 1}/${orderedServers.size})",
+                                        color = if (isServersBoxFocused) Color.White else TextWhite,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
                                     )
                                 }
                             }
 
-                            // Embedded Audio & Subtitles Button
+                            // 2. Internal Embedded Video Servers Button (always right beside Servers!)
+                            var isInternalSrvFocused by remember { mutableStateOf(false) }
+                            val internalTotalCount = internalEmbedServers.size + discoveredStreams.size
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        when {
+                                            isInternalSrvFocused -> CinemaGold
+                                            selectedInternalServerId != null || webFallbackRevealed -> CinemaCyan.copy(alpha = 0.24f)
+                                            else -> CinemaSurfaceVariant
+                                        }
+                                    )
+                                    .border(
+                                        width = if (isInternalSrvFocused) 2.dp else 1.dp,
+                                        color = when {
+                                            isInternalSrvFocused -> FocusBorderGlow
+                                            selectedInternalServerId != null || webFallbackRevealed -> CinemaCyan
+                                            else -> CinemaCyan.copy(alpha = 0.75f)
+                                        },
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isInternalSrvFocused = it.isFocused }
+                                    .clickable {
+                                        showInternalServersModal = true
+                                        scanInternalEmbedServers(webViewInstance)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("btn_internal_servers"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Layers,
+                                        contentDescription = "السيرفرات الداخلية المدمجة",
+                                        tint = if (isInternalSrvFocused) CinemaBlack else CinemaCyan,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (internalTotalCount > 0) {
+                                            "سيرفرات داخلية ($internalTotalCount)"
+                                        } else {
+                                            "سيرفرات داخلية"
+                                        },
+                                        color = if (isInternalSrvFocused) CinemaBlack else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            // 3. Embedded Audio & Subtitles Button
                             var isAudioSubsFocused by remember { mutableStateOf(false) }
                             val embeddedTotalCount = availableEmbeddedAudioTracks.size + availableEmbeddedSubtitleTracks.size
                             Box(
@@ -3512,10 +3613,49 @@ fun PlayerScreen(
                                 }
                             }
 
-                            // Smart AI Subtitle Sync / Live Dialogue Translation Button
+                            // 4. Online Subtitle Picker Button
+                            var isSubPickFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSubPickFocused) CinemaGold else CinemaSurfaceVariant)
+                                    .border(
+                                        width = if (isSubPickFocused) 2.dp else 1.dp,
+                                        color = if (isSubPickFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isSubPickFocused = it.isFocused }
+                                    .clickable { showSubtitlePicker = true }
+                                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                                    .testTag("btn_pick_subtitle"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Subtitles,
+                                        contentDescription = "اختر الترجمة",
+                                        tint = if (isSubPickFocused) CinemaBlack else CinemaGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = if (subtitlesEnabled) "الترجمة" else "الترجمة (متوقفة)",
+                                        color = if (isSubPickFocused) CinemaBlack else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            // 5. Smart AI Subtitle Sync / Live Dialogue Translation Button
                             var isAiSubFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
                                         when {
@@ -3565,11 +3705,51 @@ fun PlayerScreen(
                                             else -> TextWhite
                                         },
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
                                     )
                                 }
                             }
 
+                            // 6. Reload Button
+                            var isReloadFocused by remember { mutableStateOf(false) }
+                            OutlinedButton(
+                                onClick = {
+                                    if (isUsingNativePlayer) {
+                                        exoPlayerInstance?.seekTo(0L)
+                                        exoPlayerInstance?.prepare()
+                                        exoPlayerInstance?.play()
+                                    } else {
+                                        resetServerVerificationState()
+                                        isLoading = true
+                                        sniffedStream = null
+                                        webViewInstance?.let { loadUrlInWebView(it, activeUrl) }
+                                    }
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isReloadFocused) CinemaGold else Color.Transparent,
+                                    contentColor = if (isReloadFocused) CinemaBlack else TextWhite
+                                ),
+                                modifier = Modifier
+                                    .onFocusChanged { isReloadFocused = it.isFocused }
+                                    .border(
+                                        1.5.dp,
+                                        if (isReloadFocused) FocusBorderGlow else TextGray.copy(alpha = 0.4f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = if (isReloadFocused) CinemaBlack else CinemaGold,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("إعادة تحميل", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+
+                            // 7. Subtitle Sync Controls
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -3642,101 +3822,6 @@ fun PlayerScreen(
                                         }
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
-                            }
-
-                            // Dedicated Integrated Servers Box beside Subtitles for smooth D-Pad navigation
-                            var isServersBoxFocused by remember { mutableStateOf(false) }
-                            Box(
-                                modifier = Modifier
-                                    .focusRequester(controlsEntryFocusRequester)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (isServersBoxFocused) CinemaRed else CinemaSurfaceVariant
-                                    )
-                                    .border(
-                                        width = if (isServersBoxFocused) 2.dp else 1.dp,
-                                        color = if (isServersBoxFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isServersBoxFocused = it.isFocused }
-                                    .clickable { showServerPicker = true }
-                                    .padding(horizontal = 12.dp, vertical = 7.dp)
-                                    .testTag("btn_show_servers_box"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Dns,
-                                        contentDescription = "عرض السيرفرات",
-                                        tint = if (isServersBoxFocused) Color.White else CinemaGold,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})",
-                                        color = if (isServersBoxFocused) Color.White else TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-
-                            // Internal Embedded Video Servers Button
-                            var isInternalSrvFocused by remember { mutableStateOf(false) }
-                            val internalTotalCount = internalEmbedServers.size + discoveredStreams.size
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        when {
-                                            isInternalSrvFocused -> CinemaGold
-                                            selectedInternalServerId != null -> CinemaCyan.copy(alpha = 0.2f)
-                                            else -> CinemaSurfaceVariant
-                                        }
-                                    )
-                                    .border(
-                                        width = if (isInternalSrvFocused) 2.dp else 1.dp,
-                                        color = when {
-                                            isInternalSrvFocused -> FocusBorderGlow
-                                            selectedInternalServerId != null -> CinemaCyan
-                                            else -> CinemaCyan.copy(alpha = 0.65f)
-                                        },
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isInternalSrvFocused = it.isFocused }
-                                    .clickable {
-                                        showInternalServersModal = true
-                                        scanInternalEmbedServers(webViewInstance)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                                    .testTag("btn_internal_servers"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Layers,
-                                        contentDescription = "السيرفرات الداخلية المدمجة",
-                                        tint = if (isInternalSrvFocused) CinemaBlack else CinemaCyan,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (internalTotalCount > 0) {
-                                            "سيرفرات داخلية ($internalTotalCount)"
-                                        } else {
-                                            "سيرفرات داخلية"
-                                        },
-                                        color = if (isInternalSrvFocused) CinemaBlack else TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
                             }
                         }
 
