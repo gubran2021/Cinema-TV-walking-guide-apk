@@ -579,6 +579,8 @@ fun PlayerScreen(
     var liveAiArabicText by remember { mutableStateOf<String?>(null) }
     var liveAiError by remember { mutableStateOf<String?>(null) }
     var isAiSyncing by remember { mutableStateOf(false) }
+    var isAiPickingBestSubtitle by remember { mutableStateOf(false) }
+    var skipNextTrackReloadKey by remember { mutableStateOf<String?>(null) }
     var pendingSmartSync by remember { mutableStateOf(false) }
     var isSmartSyncActive by remember { mutableStateOf(false) }
     var smartSyncAttempts by remember { mutableIntStateOf(0) }
@@ -2156,6 +2158,8 @@ fun PlayerScreen(
         isSmartSyncActive = false
         smartSyncAttempts = 0
         isAiSyncing = false
+        isAiPickingBestSubtitle = false
+        skipNextTrackReloadKey = null
         userForcedAiTranslation = false
     }
 
@@ -2166,19 +2170,27 @@ fun PlayerScreen(
             subtitleStatusLabel = "بث مخصص بدون معرف ترجمة"
             return@LaunchedEffect
         }
-        if (selectedSubtitleTrack?.isEmbeddedStream != true) {
+        val currentSelected = selectedSubtitleTrack
+        if (currentSelected != null) {
+            val currentKey = "${currentSelected.id}|${currentSelected.url}"
+            if (skipNextTrackReloadKey == currentKey) {
+                skipNextTrackReloadKey = null
+                return@LaunchedEffect
+            }
+        }
+        if (currentSelected?.isEmbeddedStream != true) {
             subtitleCues = emptyList()
         }
         val positionProvider = {
             (exoPlayerInstance?.currentPosition ?: playbackPosMs).coerceAtLeast(initialPositionMs)
         }
-        val flow = if (selectedSubtitleTrack != null) {
+        val flow = if (currentSelected != null) {
             subtitleManager.loadSpecificSubtitleTrack(
                 tmdbId = tmdbId,
                 isTv = isTv,
                 season = season,
                 episode = episode,
-                track = selectedSubtitleTrack!!,
+                track = currentSelected,
                 priorityPositionProvider = positionProvider
             )
         } else {
@@ -2189,7 +2201,12 @@ fun PlayerScreen(
                 episode = episode,
                 forceRefresh = subtitleReloadTrigger > 0,
                 preferAiTranslation = userForcedAiTranslation,
-                priorityPositionProvider = positionProvider
+                priorityPositionProvider = positionProvider,
+                movieTitle = title,
+                videoDurationMs = nativeDurationMs,
+                videoHeight = activeVideoHeight,
+                streamUrlHint = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
+                spokenAnchors = recentEnglishAnchors
             )
         }
         flow.collect { state ->
@@ -2306,7 +2323,9 @@ fun PlayerScreen(
                 season = season,
                 episode = episode,
                 hasEmbeddedStreamSubtitles = hasEmbeddedSubtitles,
-                embeddedStreamLang = embeddedSubtitleLang
+                embeddedStreamLang = embeddedSubtitleLang,
+                videoHeight = activeVideoHeight,
+                streamUrlHint = activePlayerStreamUrl ?: sniffedStream?.streamUrl
             )
             isLoadingSubtitleList = false
         }
@@ -4224,6 +4243,66 @@ fun PlayerScreen(
                 selectedTrack = selectedSubtitleTrack,
                 subtitlesEnabled = subtitlesEnabled,
                 isLoadingTracks = isLoadingSubtitleList,
+                isAiPickingBest = isAiPickingBestSubtitle,
+                onAiPickBestSubtitle = if (tmdbId > 0) {
+                    {
+                        if (!isAiPickingBestSubtitle) {
+                            isAiPickingBestSubtitle = true
+                            triggerHudBanner("✨ جاري تحليل الترجمات لاختيار الأقرب للفيلم...")
+                            playerCoroutineScope.launch {
+                                val result = subtitleManager.pickClosestSubtitleWithAi(
+                                    tmdbId = tmdbId,
+                                    isTv = isTv,
+                                    season = season,
+                                    episode = episode,
+                                    movieTitle = title,
+                                    videoDurationMs = nativeDurationMs,
+                                    videoHeight = activeVideoHeight,
+                                    streamUrlHint = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
+                                    spokenAnchors = recentEnglishAnchors
+                                )
+                                isAiPickingBestSubtitle = false
+                                if (result != null) {
+                                    subtitleCues = result.cues
+                                    subtitleOffsetMs = 0L
+                                    userSelectedOnlineSubtitleThisStream = true
+                                    userManuallyEnabledSubsThisStream = true
+                                    subtitlesAutoDisabledForArabicAudio = false
+                                    subtitlesEnabled = true
+                                    embeddedSubtitlesEnabled = false
+                                    selectedEmbeddedSubtitleTrackId = null
+                                    userForcedAiTranslation = false
+                                    isSmartSyncActive = false
+                                    pendingSmartSync = false
+                                    skipNextTrackReloadKey = "${result.track.id}|${result.track.url}"
+                                    selectedSubtitleTrack = result.track
+                                    availableSubtitleTracks = availableSubtitleTracks.map { item ->
+                                        if (item.url == result.track.url) {
+                                            item.copy(
+                                                isAiBestMatch = true,
+                                                aiMatchReason = result.reasonAr
+                                            )
+                                        } else {
+                                            item.copy(isAiBestMatch = false, aiMatchReason = null)
+                                        }
+                                    }
+                                    val status = if (result.usedAi) {
+                                        "ترجمة عربية الأقرب للفيلم (AI) • ${result.reasonAr}"
+                                    } else {
+                                        "ترجمة عربية مطابقة • ${result.reasonAr}"
+                                    }
+                                    subtitleStatusLabel = status
+                                    showSubtitlePicker = false
+                                    triggerHudBanner("✅ $status")
+                                } else {
+                                    triggerHudBanner("⚠️ لم تتوفر ترجمة عربية متاحة — جرّب الترجمة الذكية AI")
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    null
+                },
                 onSelectTrack = { track ->
                     if (track.isEmbeddedStream) {
                         val embeddedArabic = availableEmbeddedSubtitleTracks.firstOrNull { it.isSupported && it.isArabicTrack }

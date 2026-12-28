@@ -3,6 +3,7 @@ package com.example
 import androidx.media3.common.MimeTypes
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.StreamExtractor
+import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SpokenAnchor
 import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleManager
@@ -314,5 +315,82 @@ class ExampleUnitTest {
             confidence = 0.88
         )
         assertNull(singleLowConfRejected)
+    }
+
+    @Test
+    fun testAiBestMatchSubtitleScoringAndParsing() {
+        val goodWebDl = RemoteSubtitleTrack(
+            id = "1",
+            url = "https://example.com/1.srt",
+            lang = "ara",
+            fileName = "Movie.2025.1080p.WEB-DL.ar.srt",
+            encoding = "UTF-8",
+            releaseName = "Movie.2025.1080p.WEB-DL",
+            downloadsCount = 15_000,
+            rating = 9.0,
+            fps = 23.976,
+            badCount = 0,
+            cdCount = 1
+        )
+        val badSplitCd = RemoteSubtitleTrack(
+            id = "2",
+            url = "https://example.com/2.srt",
+            lang = "ara",
+            fileName = "Movie.2025.Extended.CD1.srt",
+            encoding = "CP1256",
+            downloadsCount = 100,
+            rating = 3.0,
+            badCount = 2,
+            cdCount = 2
+        )
+
+        val goodScore = SubtitleManager.computeTrackMetadataScore(
+            track = goodWebDl,
+            videoHeight = 1080,
+            streamUrlHint = "https://cdn.example.com/movie-1080p-web-dl/master.m3u8"
+        )
+        val badScore = SubtitleManager.computeTrackMetadataScore(
+            track = badSplitCd,
+            videoHeight = 1080,
+            streamUrlHint = "https://cdn.example.com/movie-1080p-web-dl/master.m3u8"
+        )
+        assertTrue(goodScore > badScore + 40)
+
+        // Timing ratio scoring against 120-minute movie
+        val twoHoursMs = 7_200_000L
+        val exactMatch = SubtitleManager.computeFinalistTimingScore(6_900_000L, 1200, twoHoursMs)
+        val wrongExtendedCut = SubtitleManager.computeFinalistTimingScore(7_900_000L, 1400, twoHoursMs)
+        val truncatedCd1 = SubtitleManager.computeFinalistTimingScore(3_600_000L, 600, twoHoursMs)
+        assertTrue(exactMatch > wrongExtendedCut + 30)
+        assertTrue(exactMatch > truncatedCd1 + 40)
+
+        // AI pick selection validation
+        val valid = SubtitleManager.validateBestMatchSelection(
+            bestIndex = 1,
+            confidence = 0.91,
+            reasonAr = "تطابق المدة وإصدار WEB-DL",
+            finalistCount = 3
+        )
+        assertNotNull(valid)
+        assertEquals(1, valid?.first)
+        assertEquals(0.91, valid?.second ?: 0.0, 0.001)
+        assertEquals("تطابق المدة وإصدار WEB-DL", valid?.third)
+
+        assertNull(
+            SubtitleManager.validateBestMatchSelection(
+                bestIndex = 5,
+                confidence = 0.9,
+                reasonAr = "خارج النطاق",
+                finalistCount = 3
+            )
+        )
+        assertNull(
+            SubtitleManager.validateBestMatchSelection(
+                bestIndex = -1,
+                confidence = 0.9,
+                reasonAr = "غير صالح",
+                finalistCount = 3
+            )
+        )
     }
 }

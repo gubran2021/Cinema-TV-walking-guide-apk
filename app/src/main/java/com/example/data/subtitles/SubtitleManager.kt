@@ -18,6 +18,9 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -81,7 +84,23 @@ data class RemoteSubtitleTrack(
     val encoding: String? = null,
     val sourceName: String = "",
     val requiresAiTranslation: Boolean = false,
-    val isEmbeddedStream: Boolean = false
+    val isEmbeddedStream: Boolean = false,
+    val releaseName: String = "",
+    val downloadsCount: Int = 0,
+    val rating: Double = 0.0,
+    val fps: Double = 0.0,
+    val badCount: Int = 0,
+    val cdCount: Int = 1,
+    val isAiBestMatch: Boolean = false,
+    val aiMatchReason: String? = null
+)
+
+data class AiSubtitleMatchResult(
+    val track: RemoteSubtitleTrack,
+    val cues: List<SubtitleCue>,
+    val reasonAr: String,
+    val confidence: Double,
+    val usedAi: Boolean
 )
 
 class SubtitleManager(
@@ -167,6 +186,33 @@ class SubtitleManager(
         )
     }
 
+    private val bestMatchSchema = Schema.obj(
+        properties = mapOf(
+            "bestIndex" to Schema.integer(
+                description = "0-based candidateIndex of the Arabic subtitle track that best matches the movie/episode release, duration, and spoken dialogue"
+            ),
+            "confidence" to Schema.double(
+                description = "Confidence score from 0.0 to 1.0"
+            ),
+            "reasonAr" to Schema.string(
+                description = "Very short Arabic explanation (max 10 words), e.g. تطابق المدة وإصدار WEB-DL"
+            )
+        )
+    )
+
+    private val bestMatchSystemPrompt = content {
+        text(
+            "You are an expert cinema subtitle selector. Given a movie or TV episode context " +
+                "(title, season/episode, actual video duration, resolution/stream hints, and optional spoken English lines) " +
+                "along with candidate Arabic subtitle files (release name, downloads, rating, FPS, cue count, first/last cue time, " +
+                "duration ratio vs video, and sample Arabic lines), pick the single candidate that BEST matches this exact video cut. " +
+                "Strongly prefer: matching cut/duration (lastCueSec close to 86%-99% of videoDurationSec, NEVER exceeding videoDurationSec+30s), " +
+                "complete non-forced full dialogue (high cueCount, cdCount=1), matching release edition (WEB-DL/BluRay/Extended/Theatrical), " +
+                "high downloads/rating with badCount=0, and semantic agreement with any provided spoken English lines. " +
+                "Reply with JSON containing bestIndex, confidence, and a concise Arabic reasonAr."
+        )
+    }
+
     private fun translationConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = translationSchema
@@ -180,6 +226,15 @@ class SubtitleManager(
         responseMimeType = "application/json"
         responseSchema = syncMatchSchema
         maxOutputTokens = 4096
+        thinkingConfig = thinkingConfig {
+            thinkingLevel = level
+        }
+    }
+
+    private fun bestMatchConfig(level: ThinkingLevel) = generationConfig {
+        responseMimeType = "application/json"
+        responseSchema = bestMatchSchema
+        maxOutputTokens = 1024
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -242,6 +297,22 @@ class SubtitleManager(
             modelName = "gemini-3.5-flash-lite",
             generationConfig = syncConfig(ThinkingLevel.MINIMAL),
             systemInstruction = syncSystemPrompt
+        )
+    }
+
+    private val primaryBestMatchModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-4-hydrogen",
+            generationConfig = bestMatchConfig(ThinkingLevel.LOW),
+            systemInstruction = bestMatchSystemPrompt
+        )
+    }
+
+    private val fallbackBestMatchModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-3.5-flash-lite",
+            generationConfig = bestMatchConfig(ThinkingLevel.MINIMAL),
+            systemInstruction = bestMatchSystemPrompt
         )
     }
 
@@ -477,14 +548,252 @@ class SubtitleManager(
         )
     }
 
+    private data class SubtitleFinalist(
+        val track: RemoteSubtitleTrack,
+        val cues: List<SubtitleCue>,
+        val totalScore: Int,
+        val firstCueMs: Long,
+        val lastCueMs: Long
+    )
+
     /**
-     * Online Arabic Subtitles Pipeline with Playback-Position-Priority AI Translation:
+     * Evaluates up to 5 Arabic subtitle finalists concurrently by downloading them, verifying
+     * Arabic cues, checking duration alignment against the actual video runtime, and asking
+     * Gemini AI to choose the closest matching subtitle edition and dialogue.
+     */
+    private suspend fun selectBestMatchingArabicTrackWithAi(
+        candidates: List<RemoteSubtitleTrack>,
+        movieTitle: String,
+        isTv: Boolean,
+        season: Int,
+        episode: Int,
+        videoDurationMs: Long = 0L,
+        videoHeight: Int = 0,
+        streamUrlHint: String? = null,
+        spokenAnchors: List<SpokenAnchor> = emptyList()
+    ): AiSubtitleMatchResult? = withContext(Dispatchers.IO) {
+        if (candidates.isEmpty()) return@withContext null
+
+        val ranked = candidates
+            .distinctBy { it.url }
+            .filter {
+                !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") &&
+                    it.cdCount <= 1
+            }
+            .ifEmpty { candidates.distinctBy { it.url } }
+            .sortedByDescending { computeTrackMetadataScore(it, videoHeight, streamUrlHint) }
+            .take(5)
+
+        val downloadedFinalists = coroutineScope {
+            ranked.map { track ->
+                async {
+                    val rawText = downloadSubtitleText(track.url, track.encoding) ?: return@async null
+                    val cues = SubtitleParser.parseSrtOrVtt(rawText)
+                    if (cues.isEmpty() || !hasArabicCues(cues)) return@async null
+                    val firstCueMs = cues.first().startMs
+                    val lastCueMs = cues.maxOf { it.endMs }
+                    val score = computeTrackMetadataScore(track, videoHeight, streamUrlHint) +
+                        computeFinalistTimingScore(lastCueMs, cues.size, videoDurationMs)
+                    SubtitleFinalist(
+                        track = track,
+                        cues = cues,
+                        totalScore = score,
+                        firstCueMs = firstCueMs,
+                        lastCueMs = lastCueMs
+                    )
+                }
+            }.awaitAll().filterNotNull()
+        }.sortedByDescending { it.totalScore }
+
+        if (downloadedFinalists.isEmpty()) return@withContext null
+        val fallbackWinner = downloadedFinalists.first()
+
+        if (downloadedFinalists.size == 1) {
+            val defaultReason = buildFallbackMatchReason(fallbackWinner.track, fallbackWinner.lastCueMs, videoDurationMs)
+            val taggedTrack = fallbackWinner.track.copy(
+                isAiBestMatch = true,
+                aiMatchReason = defaultReason
+            )
+            return@withContext AiSubtitleMatchResult(
+                track = taggedTrack,
+                cues = fallbackWinner.cues,
+                reasonAr = defaultReason,
+                confidence = 0.80,
+                usedAi = false
+            )
+        }
+
+        val contextJson = JSONObject().apply {
+            put("title", movieTitle.ifBlank { "Unknown" })
+            put("type", if (isTv) "TV Series" else "Movie")
+            if (isTv) {
+                put("season", season)
+                put("episode", episode)
+            }
+            if (videoDurationMs > 0L) {
+                put("videoDurationSec", videoDurationMs / 1000L)
+            }
+            if (videoHeight > 0) {
+                put("videoHeight", "${videoHeight}p")
+            }
+            if (!streamUrlHint.isNullOrBlank()) {
+                put("streamHints", streamUrlHint.takeLast(140))
+            }
+            val cleanAnchors = spokenAnchors.takeLast(4).mapNotNull { anchor ->
+                val cleaned = cleanSpokenLine(anchor.text)
+                if (cleaned.length < 4) null else anchor.copy(text = cleaned)
+            }
+            if (cleanAnchors.isNotEmpty()) {
+                val arr = JSONArray()
+                cleanAnchors.forEach { anchor ->
+                    arr.put(
+                        JSONObject().apply {
+                            put("sec", formatSecondsOneDecimal(anchor.positionMs))
+                            put("text", anchor.text.replace("\n", " "))
+                        }
+                    )
+                }
+                put("spokenEnglishLines", arr)
+            }
+        }
+
+        val candidatesJson = JSONArray()
+        downloadedFinalists.forEachIndexed { idx, finalist ->
+            val samples = extractSampleDialogueLines(finalist.cues, spokenAnchors)
+            val sampleArray = JSONArray()
+            samples.forEach { sampleArray.put(it) }
+            candidatesJson.put(
+                JSONObject().apply {
+                    put("candidateIndex", idx)
+                    put("fileName", finalist.track.fileName)
+                    if (finalist.track.releaseName.isNotBlank()) {
+                        put("releaseName", finalist.track.releaseName)
+                    }
+                    put("source", finalist.track.sourceName.ifBlank { "Online" })
+                    put("downloads", finalist.track.downloadsCount)
+                    put("rating", finalist.track.rating)
+                    if (finalist.track.fps > 0.0) put("fps", finalist.track.fps)
+                    put("badCount", finalist.track.badCount)
+                    put("cdCount", finalist.track.cdCount)
+                    put("cueCount", finalist.cues.size)
+                    put("firstCueSec", finalist.firstCueMs / 1000L)
+                    put("lastCueSec", finalist.lastCueMs / 1000L)
+                    if (videoDurationMs > 0L) {
+                        val ratio = finalist.lastCueMs.toDouble() / videoDurationMs.toDouble()
+                        put("durationRatio", String.format(Locale.US, "%.2f", ratio))
+                        put("diffFromEndSec", (videoDurationMs - finalist.lastCueMs) / 1000L)
+                    }
+                    put("heuristicScore", finalist.totalScore)
+                    put("sampleLines", sampleArray)
+                }
+            )
+        }
+
+        val prompt = "videoContext:\n$contextJson\n\ncandidates:\n$candidatesJson"
+
+        val aiPick = try {
+            val jsonResponse = runWithFallback(
+                primary = primaryBestMatchModel,
+                fallback = fallbackBestMatchModel
+            ) { model ->
+                val buffer = StringBuilder()
+                model.generateContentStream(prompt).collect { chunk ->
+                    buffer.append(chunk.text.orEmpty())
+                }
+                buffer.toString()
+            }
+            parseBestMatchSelection(jsonResponse, downloadedFinalists.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "AI best-match subtitle ranking failed, using heuristic winner: ${e.message}")
+            null
+        }
+
+        if (aiPick != null && aiPick.second >= 0.45) {
+            val chosen = downloadedFinalists[aiPick.first]
+            val reason = aiPick.third.ifBlank {
+                buildFallbackMatchReason(chosen.track, chosen.lastCueMs, videoDurationMs)
+            }
+            return@withContext AiSubtitleMatchResult(
+                track = chosen.track.copy(isAiBestMatch = true, aiMatchReason = reason),
+                cues = chosen.cues,
+                reasonAr = reason,
+                confidence = aiPick.second,
+                usedAi = true
+            )
+        }
+
+        val fallbackReason = buildFallbackMatchReason(fallbackWinner.track, fallbackWinner.lastCueMs, videoDurationMs)
+        return@withContext AiSubtitleMatchResult(
+            track = fallbackWinner.track.copy(isAiBestMatch = true, aiMatchReason = fallbackReason),
+            cues = fallbackWinner.cues,
+            reasonAr = fallbackReason,
+            confidence = 0.65,
+            usedAi = false
+        )
+    }
+
+    /**
+     * Explicitly runs AI closest-match selection across all available online Arabic tracks
+     * (bypassing old cache) and saves the winning track to cache.
+     */
+    suspend fun pickClosestSubtitleWithAi(
+        tmdbId: Int,
+        isTv: Boolean,
+        season: Int = 1,
+        episode: Int = 1,
+        movieTitle: String = "",
+        videoDurationMs: Long = 0L,
+        videoHeight: Int = 0,
+        streamUrlHint: String? = null,
+        spokenAnchors: List<SpokenAnchor> = emptyList()
+    ): AiSubtitleMatchResult? = withContext(Dispatchers.IO) {
+        if (tmdbId <= 0) return@withContext null
+        val imdbId = tmdbRepository.getImdbId(tmdbId, isTv) ?: return@withContext null
+
+        val restArabicDeferred = async {
+            fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
+                .map { it.copy(sourceName = "OpenSubtitles Arabic", requiresAiTranslation = false) }
+        }
+        val stremioDeferred = async { fetchStremioTracks(imdbId, isTv, season, episode) }
+
+        val restArabic = restArabicDeferred.await()
+        val stremioArabic = stremioDeferred.await()
+            .filter { track ->
+                val l = track.lang.lowercase(Locale.ROOT)
+                (l == "ara" || l == "ar" || l.contains("arab")) &&
+                    !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
+            }
+            .map { it.copy(sourceName = "Stremio Arabic", requiresAiTranslation = false) }
+
+        val allArabic = (restArabic + stremioArabic).distinctBy { it.url }
+        if (allArabic.isEmpty()) return@withContext null
+
+        val bestMatch = selectBestMatchingArabicTrackWithAi(
+            candidates = allArabic,
+            movieTitle = movieTitle,
+            isTv = isTv,
+            season = season,
+            episode = episode,
+            videoDurationMs = videoDurationMs,
+            videoHeight = videoHeight,
+            streamUrlHint = streamUrlHint,
+            spokenAnchors = spokenAnchors
+        ) ?: return@withContext null
+
+        saveCuesToCache(getCacheFile(tmdbId, isTv, season, episode), bestMatch.cues)
+        bestMatch
+    }
+
+    /**
+     * Online Arabic Subtitles Pipeline with AI Closest-Match Selection & Playback-Position-Priority AI Translation:
      * 1. Check valid local Arabic cache first.
      * 2. Resolve IMDb ID via TMDB external_ids.
-     * 3. Query OpenSubtitles REST API and Stremio OpenSubtitles v3 addon for Arabic tracks.
-     * 4. If no native Arabic track exists (or when AI mode is selected) -> download best clean English
-     *    track and translate via Firebase AI Logic (Gemini), starting from the user's current
-     *    playback second first so spoken dialogue matches immediately!
+     * 3. Query OpenSubtitles REST API and Stremio OpenSubtitles v3 addon for Arabic tracks,
+     *    evaluating top finalists with Gemini AI + runtime/release matching to pick the closest match.
+     * 4. If no native Arabic track exists (or when AI mode is selected) -> download best matching English
+     *    track and translate via Firebase AI Logic (Gemini), starting from the user's current playback second.
      */
     fun loadMandatoryArabicSubtitles(
         tmdbId: Int,
@@ -493,7 +802,12 @@ class SubtitleManager(
         episode: Int = 1,
         forceRefresh: Boolean = false,
         preferAiTranslation: Boolean = false,
-        priorityPositionProvider: () -> Long = { 0L }
+        priorityPositionProvider: () -> Long = { 0L },
+        movieTitle: String = "",
+        videoDurationMs: Long = 0L,
+        videoHeight: Int = 0,
+        streamUrlHint: String? = null,
+        spokenAnchors: List<SpokenAnchor> = emptyList()
     ): Flow<SubtitleLoadState> = flow {
         emit(SubtitleLoadState.Loading)
 
@@ -524,30 +838,20 @@ class SubtitleManager(
             return@flow
         }
 
-        // 3. Fetch direct online Arabic tracks from OpenSubtitles REST API first (unless user requested AI mode)
-        if (!preferAiTranslation) {
-            val directArabicTracks = fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
-            for (track in directArabicTracks.take(4)) {
-                val rawText = downloadSubtitleText(track.url, track.encoding)
-                if (!rawText.isNullOrBlank()) {
-                    val cues = SubtitleParser.parseSrtOrVtt(rawText)
-                    if (cues.isNotEmpty() && hasArabicCues(cues)) {
-                        saveCuesToCache(cacheFile, cues)
-                        emit(
-                            SubtitleLoadState.Ready(
-                                cues = cues,
-                                sourceLabel = "ترجمة عربية أونلاين (Arabic)",
-                                isCached = false
-                            )
-                        )
-                        return@flow
-                    }
+        // 3. Query OpenSubtitles REST API + Stremio OpenSubtitles v3 addon in parallel
+        val (restArabicTracks, stremioTracks) = coroutineScope {
+            val restDeferred = if (!preferAiTranslation) {
+                async {
+                    fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
+                        .map { it.copy(sourceName = "OpenSubtitles Arabic", requiresAiTranslation = false) }
                 }
+            } else {
+                async { emptyList() }
             }
+            val stremioDeferred = async { fetchStremioTracks(imdbId, isTv, season, episode) }
+            restDeferred.await() to stremioDeferred.await()
         }
 
-        // 4. Query Stremio OpenSubtitles v3 addon (Arabic + English source tracks for Gemini AI)
-        val stremioTracks = fetchStremioTracks(imdbId, isTv, season, episode)
         if (!preferAiTranslation) {
             val stremioArabic = stremioTracks
                 .filter { track ->
@@ -555,29 +859,41 @@ class SubtitleManager(
                     (l == "ara" || l == "ar" || l.contains("arab")) &&
                         !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
                 }
-                .sortedByDescending { rankReleaseQuality(it.fileName) }
-                .firstOrNull()
+                .map { it.copy(sourceName = "Stremio Arabic", requiresAiTranslation = false) }
 
-            if (stremioArabic != null) {
-                val rawText = downloadSubtitleText(stremioArabic.url, stremioArabic.encoding)
-                if (!rawText.isNullOrBlank()) {
-                    val cues = SubtitleParser.parseSrtOrVtt(rawText)
-                    if (cues.isNotEmpty() && hasArabicCues(cues)) {
-                        saveCuesToCache(cacheFile, cues)
-                        emit(
-                            SubtitleLoadState.Ready(
-                                cues = cues,
-                                sourceLabel = "ترجمة عربية أونلاين (Arabic)",
-                                isCached = false
-                            )
-                        )
-                        return@flow
+            val allArabicCandidates = (restArabicTracks + stremioArabic).distinctBy { it.url }
+            if (allArabicCandidates.isNotEmpty()) {
+                val bestMatch = selectBestMatchingArabicTrackWithAi(
+                    candidates = allArabicCandidates,
+                    movieTitle = movieTitle,
+                    isTv = isTv,
+                    season = season,
+                    episode = episode,
+                    videoDurationMs = videoDurationMs,
+                    videoHeight = videoHeight,
+                    streamUrlHint = streamUrlHint,
+                    spokenAnchors = spokenAnchors
+                )
+                if (bestMatch != null) {
+                    saveCuesToCache(cacheFile, bestMatch.cues)
+                    val label = if (bestMatch.usedAi) {
+                        "ترجمة عربية الأقرب للفيلم (AI) • ${bestMatch.reasonAr}"
+                    } else {
+                        "ترجمة عربية مطابقة • ${bestMatch.reasonAr}"
                     }
+                    emit(
+                        SubtitleLoadState.Ready(
+                            cues = bestMatch.cues,
+                            sourceLabel = label,
+                            isCached = false
+                        )
+                    )
+                    return@flow
                 }
             }
         }
 
-        // 5. Fallback: pick cleanest FULL English dialogue track & translate via Firebase AI Logic
+        // 4. Fallback: pick closest matching FULL English dialogue track & translate via Firebase AI Logic
         // (never feed arbitrary foreign-language or forced/signs tracks into AI translation)
         val stremioEnglish = stremioTracks
             .filter { track ->
@@ -585,13 +901,12 @@ class SubtitleManager(
                 (l == "eng" || l == "en" || l.contains("english")) &&
                     !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
             }
-            .sortedByDescending { rankReleaseQuality(it.fileName) }
 
         val restEnglish = fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
-            .sortedByDescending { rankReleaseQuality(it.fileName) }
 
         val candidateSourceTracks = (stremioEnglish + restEnglish)
             .distinctBy { it.url }
+            .sortedByDescending { computeTrackMetadataScore(it, videoHeight, streamUrlHint) }
             .take(5)
 
         if (candidateSourceTracks.isEmpty()) {
@@ -668,7 +983,9 @@ class SubtitleManager(
         season: Int = 1,
         episode: Int = 1,
         hasEmbeddedStreamSubtitles: Boolean = false,
-        embeddedStreamLang: String? = null
+        embeddedStreamLang: String? = null,
+        videoHeight: Int = 0,
+        streamUrlHint: String? = null
     ): List<RemoteSubtitleTrack> = withContext(Dispatchers.IO) {
         val smartAiOption = if (hasEmbeddedStreamSubtitles) {
             val normalizedLang = embeddedStreamLang?.trim()?.lowercase(Locale.ROOT).orEmpty()
@@ -718,7 +1035,6 @@ class SubtitleManager(
         val imdbId = tmdbRepository.getImdbId(tmdbId, isTv) ?: return@withContext smartAiOption
 
         val restArabic = fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
-            .sortedByDescending { rankReleaseQuality(it.fileName) }
             .map {
                 it.copy(sourceName = "OpenSubtitles Arabic", requiresAiTranslation = false)
             }
@@ -728,22 +1044,25 @@ class SubtitleManager(
             (l == "ara" || l == "ar" || l.contains("arab")) &&
                 !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
         }
-            .sortedByDescending { rankReleaseQuality(it.fileName) }
             .map { it.copy(sourceName = "Stremio Arabic", requiresAiTranslation = false) }
 
-        val englishForAi = stremioTracks.filter { track ->
+        val rankedArabic = (restArabic + stremioArabic)
+            .distinctBy { it.url }
+            .sortedByDescending { computeTrackMetadataScore(it, videoHeight, streamUrlHint) }
+
+        val englishForAi = (stremioTracks.filter { track ->
             val l = track.lang.lowercase(Locale.ROOT)
             (l == "eng" || l == "en" || l.contains("english")) &&
                 !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
-        }
-            .ifEmpty { fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng") }
-            .sortedByDescending { rankReleaseQuality(it.fileName) }
+        } + fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng"))
+            .distinctBy { it.url }
+            .sortedByDescending { computeTrackMetadataScore(it, videoHeight, streamUrlHint) }
             .take(4)
             .map {
                 it.copy(sourceName = "ترجمة عربية ذكية (Gemini AI)", requiresAiTranslation = true)
             }
 
-        (smartAiOption + restArabic + stremioArabic + englishForAi)
+        (smartAiOption + rankedArabic + englishForAi)
             .distinctBy { it.id.ifBlank { it.url } }
     }
 
@@ -1092,14 +1411,18 @@ class SubtitleManager(
                             url = downloadUrl,
                             lang = subLang,
                             fileName = obj.optString("SubFileName"),
-                            encoding = obj.optString("SubEncoding").takeIf { it.isNotBlank() }
+                            encoding = obj.optString("SubEncoding").takeIf { it.isNotBlank() },
+                            releaseName = obj.optString("MovieReleaseName").trim(),
+                            downloadsCount = obj.optString("SubDownloadsCnt").toIntOrNull() ?: 0,
+                            rating = obj.optString("SubRating").toDoubleOrNull() ?: 0.0,
+                            fps = obj.optString("MovieFPS").toDoubleOrNull() ?: 0.0,
+                            badCount = obj.optString("SubBad").toIntOrNull() ?: 0,
+                            cdCount = (obj.optString("SubSumCD").toIntOrNull() ?: 1).coerceAtLeast(1)
                         )
                     )
                 }
             }.sortedByDescending { track ->
-                val enc = track.encoding.orEmpty().lowercase(Locale.ROOT)
-                val utfBonus = if (enc.contains("utf")) 10 else 0
-                utfBonus + rankReleaseQuality(track.fileName)
+                computeTrackMetadataScore(track)
             }
         }.getOrElse {
             Log.w(TAG, "Failed fetching OpenSubtitles REST ($subLang): ${it.message}")
@@ -1292,10 +1615,149 @@ class SubtitleManager(
             if (lower.contains("1080p") || lower.contains("2160p") || lower.contains("4k")) score += 2
             if (lower.contains("sdh") || lower.contains(".hi.")) score -= 2
             if (lower.contains("forced") || lower.contains("signs") || lower.contains("songs") ||
-                lower.contains("commentary") || lower.contains("trailer")
-            ) score -= 12
-            if (lower.contains("cam") || lower.contains("ts.") || lower.contains("hdcam")) score -= 6
+                lower.contains("commentary") || lower.contains("trailer") || lower.contains("sample")
+            ) score -= 15
+            if (lower.contains("cam") || lower.contains("ts.") || lower.contains("hdcam")) score -= 8
             return score
+        }
+
+        fun computeTrackMetadataScore(
+            track: RemoteSubtitleTrack,
+            videoHeight: Int = 0,
+            streamUrlHint: String? = null
+        ): Int {
+            val combined = "${track.fileName} ${track.releaseName}".lowercase(Locale.ROOT)
+            val streamLower = streamUrlHint.orEmpty().lowercase(Locale.ROOT)
+            var score = rankReleaseQuality(combined)
+
+            if (track.encoding.orEmpty().lowercase(Locale.ROOT).contains("utf")) score += 8
+            if (track.badCount > 0) score -= 25
+            if (track.cdCount > 1) score -= 25
+
+            if (track.rating >= 8.0) score += 5
+            else if (track.rating >= 6.0) score += 2
+
+            score += when {
+                track.downloadsCount >= 10_000 -> 8
+                track.downloadsCount >= 1_000 -> 5
+                track.downloadsCount >= 200 -> 2
+                else -> 0
+            }
+
+            if (track.fps in 23.9..24.1) score += 2
+
+            if (streamLower.isNotBlank()) {
+                val streamIsBluray = streamLower.contains("bluray") || streamLower.contains("bdrip") || streamLower.contains("brrip")
+                val streamIsWeb = streamLower.contains("web-dl") || streamLower.contains("webdl") || streamLower.contains("webrip")
+                val trackIsBluray = combined.contains("bluray") || combined.contains("bdrip") || combined.contains("brrip")
+                val trackIsWeb = combined.contains("web-dl") || combined.contains("webdl") || combined.contains("webrip") || combined.contains("web.")
+                if (streamIsBluray && trackIsBluray) score += 8
+                if (streamIsWeb && trackIsWeb) score += 8
+
+                val specialTags = listOf("extended", "unrated", "director")
+                for (tag in specialTags) {
+                    val inStream = streamLower.contains(tag)
+                    val inTrack = combined.contains(tag)
+                    if (inStream && inTrack) score += 12
+                    else if (!inStream && inTrack) score -= 10
+                }
+            }
+
+            if (videoHeight >= 1080 && (combined.contains("1080p") || combined.contains("2160p") || combined.contains("4k"))) {
+                score += 2
+            }
+
+            return score
+        }
+
+        fun computeFinalistTimingScore(
+            lastCueMs: Long,
+            cueCount: Int,
+            videoDurationMs: Long
+        ): Int {
+            var score = 0
+            if (cueCount < 20) score -= 20
+            else if (cueCount >= 150) score += 4
+
+            if (videoDurationMs > 300_000L) {
+                val ratio = lastCueMs.toDouble() / videoDurationMs.toDouble()
+                score += when {
+                    lastCueMs > videoDurationMs + 30_000L -> -35
+                    ratio in 0.86..1.01 -> 18
+                    ratio in 0.78..0.86 -> 6
+                    ratio in 0.65..0.78 -> -12
+                    else -> -40
+                }
+            }
+            return score
+        }
+
+        private fun extractSampleDialogueLines(
+            cues: List<SubtitleCue>,
+            spokenAnchors: List<SpokenAnchor>
+        ): List<String> {
+            val latestAnchor = spokenAnchors.lastOrNull()
+            if (latestAnchor != null && cues.isNotEmpty()) {
+                val nearby = cues
+                    .sortedBy { abs(it.startMs - latestAnchor.positionMs) }
+                    .take(4)
+                    .sortedBy { it.startMs }
+                    .map { "[${it.startMs / 1000L}s] ${it.text.replace("\n", " ").take(90)}" }
+                if (nearby.isNotEmpty()) return nearby
+            }
+            val dialogueCues = cues.filter { it.startMs >= 60_000L }.ifEmpty { cues }
+            return dialogueCues
+                .take(4)
+                .map { "[${it.startMs / 1000L}s] ${it.text.replace("\n", " ").take(90)}" }
+        }
+
+        fun validateBestMatchSelection(
+            bestIndex: Int,
+            confidence: Double,
+            reasonAr: String,
+            finalistCount: Int
+        ): Triple<Int, Double, String>? {
+            if (finalistCount <= 0 || bestIndex !in 0 until finalistCount) return null
+            val clampedConfidence = confidence.coerceIn(0.0, 1.0)
+            val cleanReason = reasonAr.trim().take(60)
+            return Triple(bestIndex, clampedConfidence, cleanReason)
+        }
+
+        fun parseBestMatchSelection(
+            jsonResponse: String,
+            finalistCount: Int
+        ): Triple<Int, Double, String>? {
+            if (jsonResponse.isBlank() || finalistCount <= 0) return null
+            return runCatching {
+                val parsed = JSONObject(jsonResponse)
+                validateBestMatchSelection(
+                    bestIndex = parsed.optInt("bestIndex", -1),
+                    confidence = parsed.optDouble("confidence", 0.0),
+                    reasonAr = parsed.optString("reasonAr"),
+                    finalistCount = finalistCount
+                )
+            }.getOrNull()
+        }
+
+        private fun buildFallbackMatchReason(
+            track: RemoteSubtitleTrack,
+            lastCueMs: Long,
+            videoDurationMs: Long
+        ): String {
+            val parts = mutableListOf<String>()
+            if (videoDurationMs > 300_000L) {
+                val ratio = lastCueMs.toDouble() / videoDurationMs.toDouble()
+                if (ratio in 0.86..1.01) parts.add("تطابق المدة")
+            }
+            val lower = "${track.fileName} ${track.releaseName}".lowercase(Locale.ROOT)
+            when {
+                lower.contains("web-dl") || lower.contains("webdl") || lower.contains("webrip") -> parts.add("WEB-DL")
+                lower.contains("bluray") || lower.contains("bdrip") || lower.contains("brrip") -> parts.add("BluRay")
+            }
+            if (parts.isEmpty() && track.downloadsCount >= 1_000) {
+                parts.add("الأكثر موثوقية")
+            }
+            return if (parts.isEmpty()) "أقرب نسخة متاحة" else parts.joinToString(" • ")
         }
 
         fun decodeSubtitleBytes(rawBytes: ByteArray, encodingHint: String? = null): String {
