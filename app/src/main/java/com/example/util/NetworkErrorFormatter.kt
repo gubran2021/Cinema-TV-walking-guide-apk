@@ -67,17 +67,6 @@ object NetworkErrorFormatter {
         if (lower.contains("timeout") || lower.contains("timed out")) {
             return TIMEOUT_MESSAGE
         }
-        if (lower.contains("app check") || lower.contains("unauthenticated") ||
-            lower.contains("permission denied") || Regex("""\b403\b""").containsMatchIn(lower)
-        ) {
-            return "تعذر التحقق من خدمة الذكاء الاصطناعي (App Check)"
-        }
-        if (lower.contains("quota") || lower.contains("rate limit") ||
-            lower.contains("resource_exhausted") || lower.contains("resource exhausted") ||
-            Regex("""\b429\b""").containsMatchIn(lower)
-        ) {
-            return "تم بلوغ حد الاستخدام المؤقت للذكاء الاصطناعي، يرجى المحاولة بعد قليل"
-        }
         if (lower.contains("javax.") || lower.contains("java.net.") ||
             lower.contains("okhttp") || lower.contains("hostname") ||
             HOST_OR_URL_REGEX.containsMatchIn(text)
