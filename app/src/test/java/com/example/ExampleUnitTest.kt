@@ -164,6 +164,18 @@ class ExampleUnitTest {
         assertTrue(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/stream.mp3"))
         assertFalse(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/stream/master.m3u8"))
         assertFalse(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/video/movie.mp4"))
+        assertFalse(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/movie-dual-audio/index.m3u8"))
+        assertFalse(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/movie_multi_audio/playlist.m3u8"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/movie-dual-audio/index.m3u8"))
+
+        val vidzeeSniffed = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://cdn.example.com/vidzee/index.m3u8",
+            pageUrl = "https://vidzee.site/embed/movie/1515392?autoplay=true",
+            requestHeaders = mapOf("Origin" to "null", "Referer" to "null"),
+            userAgent = "TestUA"
+        )
+        assertEquals("https://vidzee.site/", vidzeeSniffed.referer)
+        assertEquals("https://vidzee.site", vidzeeSniffed.origin)
 
         assertEquals(
             MimeTypes.APPLICATION_M3U8,

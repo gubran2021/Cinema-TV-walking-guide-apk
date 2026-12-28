@@ -42,10 +42,13 @@ object NativeStreamSniffer {
      */
     fun isAudioOnlyUrl(url: String): Boolean {
         val lower = url.lowercase()
-        // Never treat master playlists or explicit video streams as audio-only
+        // Never treat master playlists, dual/multi-audio video releases, or explicit video streams as audio-only
         if (lower.contains("master.m3u8") || lower.contains("master.txt") ||
             lower.contains("mime=video") || lower.contains("type=video") ||
-            lower.contains("format=video")
+            lower.contains("format=video") ||
+            lower.contains("dual-audio") || lower.contains("dual_audio") ||
+            lower.contains("multi-audio") || lower.contains("multi_audio") ||
+            lower.contains("with-audio") || lower.contains("with_audio")
         ) {
             return false
         }
@@ -68,9 +71,9 @@ object NativeStreamSniffer {
         // HLS/DASH audio sub-rendition paths (e.g. audio.m3u8, /audio/, /audios/)
         val hasAudioSegment = lower.contains("/audio/") || lower.contains("/audios/") ||
             lower.contains("audio.m3u8") || lower.contains("/audio.") ||
-            lower.contains("audio_") || lower.contains("_audio.") ||
-            lower.contains("_audio/") || lower.contains("-audio.") ||
-            lower.contains("audio-") || lower.contains("/sound/") ||
+            lower.contains("_audio.") || lower.contains("_audio/") ||
+            lower.contains("-audio.") || lower.contains("/audio-") ||
+            lower.contains("/audio_") || lower.contains("/sound/") ||
             lower.contains("/snd/") || lower.contains("audio_track") ||
             lower.contains("audiotrack") || lower.contains("/audio-rendition/") ||
             lower.contains("/audio_rendition/")
@@ -177,25 +180,31 @@ object NativeStreamSniffer {
         requestHeaders: Map<String, String>?,
         userAgent: String
     ): SniffedStream {
+        val normalizedFallbackReferer = when {
+            pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
+            pageUrl.contains("vidzee.wtf", ignoreCase = true) -> "https://vidzee.wtf/"
+            else -> pageUrl
+        }
+
         val referer = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
             ?.value
-            ?.takeIf { it.isNotBlank() }
-            ?: pageUrl
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+            ?: normalizedFallbackReferer
 
         val origin = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
             ?.value
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             ?: runCatching {
-                val uri = Uri.parse(referer)
-                if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}" else null
+                val uri = java.net.URI(referer)
+                if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) "${uri.scheme}://${uri.host}" else null
             }.getOrNull()
 
         val effectiveUa = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
             ?.value
-            ?.takeIf { it.isNotBlank() }
+            ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
             ?: userAgent
 
         return SniffedStream(

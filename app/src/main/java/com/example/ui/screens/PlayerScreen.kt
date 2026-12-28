@@ -213,8 +213,17 @@ private fun isCinezoUrl(url: String): Boolean {
     return url.contains("player.cinezo.live/", ignoreCase = true)
 }
 
+private fun isVidzeeUrl(url: String): Boolean {
+    return url.contains("vidzee.site/", ignoreCase = true) ||
+        url.contains("vidzee.wtf/", ignoreCase = true)
+}
+
 private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
-    val safeUrl = streamUrl.replace("\"", "&quot;")
+    val safeUrl = streamUrl
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
     return """
         <!DOCTYPE html>
         <html>
@@ -243,8 +252,10 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
             width="100%"
             height="100%"
             frameborder="0"
+            loading="eager"
+            referrerpolicy="origin"
             allowfullscreen
-            allow="autoplay; encrypted-media; picture-in-picture"
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
           ></iframe>
         </body>
         </html>
@@ -252,13 +263,26 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
 }
 
 private class PlayerJsBridge(
-    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit
+    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit,
+    private val onStreamUrlDetected: (url: String) -> Unit = {}
 ) {
     @JavascriptInterface
     fun reportPlayback(seconds: Double, playing: Boolean) {
         runCatching {
             if (seconds >= 0) {
                 onTimeUpdate((seconds * 1000.0).toLong(), playing)
+            }
+        }
+    }
+
+    @JavascriptInterface
+    fun reportStreamUrl(rawUrl: String) {
+        runCatching {
+            val trimmed = rawUrl.trim()
+            if (trimmed.startsWith("http://", ignoreCase = true) ||
+                trimmed.startsWith("https://", ignoreCase = true)
+            ) {
+                onStreamUrlDetected(trimmed)
             }
         }
     }
@@ -580,14 +604,19 @@ fun PlayerScreen(
         }
     }
 
-    fun loadUrlInWebView(wv: WebView, url: String) {
+    fun loadUrlInWebView(wv: WebView, url: String, forceIframe: Boolean = false) {
         lastLoadedWebUrl = url
         val baseDomain = runCatching {
             val uri = Uri.parse(url)
             if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}/" else null
         }.getOrNull()
 
-        if (baseDomain != null) {
+        // Load VidZee SPA directly on first attempt so Origin, cookies, pushState, and workers work cleanly;
+        // fallback to the iframe wrapper on retry if a specific title expects an iframe host.
+        if (isVidzeeUrl(url) && !forceIframe) {
+            val referer = baseDomain ?: "https://vidzee.site/"
+            wv.loadUrl(url, mapOf("Referer" to referer))
+        } else if (baseDomain != null) {
             wv.loadDataWithBaseURL(
                 baseDomain,
                 buildUniversalEmbedIframeHtml(url),
@@ -922,7 +951,7 @@ fun PlayerScreen(
                             stageElapsedMs = 0L
                             webViewInstance?.let { wv ->
                                 resumeBackgroundWebView(wv)
-                                loadUrlInWebView(wv, activeUrl)
+                                loadUrlInWebView(wv, activeUrl, forceIframe = isVidzeeUrl(activeUrl))
                             }
                             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
                             continue
@@ -1226,12 +1255,16 @@ fun PlayerScreen(
                     var foundText = false
                     var bestLang: String? = null
                     var selectedBitrate = 0
+                    var hasAnyVideoTrackGroup = false
                     val extractedVideoTracks = mutableListOf<VideoQualityTrack>()
                     val extractedAudioTracks = mutableListOf<EmbeddedAudioTrack>()
                     val extractedSubtitleTracks = mutableListOf<EmbeddedSubtitleTrack>()
 
                     tracks.groups.forEachIndexed { groupIndex, group ->
                         if (group.type == C.TRACK_TYPE_VIDEO) {
+                            if (group.length > 0) {
+                                hasAnyVideoTrackGroup = true
+                            }
                             for (i in 0 until group.length) {
                                 val fmt = group.getTrackFormat(i)
                                 val isSupported = group.isTrackSupported(i)
@@ -1422,8 +1455,9 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Guard against audio-only streams: if a stream provides audio but has NO video tracks
-                    if (extractedVideoTracks.isEmpty() && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
+                    // Guard against audio-only streams: only reject when there is NO video track group at all
+                    // (HLS/DASH streams can briefly report a video group before width/height/bitrate metadata parses)
+                    if (!hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
                         val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
                         if (!failedUrl.isNullOrBlank()) {
                             failedStreamUrlsForServer = failedStreamUrlsForServer + failedUrl
@@ -2540,13 +2574,45 @@ fun PlayerScreen(
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                     addJavascriptInterface(
-                        PlayerJsBridge { timeMs, playing ->
-                            if (!isUsingNativePlayer) {
-                                hasBridgeTime = true
-                                playbackPosMs = timeMs
-                                isVideoPlaying = playing
+                        PlayerJsBridge(
+                            onTimeUpdate = { timeMs, playing ->
+                                if (!isUsingNativePlayer) {
+                                    hasBridgeTime = true
+                                    playbackPosMs = timeMs
+                                    isVideoPlaying = playing
+                                }
+                            },
+                            onStreamUrlDetected = { detectedUrl ->
+                                if (!NativeStreamSniffer.isAudioOnlyUrl(detectedUrl) &&
+                                    NativeStreamSniffer.isDirectMediaUrl(detectedUrl)
+                                ) {
+                                    val captured = NativeStreamSniffer.buildSniffedStream(
+                                        streamUrl = detectedUrl,
+                                        pageUrl = lastLoadedWebUrl ?: activeUrl,
+                                        requestHeaders = null,
+                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    )
+                                    mainHandler.post {
+                                        if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                            discoveredStreams = (discoveredStreams + captured)
+                                                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                                                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                                .take(20)
+                                        }
+                                        if (preferBuiltInPlayer && !nativePlaybackStarted && captured.streamUrl !in failedStreamUrlsForServer) {
+                                            val latest = sniffedStream
+                                            if (latest == null || (
+                                                !isUsingNativePlayer &&
+                                                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl)
+                                                )
+                                            ) {
+                                                sniffedStream = captured
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        },
+                        ),
                         "AndroidPlayerBridge"
                     )
 
@@ -2661,7 +2727,7 @@ fun PlayerScreen(
                             if (!NativeStreamSniffer.isAudioOnlyUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
                                 val captured = NativeStreamSniffer.buildSniffedStream(
                                     streamUrl = reqUrl,
-                                    pageUrl = activeUrl,
+                                    pageUrl = lastLoadedWebUrl ?: activeUrl,
                                     requestHeaders = request.requestHeaders,
                                     userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                 )
@@ -2729,6 +2795,51 @@ fun PlayerScreen(
                                         });
                                     }
 
+                                    function reportIfMediaUrl(raw) {
+                                        try {
+                                            if (!raw || typeof raw !== 'string') return;
+                                            if (raw.indexOf('http://') !== 0 && raw.indexOf('https://') !== 0) return;
+                                            var lower = raw.toLowerCase();
+                                            if (lower.indexOf('.m3u8') !== -1 ||
+                                                lower.indexOf('.mpd') !== -1 ||
+                                                lower.indexOf('.mp4') !== -1 ||
+                                                lower.indexOf('/master.txt') !== -1 ||
+                                                lower.indexOf('format=hls') !== -1 ||
+                                                lower.indexOf('/playlist') !== -1
+                                            ) {
+                                                AndroidPlayerBridge.reportStreamUrl(raw);
+                                            }
+                                        } catch (_) {}
+                                    }
+
+                                    function hookNetworkInDoc(win) {
+                                        try {
+                                            if (!win || win.__cinemaNetHooked) return;
+                                            win.__cinemaNetHooked = true;
+                                            if (typeof win.fetch === 'function') {
+                                                var origFetch = win.fetch;
+                                                win.fetch = function(input) {
+                                                    try {
+                                                        var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
+                                                        reportIfMediaUrl(u);
+                                                    } catch (_) {}
+                                                    return origFetch.apply(this, arguments);
+                                                };
+                                            }
+                                            if (win.XMLHttpRequest && win.XMLHttpRequest.prototype && win.XMLHttpRequest.prototype.open) {
+                                                var origOpen = win.XMLHttpRequest.prototype.open;
+                                                win.XMLHttpRequest.prototype.open = function(method, url) {
+                                                    try {
+                                                        reportIfMediaUrl(typeof url === 'string' ? url : String(url || ''));
+                                                    } catch (_) {}
+                                                    return origOpen.apply(this, arguments);
+                                                };
+                                            }
+                                        } catch (_) {}
+                                    }
+
+                                    hookNetworkInDoc(window);
+
                                     function findAnyVideo(doc) {
                                         if (!doc) return null;
                                         var v = doc.querySelector('video');
@@ -2751,26 +2862,35 @@ fun PlayerScreen(
                                             var v = findAnyVideo(document);
                                             if (v && !isNaN(v.currentTime)) {
                                                 AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
+                                                reportIfMediaUrl(v.currentSrc || v.src || '');
                                             }
                                         }, 450);
                                     }
 
                                     function nudgeDoc(doc) {
                                         if (!doc || window.__cinemaNativeActive) return;
+                                        var hasPlayingVideo = false;
                                         doc.querySelectorAll('video').forEach(function(v) {
                                             try {
+                                                reportIfMediaUrl(v.currentSrc || v.src || '');
+                                                v.querySelectorAll('source').forEach(function(s) {
+                                                    reportIfMediaUrl(s.src || '');
+                                                });
                                                 v.setAttribute('autoplay', 'autoplay');
                                                 v.setAttribute('playsinline', '');
                                                 v.setAttribute('muted', '');
                                                 v.autoplay = true;
                                                 v.playsInline = true;
                                                 v.muted = true;
-                                                if (v.paused) {
+                                                if (!v.paused && v.currentTime > 0) {
+                                                    hasPlayingVideo = true;
+                                                } else if (v.paused) {
                                                     var p = v.play();
                                                     if (p && typeof p.catch === 'function') p.catch(function(){});
                                                 }
                                             } catch (_) {}
                                         });
+                                        if (hasPlayingVideo) return;
                                         var playSelectors = [
                                             '.play-btn', '.jw-display-icon-container',
                                             '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
@@ -2787,9 +2907,11 @@ fun PlayerScreen(
 
                                     function nudgeAll() {
                                         if (window.__cinemaNativeActive) return;
+                                        hookNetworkInDoc(window);
                                         nudgeDoc(document);
                                         document.querySelectorAll('iframe').forEach(function(fr) {
                                             try {
+                                                if (fr.contentWindow) hookNetworkInDoc(fr.contentWindow);
                                                 if (fr.contentDocument) nudgeDoc(fr.contentDocument);
                                             } catch (_) {}
                                         });
