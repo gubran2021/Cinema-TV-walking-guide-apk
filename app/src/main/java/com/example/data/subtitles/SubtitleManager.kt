@@ -21,7 +21,6 @@ import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.withContext
@@ -381,7 +380,6 @@ class SubtitleManager(
         season: Int = 1,
         episode: Int = 1,
         forceRefresh: Boolean = false,
-        preferAiTranslation: Boolean = false,
         priorityPositionProvider: () -> Long = { 0L }
     ): Flow<SubtitleLoadState> = flow {
         emit(SubtitleLoadState.Loading)
@@ -389,7 +387,7 @@ class SubtitleManager(
         val cacheFile = getCacheFile(tmdbId, isTv, season, episode)
 
         // 1. Check valid Arabic local cache
-        if (!forceRefresh && !preferAiTranslation && cacheFile.exists() && cacheFile.length() > 20) {
+        if (!forceRefresh && cacheFile.exists() && cacheFile.length() > 20) {
             val cachedText = runCatching { cacheFile.readText(Charsets.UTF_8) }.getOrNull()
             if (!cachedText.isNullOrBlank()) {
                 val cues = SubtitleParser.parseSrtOrVtt(cachedText)
@@ -413,55 +411,51 @@ class SubtitleManager(
             return@flow
         }
 
-        // 3. Fetch direct online Arabic tracks from OpenSubtitles REST API first (unless user requested AI mode)
-        if (!preferAiTranslation) {
-            val directArabicTracks = fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
-            for (track in directArabicTracks.take(4)) {
-                val rawText = downloadSubtitleText(track.url, track.encoding)
-                if (!rawText.isNullOrBlank()) {
-                    val cues = SubtitleParser.parseSrtOrVtt(rawText)
-                    if (cues.isNotEmpty() && hasArabicCues(cues)) {
-                        saveCuesToCache(cacheFile, cues)
-                        emit(
-                            SubtitleLoadState.Ready(
-                                cues = cues,
-                                sourceLabel = "ترجمة عربية أونلاين (Arabic)",
-                                isCached = false
-                            )
+        // 3. Fetch direct online Arabic tracks from OpenSubtitles REST API first
+        val directArabicTracks = fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
+        for (track in directArabicTracks.take(4)) {
+            val rawText = downloadSubtitleText(track.url, track.encoding)
+            if (!rawText.isNullOrBlank()) {
+                val cues = SubtitleParser.parseSrtOrVtt(rawText)
+                if (cues.isNotEmpty() && hasArabicCues(cues)) {
+                    saveCuesToCache(cacheFile, cues)
+                    emit(
+                        SubtitleLoadState.Ready(
+                            cues = cues,
+                            sourceLabel = "ترجمة عربية أونلاين (Arabic)",
+                            isCached = false
                         )
-                        return@flow
-                    }
+                    )
+                    return@flow
                 }
             }
         }
 
-        // 4. Query Stremio OpenSubtitles v3 addon (Arabic + English source tracks for Gemini AI)
+        // 4. Query Stremio OpenSubtitles v3 addon (Arabic + English fallback)
         val stremioTracks = fetchStremioTracks(imdbId, isTv, season, episode)
-        if (!preferAiTranslation) {
-            val stremioArabic = stremioTracks
-                .filter { track ->
-                    val l = track.lang.lowercase(Locale.ROOT)
-                    (l == "ara" || l == "ar" || l.contains("arab")) &&
-                        !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
-                }
-                .sortedByDescending { rankReleaseQuality(it.fileName) }
-                .firstOrNull()
+        val stremioArabic = stremioTracks
+            .filter { track ->
+                val l = track.lang.lowercase(Locale.ROOT)
+                (l == "ara" || l == "ar" || l.contains("arab")) &&
+                    !track.fileName.lowercase(Locale.ROOT).endsWith(".sub")
+            }
+            .sortedByDescending { rankReleaseQuality(it.fileName) }
+            .firstOrNull()
 
-            if (stremioArabic != null) {
-                val rawText = downloadSubtitleText(stremioArabic.url, stremioArabic.encoding)
-                if (!rawText.isNullOrBlank()) {
-                    val cues = SubtitleParser.parseSrtOrVtt(rawText)
-                    if (cues.isNotEmpty() && hasArabicCues(cues)) {
-                        saveCuesToCache(cacheFile, cues)
-                        emit(
-                            SubtitleLoadState.Ready(
-                                cues = cues,
-                                sourceLabel = "ترجمة عربية أونلاين (Arabic)",
-                                isCached = false
-                            )
+        if (stremioArabic != null) {
+            val rawText = downloadSubtitleText(stremioArabic.url, stremioArabic.encoding)
+            if (!rawText.isNullOrBlank()) {
+                val cues = SubtitleParser.parseSrtOrVtt(rawText)
+                if (cues.isNotEmpty() && hasArabicCues(cues)) {
+                    saveCuesToCache(cacheFile, cues)
+                    emit(
+                        SubtitleLoadState.Ready(
+                            cues = cues,
+                            sourceLabel = "ترجمة عربية أونلاين (Arabic)",
+                            isCached = false
                         )
-                        return@flow
-                    }
+                    )
+                    return@flow
                 }
             }
         }
@@ -548,7 +542,7 @@ class SubtitleManager(
         hasEmbeddedStreamSubtitles: Boolean = false,
         embeddedStreamLang: String? = null
     ): List<RemoteSubtitleTrack> = withContext(Dispatchers.IO) {
-        val smartAiOption = if (hasEmbeddedStreamSubtitles) {
+        val embeddedOption = if (hasEmbeddedStreamSubtitles) {
             val langText = embeddedStreamLang?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: "STREAM"
             listOf(
                 RemoteSubtitleTrack(
@@ -562,21 +556,11 @@ class SubtitleManager(
                 )
             )
         } else {
-            listOf(
-                RemoteSubtitleTrack(
-                    id = AI_SMART_UNIVERSAL_ID,
-                    url = AI_SMART_UNIVERSAL_ID,
-                    lang = "ar",
-                    fileName = "ترجمة ذكية AI لجميع السيرفرات (Gemini)",
-                    sourceName = "ذكاء اصطناعي فائق التزامن مع المشهد الحالي",
-                    requiresAiTranslation = true,
-                    isEmbeddedStream = false
-                )
-            )
+            emptyList()
         }
 
-        if (tmdbId <= 0) return@withContext smartAiOption
-        val imdbId = tmdbRepository.getImdbId(tmdbId, isTv) ?: return@withContext smartAiOption
+        if (tmdbId <= 0) return@withContext embeddedOption
+        val imdbId = tmdbRepository.getImdbId(tmdbId, isTv) ?: return@withContext embeddedOption
 
         val restArabic = fetchOpenSubtitlesRestArabicTracks(imdbId, isTv, season, episode)
             .sortedByDescending { rankReleaseQuality(it.fileName) }
@@ -604,7 +588,7 @@ class SubtitleManager(
                 it.copy(sourceName = "ترجمة عربية ذكية (Gemini AI)", requiresAiTranslation = true)
             }
 
-        (smartAiOption + restArabic + stremioArabic + englishForAi)
+        (embeddedOption + restArabic + stremioArabic + englishForAi)
             .distinctBy { it.id.ifBlank { it.url } }
     }
 
@@ -623,21 +607,6 @@ class SubtitleManager(
                     sourceLabel = "ترجمة ذكية AI متزامنة مع الصوت",
                     isCached = false,
                     isAiTranslated = true
-                )
-            )
-            return@flow
-        }
-
-        if (track.id == AI_SMART_UNIVERSAL_ID || track.url == AI_SMART_UNIVERSAL_ID) {
-            emitAll(
-                loadMandatoryArabicSubtitles(
-                    tmdbId = tmdbId,
-                    isTv = isTv,
-                    season = season,
-                    episode = episode,
-                    forceRefresh = false,
-                    preferAiTranslation = true,
-                    priorityPositionProvider = priorityPositionProvider
                 )
             )
             return@flow
@@ -1005,7 +974,6 @@ class SubtitleManager(
 
     companion object {
         const val EMBEDDED_AI_TRACK_ID = "embedded_ai_live"
-        const val AI_SMART_UNIVERSAL_ID = "ai_smart_universal"
 
         private const val TAG = "SubtitleManager"
         private const val PRIMARY_TIMEOUT_MS = 25_000L
