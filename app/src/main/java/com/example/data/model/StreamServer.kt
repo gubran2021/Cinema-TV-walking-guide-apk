@@ -42,61 +42,60 @@ data class StreamServer(
                 tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "cinezo",
-                name = "Cinezo Server (سيرفر 2)",
-                description = "مشغل حديث يدعم الأفلام والمسلسلات والأنمي بدقة ممتازة",
-                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}?$CINEZO_PARAMS",
-                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}?$CINEZO_PARAMS",
-                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}?$CINEZO_PARAMS"
-            ),
-            StreamServer(
                 id = "vidup",
-                name = "VidUp Server (سيرفر 3)",
+                name = "VidUp Server (سيرفر 2)",
                 description = "سيرفر سريع استجابة عالية وبدون تقطيع",
                 movieUrlPattern = "https://vidup.to/movie/{id}",
                 tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidfast",
-                name = "VidFast Server (سيرفر 4)",
+                name = "VidFast Server (سيرفر 3)",
                 description = "سيرفر سريع عالي السرعة يدعم الأفلام والمسلسلات",
                 movieUrlPattern = "https://player.vidfast.vc/movie/{id}",
                 tvUrlPattern = "https://player.vidfast.vc/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidy",
-                name = "Vidy Server (سيرفر 5)",
+                name = "Vidy Server (سيرفر 4)",
                 description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
                 movieUrlPattern = "https://www.vidy.st/movie/{id}",
                 tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidlink",
-                name = "VidLink Pro (سيرفر 6)",
+                name = "VidLink Pro (سيرفر 5)",
                 description = "السيرفر البديل فائق السرعة - يدعم الترجمة والتشغيل المباشر",
                 movieUrlPattern = "https://vidlink.pro/movie/{id}",
                 tvUrlPattern = "https://vidlink.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidzee",
-                name = "VidZee (سيرفر 7)",
+                name = "VidZee (سيرفر 6)",
                 description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
-                movieUrlPattern = "https://vidzee.site/embed/movie/{id}?autoplay=true",
-                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}?autoplay=true"
+                movieUrlPattern = "https://vidzee.site/embed/movie/{id}",
+                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_net",
-                name = "VidRock Net (سيرفر 8)",
+                name = "VidRock Net (سيرفر 7)",
                 description = "سيرفر موثوق لبث الفيديو سريع التحميل",
                 movieUrlPattern = "https://vidrock.net/movie/{id}",
                 tvUrlPattern = "https://vidrock.net/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_to",
-                name = "VidRock To (سيرفر 9)",
+                name = "VidRock To (سيرفر 8)",
                 description = "سيرفر بديل سريع الاستجابة وخفيف على الشاشات",
                 movieUrlPattern = "https://vidrock.to/movie/{id}",
                 tvUrlPattern = "https://vidrock.to/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "xpass",
+                name = "XPass Server (سيرفر 9)",
+                description = "سيرفر سريع يدعم الأفلام والمسلسلات بجودة عالية",
+                movieUrlPattern = "https://play.xpass.top/e/movie/{id}",
+                tvUrlPattern = "https://play.xpass.top/e/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidqueen",
@@ -111,6 +110,21 @@ data class StreamServer(
                 description = "سيرفر بديل متوافق مع كافة المشغلات والشاشات",
                 movieUrlPattern = "https://movenerds.space/watch/movie/{id}",
                 tvUrlPattern = "https://movenerds.space/watch/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "hexa",
+                name = "Hexa Server (سيرفر 12)",
+                description = "سيرفر مستقر وسريع التحميل",
+                movieUrlPattern = "https://hexa.su/watch/movie/{id}",
+                tvUrlPattern = "https://hexa.su/watch/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "cinezo",
+                name = "Cinezo Server (سيرفر 13)",
+                description = "مشغل حديث يدعم الأفلام والمسلسلات والأنمي بدقة ممتازة",
+                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}?$CINEZO_PARAMS",
+                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}?$CINEZO_PARAMS",
+                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}?$CINEZO_PARAMS"
             )
         )
 

@@ -549,35 +549,18 @@ class SubtitleManager(
         embeddedStreamLang: String? = null
     ): List<RemoteSubtitleTrack> = withContext(Dispatchers.IO) {
         val smartAiOption = if (hasEmbeddedStreamSubtitles) {
-            val normalizedLang = embeddedStreamLang?.trim()?.lowercase(Locale.ROOT).orEmpty()
-            val isEmbeddedArabic = normalizedLang == "ar" || normalizedLang == "ara" ||
-                normalizedLang == "arb" || normalizedLang.startsWith("ar-") || normalizedLang.startsWith("ar_")
-            if (isEmbeddedArabic) {
-                listOf(
-                    RemoteSubtitleTrack(
-                        id = EMBEDDED_AI_TRACK_ID,
-                        url = EMBEDDED_AI_TRACK_ID,
-                        lang = embeddedStreamLang ?: "ar",
-                        fileName = "ترجمة عربية مدمجة مع الفيديو (الأولوية عن الأونلاين)",
-                        sourceName = "مدمجة داخل البث • تزامن 100%",
-                        requiresAiTranslation = false,
-                        isEmbeddedStream = true
-                    )
+            val langText = embeddedStreamLang?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: "STREAM"
+            listOf(
+                RemoteSubtitleTrack(
+                    id = EMBEDDED_AI_TRACK_ID,
+                    url = EMBEDDED_AI_TRACK_ID,
+                    lang = embeddedStreamLang ?: "en",
+                    fileName = "ترجمة ذكية متزامنة مع الصوت ($langText → عربي AI)",
+                    sourceName = "دقة تزامن 100% مع الكلام الفعلي",
+                    requiresAiTranslation = true,
+                    isEmbeddedStream = true
                 )
-            } else {
-                val langText = embeddedStreamLang?.uppercase(Locale.ROOT)?.takeIf { it.isNotBlank() } ?: "STREAM"
-                listOf(
-                    RemoteSubtitleTrack(
-                        id = EMBEDDED_AI_TRACK_ID,
-                        url = EMBEDDED_AI_TRACK_ID,
-                        lang = embeddedStreamLang ?: "en",
-                        fileName = "ترجمة ذكية متزامنة مع الصوت ($langText → عربي AI)",
-                        sourceName = "دقة تزامن 100% مع الكلام الفعلي",
-                        requiresAiTranslation = true,
-                        isEmbeddedStream = true
-                    )
-                )
-            }
+            )
         } else {
             listOf(
                 RemoteSubtitleTrack(
