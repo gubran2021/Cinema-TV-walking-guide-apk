@@ -43,8 +43,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -69,7 +67,6 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -163,7 +160,6 @@ import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.data.model.StreamServer
-import com.example.player.InternalEmbedServerScanner
 import com.example.player.MediaCodecHardwareDecoder
 import com.example.player.MediaCodecHardwareHelper
 import com.example.data.subtitles.RemoteSubtitleTrack
@@ -174,9 +170,6 @@ import com.example.data.subtitles.SubtitleParser
 import com.example.ui.components.AudioSubtitlesModal
 import com.example.ui.components.EmbeddedAudioTrack
 import com.example.ui.components.EmbeddedSubtitleTrack
-import com.example.ui.components.InternalEmbedServer
-import com.example.ui.components.InternalServerKind
-import com.example.ui.components.InternalServersModal
 import com.example.ui.components.ServerPickerModal
 import com.example.ui.components.StreamQualityModal
 import com.example.ui.components.SubtitlePickerModal
@@ -257,8 +250,7 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
 }
 
 private class PlayerJsBridge(
-    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit,
-    private val onInternalServersUpdate: (List<InternalEmbedServer>) -> Unit = {}
+    private val onTimeUpdate: (timeMs: Long, isPlaying: Boolean) -> Unit
 ) {
     @JavascriptInterface
     fun reportPlayback(seconds: Double, playing: Boolean) {
@@ -285,14 +277,6 @@ private class PlayerJsBridge(
                 val playing = !event.contains("pause", ignoreCase = true)
                 onTimeUpdate((timeSec * 1000.0).toLong(), playing)
             }
-        }
-    }
-
-    @JavascriptInterface
-    fun reportInternalServers(rawJson: String) {
-        runCatching {
-            val parsed = InternalEmbedServerScanner.parseInternalServersJson(rawJson)
-            onInternalServersUpdate(parsed)
         }
     }
 }
@@ -433,11 +417,6 @@ fun PlayerScreen(
     var preferBuiltInPlayer by remember { mutableStateOf(true) }
     var sniffedStream by remember { mutableStateOf<SniffedStream?>(null) }
     var discoveredStreams by remember { mutableStateOf<List<SniffedStream>>(emptyList()) }
-    var showInternalServersModal by remember { mutableStateOf(false) }
-    var internalEmbedServers by remember { mutableStateOf<List<InternalEmbedServer>>(emptyList()) }
-    var selectedInternalServerId by remember { mutableStateOf<String?>(null) }
-    var isScanningInternalServers by remember { mutableStateOf(false) }
-    var pendingInternalServerToClick by remember { mutableStateOf<InternalEmbedServer?>(null) }
     var isUsingNativePlayer by remember { mutableStateOf(false) }
     var webFallbackRevealed by remember { mutableStateOf(false) }
     var exoPlayerInstance by remember { mutableStateOf<ExoPlayer?>(null) }
@@ -611,8 +590,6 @@ fun PlayerScreen(
                 wv.clearHistory()
                 CookieManager.getInstance().flush()
             } else if (!backgroundWebViewBlanked[0]) {
-                // Capture internal DOM/iframe servers once more right before freezing the WebView
-                wv.evaluateJavascript(InternalEmbedServerScanner.SCAN_INTERNAL_SERVERS_JS, null)
                 wv.evaluateJavascript(
                     """
                     (function() {
@@ -814,10 +791,6 @@ fun PlayerScreen(
             )
         }
         discoveredStreams = emptyList()
-        internalEmbedServers = emptyList()
-        selectedInternalServerId = null
-        isScanningInternalServers = false
-        pendingInternalServerToClick = null
         activeVideoDecoderName = null
         activeVideoDecoderIsHardware = null
         activeVideoDecoderIsAdaptive = false
@@ -1706,130 +1679,6 @@ fun PlayerScreen(
         triggerHudBanner("📡 تم التبديل إلى بث $proto")
     }
 
-    fun scanInternalEmbedServers(wv: WebView? = webViewInstance) {
-        wv ?: return
-        if (backgroundWebViewBlanked[0]) return
-        isScanningInternalServers = true
-        runCatching {
-            wv.evaluateJavascript(InternalEmbedServerScanner.SCAN_INTERNAL_SERVERS_JS) {
-                mainHandler.postDelayed({ isScanningInternalServers = false }, 400L)
-            }
-        }.onFailure {
-            isScanningInternalServers = false
-        }
-    }
-
-    fun selectInternalEmbedServer(server: InternalEmbedServer) {
-        val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
-        if (isUsingNativePlayer && currentPos >= 3_000L) {
-            pendingModeSwitchPosMs = currentPos
-        }
-        selectedInternalServerId = server.id
-        exoPlayerInstance?.stop()
-        exoPlayerInstance?.clearMediaItems()
-        availableQualityTracks = emptyList()
-        manualQualityTrackId = null
-        availableEmbeddedAudioTracks = emptyList()
-        availableEmbeddedSubtitleTracks = emptyList()
-        selectedEmbeddedAudioTrackId = null
-        selectedEmbeddedSubtitleTrackId = null
-        embeddedSubtitlesEnabled = false
-        failedStreamUrlsForServer = emptySet()
-        discoveredStreams = emptyList()
-        sniffedStream = null
-        isUsingNativePlayer = false
-        nativePlaybackStarted = false
-        nativeIsBuffering = false
-        showBufferingOverlay = false
-        hasBridgeTime = false
-        isLoading = true
-
-        val wv = webViewInstance
-        if (wv == null) {
-            triggerHudBanner("⚠️ تعذر الوصول إلى مشغل السيرفر الداخلي")
-            return
-        }
-        resumeBackgroundWebView(wv)
-
-        if (server.kind == InternalServerKind.IFRAME_MIRROR && server.actionKey.startsWith("http", ignoreCase = true)) {
-            webFallbackRevealed = false
-            loadUrlInWebView(wv, server.actionKey)
-            triggerHudBanner("🔄 تم التبديل إلى الإطار الداخلي: ${server.name}")
-            return
-        }
-
-        val clickJs = InternalEmbedServerScanner.buildClickInternalServerJs(server)
-        if (backgroundWebViewBlanked[0] || lastLoadedWebUrl.isNullOrBlank()) {
-            pendingInternalServerToClick = server
-            loadUrlInWebView(wv, activeUrl)
-            triggerHudBanner("🔄 إعادة فتح المشغل لاختيار: ${server.name}")
-        } else {
-            webFallbackRevealed = false
-            wv.evaluateJavascript(clickJs, null)
-            mainHandler.postDelayed({ scanInternalEmbedServers(wv) }, 1600L)
-            mainHandler.postDelayed({ scanInternalEmbedServers(wv) }, 3600L)
-            triggerHudBanner("🔄 تم اختيار السيرفر الداخلي: ${server.name}")
-        }
-    }
-
-    fun toggleRevealWebPlayer() {
-        val wv = webViewInstance
-        if (!webFallbackRevealed) {
-            val currentPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: playbackPosMs
-            if (isUsingNativePlayer && currentPos >= 3_000L) {
-                pendingModeSwitchPosMs = currentPos
-            }
-            exoPlayerInstance?.pause()
-            isUsingNativePlayer = false
-            nativePlaybackStarted = false
-            webFallbackRevealed = true
-            isLoading = false
-            resumeBackgroundWebView(wv)
-            if (wv != null && (backgroundWebViewBlanked[0] || lastLoadedWebUrl.isNullOrBlank())) {
-                loadUrlInWebView(wv, activeUrl)
-            } else {
-                wv?.evaluateJavascript(
-                    """
-                    (function() {
-                        window.__cinemaNativeActive = false;
-                        document.querySelectorAll('video').forEach(function(v) {
-                            try {
-                                v.muted = false;
-                                v.removeAttribute('muted');
-                                v.style.setProperty('opacity', '1', 'important');
-                                v.style.setProperty('visibility', 'visible', 'important');
-                                if (v.paused) {
-                                    var p = v.play();
-                                    if (p && typeof p.catch === 'function') p.catch(function(){});
-                                }
-                            } catch (_) {}
-                        });
-                    })();
-                    """.trimIndent(),
-                    null
-                )
-            }
-            triggerHudBanner("🌐 تم فتح مشغل السيرفر الأصلي للتبديل اليدوي")
-        } else {
-            webFallbackRevealed = false
-            val candidate = sniffedStream ?: discoveredStreams.firstOrNull()
-            val player = exoPlayerInstance
-            if (candidate != null && player != null && sniffedStream?.streamUrl == candidate.streamUrl && player.mediaItemCount > 0) {
-                isUsingNativePlayer = true
-                nativePlaybackStarted = true
-                player.playWhenReady = true
-                player.play()
-                pauseBackgroundWebView(wv, blankPage = false)
-                triggerHudBanner("⚡ العودة إلى المشغل الأصلي")
-            } else if (candidate != null) {
-                sniffedStream = candidate
-                triggerHudBanner("⚡ العودة إلى المشغل الأصلي")
-            } else {
-                triggerHudBanner("⚡ جاري التقاط البث للمشغل الأصلي...")
-            }
-        }
-    }
-
     fun selectEmbeddedAudioTrack(track: EmbeddedAudioTrack?) {
         val player = exoPlayerInstance
         val selector = player?.trackSelector as? DefaultTrackSelector
@@ -2160,13 +2009,12 @@ fun PlayerScreen(
     LaunchedEffect(
         showControls,
         showServerPicker,
-        showInternalServersModal,
         showSubtitlePicker,
         showAudioSubtitlesModal,
         showStreamQualityModal,
         interactionTick
     ) {
-        if (showControls && !showServerPicker && !showInternalServersModal && !showSubtitlePicker && !showAudioSubtitlesModal && !showStreamQualityModal) {
+        if (showControls && !showServerPicker && !showSubtitlePicker && !showAudioSubtitlesModal && !showStreamQualityModal) {
             delay(8000)
             showControls = false
         }
@@ -2380,12 +2228,12 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind ExoPlayer when native stream is active; visible & interactive when user reveals embed player)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black)
-                .alpha(if (webFallbackRevealed && !isUsingNativePlayer) 1f else 0f),
+                .alpha(0f),
             factory = { ctx ->
                 WebView(ctx).apply {
                     setBackgroundColor(android.graphics.Color.BLACK)
@@ -2422,34 +2270,13 @@ fun PlayerScreen(
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
 
                     addJavascriptInterface(
-                        PlayerJsBridge(
-                            onTimeUpdate = { timeMs, playing ->
-                                if (!isUsingNativePlayer) {
-                                    hasBridgeTime = true
-                                    playbackPosMs = timeMs
-                                    isVideoPlaying = playing
-                                }
-                            },
-                            onInternalServersUpdate = { servers ->
-                                mainHandler.post {
-                                    isScanningInternalServers = false
-                                    if (servers.isNotEmpty() || internalEmbedServers.isEmpty()) {
-                                        internalEmbedServers = servers
-                                    }
-                                    val pending = pendingInternalServerToClick
-                                    if (pending != null && servers.isNotEmpty()) {
-                                        pendingInternalServerToClick = null
-                                        val match = servers.firstOrNull {
-                                            it.name.equals(pending.name, ignoreCase = true)
-                                        } ?: pending
-                                        val js = InternalEmbedServerScanner.buildClickInternalServerJs(match)
-                                        if (js.isNotBlank()) {
-                                            webViewInstance?.evaluateJavascript(js, null)
-                                        }
-                                    }
-                                }
+                        PlayerJsBridge { timeMs, playing ->
+                            if (!isUsingNativePlayer) {
+                                hasBridgeTime = true
+                                playbackPosMs = timeMs
+                                isVideoPlaying = playing
                             }
-                        ),
+                        },
                         "AndroidPlayerBridge"
                     )
 
@@ -2574,7 +2401,7 @@ fun PlayerScreen(
                                             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                                             .take(20)
                                     }
-                                    if (preferBuiltInPlayer && !nativePlaybackStarted && !webFallbackRevealed && captured.streamUrl !in failedStreamUrlsForServer) {
+                                    if (preferBuiltInPlayer && !nativePlaybackStarted && captured.streamUrl !in failedStreamUrlsForServer) {
                                         val latest = sniffedStream
                                         if (latest == null || (
                                             !isUsingNativePlayer &&
@@ -2709,23 +2536,6 @@ fun PlayerScreen(
                                 """.trimIndent(),
                                 null
                             )
-                            // Extract real internal DOM/iframe servers inside the video player page
-                            scanInternalEmbedServers(view)
-                            mainHandler.postDelayed({
-                                if (!isUsingNativePlayer && !backgroundWebViewBlanked[0]) {
-                                    scanInternalEmbedServers(view)
-                                }
-                            }, 1600L)
-                            mainHandler.postDelayed({
-                                if (!isUsingNativePlayer && !backgroundWebViewBlanked[0]) {
-                                    scanInternalEmbedServers(view)
-                                }
-                            }, 3600L)
-                            mainHandler.postDelayed({
-                                if (!isUsingNativePlayer && !backgroundWebViewBlanked[0]) {
-                                    scanInternalEmbedServers(view)
-                                }
-                            }, 6000L)
                         }
 
                         override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
@@ -2778,16 +2588,6 @@ fun PlayerScreen(
                 val targetVis = if (isUsingNativePlayer) View.GONE else View.VISIBLE
                 if (wv.visibility != targetVis) {
                     wv.visibility = targetVis
-                }
-                val interactiveWeb = webFallbackRevealed && !isUsingNativePlayer
-                if (wv.isFocusable != interactiveWeb) {
-                    wv.isFocusable = interactiveWeb
-                    wv.isFocusableInTouchMode = interactiveWeb
-                    wv.descendantFocusability = if (interactiveWeb) {
-                        ViewGroup.FOCUS_AFTER_DESCENDANTS
-                    } else {
-                        ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                    }
                 }
                 if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
@@ -2952,53 +2752,12 @@ fun PlayerScreen(
             }
         }
 
-        // Floating return-to-native button when the embedded WebView player is manually revealed
-        if (webFallbackRevealed && !isUsingNativePlayer && !showControls) {
-            var isReturnNativeFocused by remember { mutableStateOf(false) }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 14.dp, end = 16.dp)
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(if (isReturnNativeFocused) CinemaGold else CinemaDark.copy(alpha = 0.92f))
-                    .border(
-                        width = 1.5.dp,
-                        color = if (isReturnNativeFocused) FocusBorderGlow else CinemaCyan,
-                        shape = RoundedCornerShape(10.dp)
-                    )
-                    .onFocusChanged { isReturnNativeFocused = it.isFocused }
-                    .clickable { toggleRevealWebPlayer() }
-                    .padding(horizontal = 12.dp, vertical = 8.dp)
-                    .testTag("btn_return_native_player"),
-                contentAlignment = Alignment.Center
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SmartDisplay,
-                        contentDescription = "العودة للمشغل الأصلي",
-                        tint = if (isReturnNativeFocused) CinemaBlack else CinemaCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "العودة للمشغل الأصلي",
-                        color = if (isReturnNativeFocused) CinemaBlack else TextWhite,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-
         // Solid Black Cover & Debounced Buffering Overlay
-        if ((!isUsingNativePlayer && !webFallbackRevealed) || isLoading || showBufferingOverlay) {
+        if (!isUsingNativePlayer || isLoading || showBufferingOverlay) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(if ((!isUsingNativePlayer && !webFallbackRevealed) || isLoading) Color.Black else Color.Black.copy(alpha = 0.35f)),
+                    .background(if (!isUsingNativePlayer || isLoading) Color.Black else Color.Black.copy(alpha = 0.35f)),
                 contentAlignment = Alignment.Center
             ) {
                 Column(
@@ -3450,90 +3209,68 @@ fun PlayerScreen(
                         }
                     }
 
-                    // Bottom bar: Scrollable primary controls starting with Servers, Internal Servers, and Audio & Subtitles + pinned Episodes
+                    // Bottom bar: Reload + Mandatory Arabic Subtitle Sync + Integrated Servers Box + Episodes
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            // 1. Main Servers Button (always immediately visible)
-                            var isServersBoxFocused by remember { mutableStateOf(false) }
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .focusRequester(controlsEntryFocusRequester)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        if (isServersBoxFocused) CinemaRed else CinemaSurfaceVariant
-                                    )
-                                    .border(
-                                        width = if (isServersBoxFocused) 2.dp else 1.dp,
-                                        color = if (isServersBoxFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isServersBoxFocused = it.isFocused }
-                                    .clickable { showServerPicker = true }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                                    .testTag("btn_show_servers_box"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Dns,
-                                        contentDescription = "عرض السيرفرات",
-                                        tint = if (isServersBoxFocused) Color.White else CinemaGold,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = "السيرفرات (${serverIndex + 1}/${orderedServers.size})",
-                                        color = if (isServersBoxFocused) Color.White else TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            // 2. Internal Embedded Video Servers Button (always right beside Servers!)
-                            var isInternalSrvFocused by remember { mutableStateOf(false) }
-                            val internalTotalCount = internalEmbedServers.size + discoveredStreams.size
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(
-                                        when {
-                                            isInternalSrvFocused -> CinemaGold
-                                            selectedInternalServerId != null || webFallbackRevealed -> CinemaCyan.copy(alpha = 0.24f)
-                                            else -> CinemaSurfaceVariant
-                                        }
-                                    )
-                                    .border(
-                                        width = if (isInternalSrvFocused) 2.dp else 1.dp,
-                                        color = when {
-                                            isInternalSrvFocused -> FocusBorderGlow
-                                            selectedInternalServerId != null || webFallbackRevealed -> CinemaCyan
-                                            else -> CinemaCyan.copy(alpha = 0.75f)
-                                        },
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isInternalSrvFocused = it.isFocused }
-                                    .clickable {
-                                        showInternalServersModal = true
-                                        scanInternalEmbedServers(webViewInstance)
+                            var isReloadFocused by remember { mutableStateOf(false) }
+                            OutlinedButton(
+                                onClick = {
+                                    if (isUsingNativePlayer) {
+                                        exoPlayerInstance?.seekTo(0L)
+                                        exoPlayerInstance?.prepare()
+                                        exoPlayerInstance?.play()
+                                    } else {
+                                        resetServerVerificationState()
+                                        isLoading = true
+                                        sniffedStream = null
+                                        webViewInstance?.let { loadUrlInWebView(it, activeUrl) }
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                                    .testTag("btn_internal_servers"),
+                                },
+                                shape = RoundedCornerShape(8.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = if (isReloadFocused) CinemaGold else Color.Transparent,
+                                    contentColor = if (isReloadFocused) CinemaBlack else TextWhite
+                                ),
+                                modifier = Modifier
+                                    .onFocusChanged { isReloadFocused = it.isFocused }
+                                    .border(
+                                        1.5.dp,
+                                        if (isReloadFocused) FocusBorderGlow else TextGray.copy(alpha = 0.4f),
+                                        RoundedCornerShape(8.dp)
+                                    )
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = if (isReloadFocused) CinemaBlack else CinemaGold,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("إعادة تحميل", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+
+                            // Prominent Subtitle Picker Button + Sync Controls
+                            var isSubPickFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (isSubPickFocused) CinemaGold else CinemaSurfaceVariant)
+                                    .border(
+                                        width = if (isSubPickFocused) 2.dp else 1.dp,
+                                        color = if (isSubPickFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isSubPickFocused = it.isFocused }
+                                    .clickable { showSubtitlePicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("btn_pick_subtitle"),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Row(
@@ -3541,26 +3278,21 @@ fun PlayerScreen(
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Layers,
-                                        contentDescription = "السيرفرات الداخلية المدمجة",
-                                        tint = if (isInternalSrvFocused) CinemaBlack else CinemaCyan,
+                                        imageVector = Icons.Default.Subtitles,
+                                        contentDescription = "اختر الترجمة",
+                                        tint = if (isSubPickFocused) CinemaBlack else CinemaGold,
                                         modifier = Modifier.size(15.dp)
                                     )
                                     Text(
-                                        text = if (internalTotalCount > 0) {
-                                            "سيرفرات داخلية ($internalTotalCount)"
-                                        } else {
-                                            "سيرفرات داخلية"
-                                        },
-                                        color = if (isInternalSrvFocused) CinemaBlack else TextWhite,
+                                        text = if (subtitlesEnabled) "الترجمة" else "الترجمة (متوقفة)",
+                                        color = if (isSubPickFocused) CinemaBlack else TextWhite,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
 
-                            // 3. Embedded Audio & Subtitles Button
+                            // Embedded Audio & Subtitles Button
                             var isAudioSubsFocused by remember { mutableStateOf(false) }
                             val embeddedTotalCount = availableEmbeddedAudioTracks.size + availableEmbeddedSubtitleTracks.size
                             Box(
@@ -3613,49 +3345,10 @@ fun PlayerScreen(
                                 }
                             }
 
-                            // 4. Online Subtitle Picker Button
-                            var isSubPickFocused by remember { mutableStateOf(false) }
-                            Box(
-                                modifier = Modifier
-                                    .minimumInteractiveComponentSize()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isSubPickFocused) CinemaGold else CinemaSurfaceVariant)
-                                    .border(
-                                        width = if (isSubPickFocused) 2.dp else 1.dp,
-                                        color = if (isSubPickFocused) FocusBorderGlow else CinemaCyan.copy(alpha = 0.7f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isSubPickFocused = it.isFocused }
-                                    .clickable { showSubtitlePicker = true }
-                                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                                    .testTag("btn_pick_subtitle"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Subtitles,
-                                        contentDescription = "اختر الترجمة",
-                                        tint = if (isSubPickFocused) CinemaBlack else CinemaGold,
-                                        modifier = Modifier.size(15.dp)
-                                    )
-                                    Text(
-                                        text = if (subtitlesEnabled) "الترجمة" else "الترجمة (متوقفة)",
-                                        color = if (isSubPickFocused) CinemaBlack else TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-
-                            // 5. Smart AI Subtitle Sync / Live Dialogue Translation Button
+                            // Smart AI Subtitle Sync / Live Dialogue Translation Button
                             var isAiSubFocused by remember { mutableStateOf(false) }
                             Box(
                                 modifier = Modifier
-                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(8.dp))
                                     .background(
                                         when {
@@ -3705,51 +3398,11 @@ fun PlayerScreen(
                                             else -> TextWhite
                                         },
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
 
-                            // 6. Reload Button
-                            var isReloadFocused by remember { mutableStateOf(false) }
-                            OutlinedButton(
-                                onClick = {
-                                    if (isUsingNativePlayer) {
-                                        exoPlayerInstance?.seekTo(0L)
-                                        exoPlayerInstance?.prepare()
-                                        exoPlayerInstance?.play()
-                                    } else {
-                                        resetServerVerificationState()
-                                        isLoading = true
-                                        sniffedStream = null
-                                        webViewInstance?.let { loadUrlInWebView(it, activeUrl) }
-                                    }
-                                },
-                                shape = RoundedCornerShape(8.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = if (isReloadFocused) CinemaGold else Color.Transparent,
-                                    contentColor = if (isReloadFocused) CinemaBlack else TextWhite
-                                ),
-                                modifier = Modifier
-                                    .onFocusChanged { isReloadFocused = it.isFocused }
-                                    .border(
-                                        1.5.dp,
-                                        if (isReloadFocused) FocusBorderGlow else TextGray.copy(alpha = 0.4f),
-                                        RoundedCornerShape(8.dp)
-                                    )
-                            ) {
-                                Icon(
-                                    Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    tint = if (isReloadFocused) CinemaBlack else CinemaGold,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("إعادة تحميل", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
-                            }
-
-                            // 7. Subtitle Sync Controls
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -3823,6 +3476,45 @@ fun PlayerScreen(
                                         .padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
+
+                            // Dedicated Integrated Servers Box beside Subtitles for smooth D-Pad navigation
+                            var isServersBoxFocused by remember { mutableStateOf(false) }
+                            Box(
+                                modifier = Modifier
+                                    .focusRequester(controlsEntryFocusRequester)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (isServersBoxFocused) CinemaRed else CinemaSurfaceVariant
+                                    )
+                                    .border(
+                                        width = if (isServersBoxFocused) 2.dp else 1.dp,
+                                        color = if (isServersBoxFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.7f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    )
+                                    .onFocusChanged { isServersBoxFocused = it.isFocused }
+                                    .clickable { showServerPicker = true }
+                                    .padding(horizontal = 12.dp, vertical = 7.dp)
+                                    .testTag("btn_show_servers_box"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Dns,
+                                        contentDescription = "عرض السيرفرات",
+                                        tint = if (isServersBoxFocused) Color.White else CinemaGold,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})",
+                                        color = if (isServersBoxFocused) Color.White else TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
 
                         if (isTv) {
@@ -3892,31 +3584,6 @@ fun PlayerScreen(
                     Toast.makeText(context, "تم اختيار سيرفر: ${server.name}", Toast.LENGTH_SHORT).show()
                 },
                 onDismiss = { showServerPicker = false }
-            )
-        }
-
-        if (showInternalServersModal) {
-            InternalServersModal(
-                mainServerName = currentServer.name,
-                internalServers = internalEmbedServers,
-                selectedInternalServerId = selectedInternalServerId,
-                discoveredStreams = discoveredStreams,
-                activeStream = sniffedStream,
-                isScanning = isScanningInternalServers,
-                isWebPlayerVisible = webFallbackRevealed,
-                onSelectInternalServer = { srv -> selectInternalEmbedServer(srv) },
-                onSelectDiscoveredStream = { stream ->
-                    if (webFallbackRevealed && sniffedStream?.streamUrl == stream.streamUrl) {
-                        toggleRevealWebPlayer()
-                    } else {
-                        webFallbackRevealed = false
-                        switchToDiscoveredStream(stream)
-                    }
-                },
-                onRefreshScan = { scanInternalEmbedServers(webViewInstance) },
-                onToggleRevealWebPlayer = { toggleRevealWebPlayer() },
-                onOpenMainServers = { showServerPicker = true },
-                onDismiss = { showInternalServersModal = false }
             )
         }
 
