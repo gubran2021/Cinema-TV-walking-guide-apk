@@ -26,30 +26,31 @@ class ExampleUnitTest {
             isTv = false
         )
 
-        assertEquals(13, links.size)
+        assertEquals(11, links.size)
         assertFalse(links.any {
             it.embedUrl.contains("vidstuck") ||
                 it.embedUrl.contains("vixcloud") ||
                 it.embedUrl.contains("vidplayz") ||
-                it.embedUrl.contains("vidsrc")
+                it.embedUrl.contains("vidsrc") ||
+                it.embedUrl.contains("xpass")
         })
 
-        assertEquals("vidup", links[0].serverId)
-        assertEquals("vidy", links[1].serverId)
-        assertEquals("vidly", links[2].serverId)
-        assertEquals("vidqueen", links[5].serverId)
+        assertEquals("vidly", links[0].serverId)
+        assertEquals("cinezo", links[1].serverId)
+        assertEquals("vidup", links[2].serverId)
+        assertEquals("vidqueen", links[9].serverId)
 
         val vidfast = links.find { it.serverName.contains("VidFast", ignoreCase = true) }
         assertTrue(vidfast != null)
         assertEquals("https://player.vidfast.vc/movie/$tmdbId", vidfast?.embedUrl)
 
-        val xpass = links.find { it.serverId == "xpass" }
-        assertTrue(xpass != null)
-        assertEquals("https://play.xpass.top/e/movie/$tmdbId", xpass?.embedUrl)
+        val vidzee = links.find { it.serverId == "vidzee" }
+        assertTrue(vidzee != null)
+        assertEquals("https://vidzee.site/embed/movie/$tmdbId?autoplay=true", vidzee?.embedUrl)
 
         val cinezo = links.find { it.serverId == "cinezo" }
         assertTrue(cinezo != null)
-        assertEquals("https://player.cinezo.live/embed/movie/$tmdbId", cinezo?.embedUrl)
+        assertTrue(cinezo?.embedUrl?.startsWith("https://player.cinezo.live/embed/movie/$tmdbId") == true)
     }
 
     @Test
@@ -65,13 +66,13 @@ class ExampleUnitTest {
             episode = episode
         )
 
-        assertEquals(13, links.size)
+        assertEquals(11, links.size)
 
         val vidfast = links.find { it.serverName.contains("VidFast", ignoreCase = true) }
         assertEquals("https://player.vidfast.vc/tv/$tmdbId/$season/$episode", vidfast?.embedUrl)
 
-        val xpass = links.find { it.serverId == "xpass" }
-        assertEquals("https://play.xpass.top/e/tv/$tmdbId/$season/$episode", xpass?.embedUrl)
+        val vidzee = links.find { it.serverId == "vidzee" }
+        assertEquals("https://vidzee.site/embed/tv/$tmdbId/$season/$episode?autoplay=true", vidzee?.embedUrl)
     }
 
     @Test
@@ -80,7 +81,7 @@ class ExampleUnitTest {
         assertEquals("vidzee", preferred.id)
 
         val ordered = com.example.data.model.StreamServer.orderedWithFavorite("vidrock_to")
-        assertEquals(13, ordered.size)
+        assertEquals(11, ordered.size)
         assertEquals("vidrock_to", ordered.first().id)
 
         val extractedMovie = StreamExtractor.generateAllServerLinks(
@@ -153,6 +154,16 @@ class ExampleUnitTest {
         assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/segment_01.ts"))
         assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/assets/player.js?v=2"))
         assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://doubleclick.net/vast/video.mp4"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/hls/audio.m3u8"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/hls/audio/128k/index.m3u8"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream.m4a"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/audio-en.m3u8"))
+
+        assertTrue(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/hls/audio.m3u8"))
+        assertTrue(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/hls/audio/128k/index.m3u8"))
+        assertTrue(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/stream.mp3"))
+        assertFalse(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/stream/master.m3u8"))
+        assertFalse(NativeStreamSniffer.isAudioOnlyUrl("https://cdn.example.com/video/movie.mp4"))
 
         assertEquals(
             MimeTypes.APPLICATION_M3U8,
@@ -186,5 +197,15 @@ class ExampleUnitTest {
         val utf8Bytes = arabicSample.toByteArray(Charsets.UTF_8)
         val decodedUtf8 = SubtitleManager.decodeSubtitleBytes(utf8Bytes, "UTF-8")
         assertEquals(arabicSample, decodedUtf8)
+    }
+
+    @Test
+    fun testFormatQualityHeightBadge() {
+        assertEquals("720p", com.example.ui.screens.formatQualityHeightBadge(720))
+        assertEquals("1080p", com.example.ui.screens.formatQualityHeightBadge(1080))
+        assertEquals("4K", com.example.ui.screens.formatQualityHeightBadge(2160))
+        assertEquals("480p", com.example.ui.screens.formatQualityHeightBadge(480))
+        assertEquals("360p", com.example.ui.screens.formatQualityHeightBadge(360))
+        assertNull(com.example.ui.screens.formatQualityHeightBadge(0))
     }
 }

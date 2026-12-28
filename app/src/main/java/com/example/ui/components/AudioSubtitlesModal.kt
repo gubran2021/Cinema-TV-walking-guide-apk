@@ -94,6 +94,12 @@ data class EmbeddedAudioTrack(
             }
         }
 
+    val isArabicTrack: Boolean
+        get() = isArabicTrackMetadata(languageCode, label)
+
+    val isEnglishTrack: Boolean
+        get() = isEnglishTrackMetadata(languageCode, label)
+
     val codecBadge: String
         get() {
             val c = (codecs ?: "").lowercase(Locale.US)
@@ -165,6 +171,12 @@ data class EmbeddedSubtitleTrack(
             }
         }
 
+    val isArabicTrack: Boolean
+        get() = isArabicTrackMetadata(languageCode, label)
+
+    val isEnglishTrack: Boolean
+        get() = isEnglishTrackMetadata(languageCode, label)
+
     val formatBadge: String
         get() {
             val m = (mimeType ?: "").lowercase(Locale.US)
@@ -181,6 +193,27 @@ data class EmbeddedSubtitleTrack(
                 else -> "SUB"
             }
         }
+}
+
+internal fun isArabicTrackMetadata(languageCode: String?, label: String?): Boolean {
+    val lang = languageCode?.trim()?.lowercase(Locale.US).orEmpty()
+    val lbl = label?.trim()?.lowercase(Locale.US).orEmpty()
+    val langMatch = lang == "ar" || lang == "ara" || lang == "arb" ||
+        lang == "arz" || lang == "ary" || lang == "apc" ||
+        lang.startsWith("ar-") || lang.startsWith("ar_")
+    val labelMatch = lbl.contains("arabic") || lbl.contains("العربية") ||
+        lbl.contains("العربيه") || lbl.contains("عربي") || lbl.contains("عربى")
+    return langMatch || labelMatch
+}
+
+internal fun isEnglishTrackMetadata(languageCode: String?, label: String?): Boolean {
+    val lang = languageCode?.trim()?.lowercase(Locale.US).orEmpty()
+    val lbl = label?.trim()?.lowercase(Locale.US).orEmpty()
+    val langMatch = lang == "en" || lang == "eng" ||
+        lang.startsWith("en-") || lang.startsWith("en_")
+    val labelMatch = lbl.contains("english") || lbl.contains("انجليزي") ||
+        lbl.contains("إنجليزي") || lbl.contains("انقليزي")
+    return langMatch || labelMatch
 }
 
 private fun formatTrackLanguageName(languageCode: String?, fallback: String): String {

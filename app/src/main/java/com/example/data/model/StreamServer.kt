@@ -81,8 +81,8 @@ data class StreamServer(
                 id = "vidzee",
                 name = "VidZee (سيرفر 7)",
                 description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
-                movieUrlPattern = "https://vidzee.site/embed/movie/{id}",
-                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
+                movieUrlPattern = "https://vidzee.site/embed/movie/{id}?autoplay=true",
+                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}?autoplay=true"
             ),
             StreamServer(
                 id = "vidrock_net",
