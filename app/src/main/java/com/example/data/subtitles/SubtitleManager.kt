@@ -134,7 +134,8 @@ class SubtitleManager(
     private val liveDialogueSystemPrompt = content {
         text(
             "You are a real-time Arabic subtitle translator for movies and TV shows. " +
-                "Translate the exact spoken line into concise, natural Arabic suitable for TV subtitles. " +
+                "Translate ONLY the current spoken line into concise, accurate, natural Modern Standard Arabic " +
+                "suitable for TV subtitles, using any provided previous line strictly for context (do not translate the previous line). " +
                 "Return ONLY the Arabic translation text with no quotes, explanations, or commentary."
         )
     }
@@ -290,9 +291,12 @@ class SubtitleManager(
 
     /**
      * Real-time spoken dialogue translation (for embedded video stream cues like WebVTT/CEA-608/TTML).
-     * Locked directly to the exact speech timing of the playing video stream.
+     * Optionally uses the previous spoken line strictly for pronoun/gender/tone context.
      */
-    suspend fun translateLiveLineToArabic(rawLine: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun translateLiveLineToArabic(
+        rawLine: String,
+        previousLine: String? = null
+    ): Result<String> = withContext(Dispatchers.IO) {
         val cleaned = cleanSpokenLine(rawLine)
         if (cleaned.isBlank()) return@withContext Result.success("")
         if (containsArabicLetters(cleaned)) return@withContext Result.success(cleaned)
@@ -300,6 +304,13 @@ class SubtitleManager(
         val cacheKey = cleaned.lowercase(Locale.ROOT).trim()
         liveTranslationCache[cacheKey]?.let { cached ->
             return@withContext Result.success(cached)
+        }
+
+        val cleanedPrev = previousLine?.let { cleanSpokenLine(it) }?.takeIf { it.isNotBlank() && it != cleaned }
+        val prompt = if (cleanedPrev != null) {
+            "Previous line (context only, DO NOT translate):\n\"$cleanedPrev\"\n\nTranslate this current line to Arabic:\n$cleaned"
+        } else {
+            cleaned
         }
 
         try {
@@ -310,7 +321,7 @@ class SubtitleManager(
                 fallbackTimeoutMs = LIVE_LINE_FALLBACK_TIMEOUT_MS
             ) { model ->
                 val buffer = StringBuilder()
-                model.generateContentStream(cleaned).collect { chunk ->
+                model.generateContentStream(prompt).collect { chunk ->
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         buffer.append(delta)
@@ -344,15 +355,17 @@ class SubtitleManager(
         spokenPositionMs: Long,
         cues: List<SubtitleCue>,
         currentOffsetMs: Long = 0L,
-        searchWindowMs: Long = 90_000L
+        searchWindowMs: Long = 35_000L
     ): Long? = withContext(Dispatchers.IO) {
         val cleaned = cleanSpokenLine(spokenLine)
-        if (cleaned.length < 6 || cues.isEmpty()) return@withContext null
+        if (cleaned.length < 10 || cues.isEmpty()) return@withContext null
 
         val estimatedCuePosMs = (spokenPositionMs + currentOffsetMs).coerceAtLeast(0L)
         val candidates = cues.filter {
             abs(it.startMs - estimatedCuePosMs) <= searchWindowMs
-        }.take(35)
+        }
+            .sortedBy { abs(it.startMs - estimatedCuePosMs) }
+            .take(35)
         if (candidates.isEmpty()) return@withContext null
 
         try {
@@ -380,12 +393,12 @@ class SubtitleManager(
             val parsed = JSONObject(jsonResponse)
             val matchedIndex = parsed.optInt("matchedIndex", -1)
             val confidence = parsed.optDouble("confidence", 0.0)
-            if (matchedIndex < 0 || confidence < 0.72) return@withContext null
+            if (matchedIndex < 0 || confidence < 0.85) return@withContext null
 
             val matchedCue = candidates.firstOrNull { it.index == matchedIndex } ?: return@withContext null
             val newOffsetMs = matchedCue.startMs - spokenPositionMs
-            // Sanity guard: ignore absurd shifts (> 2 minutes)
-            if (abs(newOffsetMs) > 120_000L) return@withContext null
+            // Sanity guard: reject large accidental jumps (> 30 seconds)
+            if (abs(newOffsetMs) > 30_000L) return@withContext null
             newOffsetMs
         } catch (e: CancellationException) {
             throw e
@@ -495,7 +508,8 @@ class SubtitleManager(
             }
         }
 
-        // 5. Fallback: pick cleanest English track & translate via Firebase AI Logic (starting at playback second!)
+        // 5. Fallback: pick cleanest FULL English dialogue track & translate via Firebase AI Logic
+        // (never feed arbitrary foreign-language or forced/signs tracks into AI translation)
         val stremioEnglish = stremioTracks
             .filter { track ->
                 val l = track.lang.lowercase(Locale.ROOT)
@@ -507,16 +521,12 @@ class SubtitleManager(
         val restEnglish = fetchOpenSubtitlesRestTracksByLang(imdbId, isTv, season, episode, "eng")
             .sortedByDescending { rankReleaseQuality(it.fileName) }
 
-        val otherNonSubTracks = stremioTracks
-            .filter { !it.fileName.lowercase(Locale.ROOT).endsWith(".sub") }
-            .sortedByDescending { rankReleaseQuality(it.fileName) }
-
-        val candidateSourceTracks = (stremioEnglish + restEnglish + otherNonSubTracks)
+        val candidateSourceTracks = (stremioEnglish + restEnglish)
             .distinctBy { it.url }
             .take(5)
 
         if (candidateSourceTracks.isEmpty()) {
-            emit(SubtitleLoadState.Unavailable("لا تتوفر ترجمة أونلاين لهذا العمل حالياً"))
+            emit(SubtitleLoadState.Unavailable("لا تتوفر ترجمة إنجليزية مصدرية للترجمة الذكية حالياً"))
             return@flow
         }
 
@@ -525,9 +535,9 @@ class SubtitleManager(
             val rawText = downloadSubtitleText(candidate.url, candidate.encoding)
             if (!rawText.isNullOrBlank()) {
                 val parsed = SubtitleParser.parseSrtOrVtt(rawText)
-                if (parsed.isNotEmpty()) {
+                if (parsed.size >= 15 || (sourceCues.isEmpty() && parsed.isNotEmpty())) {
                     sourceCues = parsed
-                    break
+                    if (parsed.size >= 15) break
                 }
             }
         }
@@ -546,7 +556,10 @@ class SubtitleManager(
             }
 
             if (outcome.cues.isNotEmpty() && outcome.translatedCount > 0) {
-                if (hasArabicCues(outcome.cues) && outcome.translatedCount >= (sourceCues.size * 0.7f).toInt()) {
+                if (outcome.lastError == null &&
+                    hasArabicCues(outcome.cues) &&
+                    outcome.translatedCount >= (sourceCues.size * 0.85f).toInt()
+                ) {
                     saveCuesToCache(cacheFile, outcome.cues)
                 }
                 val label = if (outcome.lastError != null) {
@@ -735,7 +748,10 @@ class SubtitleManager(
                 emit(SubtitleLoadState.Translating(done, total, partial, note))
             }
             if (outcome.cues.isNotEmpty() && outcome.translatedCount > 0) {
-                if (hasArabicCues(outcome.cues) && outcome.translatedCount >= (parsedCues.size * 0.7f).toInt()) {
+                if (outcome.lastError == null &&
+                    hasArabicCues(outcome.cues) &&
+                    outcome.translatedCount >= (parsedCues.size * 0.85f).toInt()
+                ) {
                     saveCuesToCache(cacheFile, outcome.cues)
                 }
                 emit(
@@ -1143,6 +1159,9 @@ class SubtitleManager(
             if (lower.contains("bluray") || lower.contains("brrip") || lower.contains("bdrip")) score += 4
             if (lower.contains("1080p") || lower.contains("2160p") || lower.contains("4k")) score += 2
             if (lower.contains("sdh") || lower.contains(".hi.")) score -= 2
+            if (lower.contains("forced") || lower.contains("signs") || lower.contains("songs") ||
+                lower.contains("commentary") || lower.contains("trailer")
+            ) score -= 12
             if (lower.contains("cam") || lower.contains("ts.") || lower.contains("hdcam")) score -= 6
             return score
         }

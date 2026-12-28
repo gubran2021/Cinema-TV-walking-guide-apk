@@ -572,6 +572,7 @@ fun PlayerScreen(
     var hasEmbeddedSubtitles by remember { mutableStateOf(false) }
     var embeddedSubtitleLang by remember { mutableStateOf<String?>(null) }
     var embeddedCueRawText by remember { mutableStateOf<String?>(null) }
+    var previousEmbeddedCueRawText by remember { mutableStateOf<String?>(null) }
     var embeddedCuePositionMs by remember { mutableLongStateOf(0L) }
     var liveAiArabicText by remember { mutableStateOf<String?>(null) }
     var liveAiError by remember { mutableStateOf<String?>(null) }
@@ -874,6 +875,7 @@ fun PlayerScreen(
         hasEmbeddedSubtitles = false
         embeddedSubtitleLang = null
         embeddedCueRawText = null
+        previousEmbeddedCueRawText = null
         liveAiArabicText = null
         liveAiError = null
         isLoading = true
@@ -1128,8 +1130,8 @@ fun PlayerScreen(
                         .setConstrainAudioChannelCountToDeviceCapabilities(true)
                         .setPreferredAudioLanguages("ar", "ara", "arb", "en", "eng")
                         .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                        .setPreferredTextLanguages("ar", "ara", "en", "eng")
-                        .setSelectUndeterminedTextLanguage(true)
+                        .setPreferredTextLanguages("ar", "ara", "arb")
+                        .setSelectUndeterminedTextLanguage(false)
                 )
             }
 
@@ -1504,6 +1506,9 @@ fun PlayerScreen(
                         .joinToString("\n")
                     val nextRaw = SubtitleManager.cleanSpokenLine(text).ifBlank { null }
                     if (nextRaw != embeddedCueRawText) {
+                        if (!embeddedCueRawText.isNullOrBlank()) {
+                            previousEmbeddedCueRawText = embeddedCueRawText
+                        }
                         embeddedCueRawText = nextRaw
                         if (nextRaw != null) {
                             embeddedCuePositionMs = player.currentPosition.coerceAtLeast(0L)
@@ -2103,6 +2108,7 @@ fun PlayerScreen(
         liveAiArabicText = null
         liveAiError = null
         embeddedCueRawText = null
+        previousEmbeddedCueRawText = null
         userForcedAiTranslation = false
     }
 
@@ -2178,7 +2184,8 @@ fun PlayerScreen(
         subtitlesEnabled,
         selectedSubtitleTrack,
         embeddedSubtitlesEnabled,
-        selectedEmbeddedSubtitleTrackId
+        selectedEmbeddedSubtitleTrackId,
+        subtitleCues.isEmpty()
     ) {
         val raw = embeddedCueRawText
         if (!subtitlesEnabled || raw.isNullOrBlank()) {
@@ -2196,13 +2203,16 @@ fun PlayerScreen(
             subtitleStatusLabel = "ترجمة مدمجة متزامنة مع الصوت (100%)"
             return@LaunchedEffect
         }
-        val useLiveAi = aiSmartSubtitlesEnabled || selectedSubtitleTrack?.isEmbeddedStream == true
+        val isExplicitLiveAi = selectedSubtitleTrack?.isEmbeddedStream == true
+        // Never overwrite an already-loaded full-context online/AI Arabic SRT with isolated single-line live translations.
+        // Live embedded AI runs ONLY when explicitly selected or when no SRT cues are available.
+        val useLiveAi = isExplicitLiveAi || (aiSmartSubtitlesEnabled && subtitleCues.isEmpty())
         if (!useLiveAi) {
             liveAiArabicText = null
             return@LaunchedEffect
         }
         // Only override an explicit human SRT selection when the user specifically chose Live AI
-        if (selectedSubtitleTrack != null && !selectedSubtitleTrack!!.isEmbeddedStream) {
+        if (selectedSubtitleTrack != null && !isExplicitLiveAi) {
             return@LaunchedEffect
         }
         // Show cached Arabic instantly; otherwise clear stale subtitle from the previous spoken line
@@ -2215,7 +2225,10 @@ fun PlayerScreen(
         }
         liveAiArabicText = null
 
-        val result = subtitleManager.translateLiveLineToArabic(raw)
+        val result = subtitleManager.translateLiveLineToArabic(
+            rawLine = raw,
+            previousLine = previousEmbeddedCueRawText
+        )
         if (result.isSuccess) {
             val translated = result.getOrNull()
             if (!translated.isNullOrBlank()) {
@@ -2230,40 +2243,8 @@ fun PlayerScreen(
                 "تعذرت الترجمة الفورية بالذكاء الاصطناعي"
             )
             liveAiError = formattedErr
-            if (selectedSubtitleTrack?.isEmbeddedStream == true) {
+            if (isExplicitLiveAi) {
                 subtitleStatusLabel = formattedErr
-            }
-        }
-    }
-
-    // Automatic Smart AI Offset Calibration when both embedded English speech & online Arabic SRT are available
-    LaunchedEffect(
-        embeddedCueRawText,
-        subtitleCues.isNotEmpty(),
-        hasAutoAlignedCurrentStream,
-        selectedSubtitleTrack
-    ) {
-        val raw = embeddedCueRawText
-        if (hasAutoAlignedCurrentStream ||
-            raw.isNullOrBlank() ||
-            subtitleCues.isEmpty() ||
-            subtitleManager.containsArabicLetters(raw) ||
-            selectedSubtitleTrack?.isEmbeddedStream == true ||
-            !aiSmartSubtitlesEnabled
-        ) {
-            return@LaunchedEffect
-        }
-        if (raw.length >= 12) {
-            hasAutoAlignedCurrentStream = true
-            val calibratedOffset = subtitleManager.computeSmartSyncOffsetMs(
-                spokenLine = raw,
-                spokenPositionMs = embeddedCuePositionMs,
-                cues = subtitleCues,
-                currentOffsetMs = subtitleOffsetMs
-            )
-            if (calibratedOffset != null && kotlin.math.abs(calibratedOffset - subtitleOffsetMs) >= 700L) {
-                subtitleOffsetMs = calibratedOffset
-                triggerHudBanner("✨ تمت مزامنة الترجمة تلقائياً بالذكاء الاصطناعي (${formatOffsetSec(calibratedOffset)})")
             }
         }
     }
@@ -2352,8 +2333,9 @@ fun PlayerScreen(
 
     // Choose the sharpest dialogue-locked Arabic line:
     // 1. Native embedded Arabic from the stream (0ms drift)
-    // 2. Real-time Gemini AI translation of embedded spoken speech (0ms drift)
-    // 3. Online Arabic / Gemini-translated SRT aligned with AI/manual offset
+    // 2. Explicit Live Embedded AI translation chosen by the user
+    // 3. Full-context online Arabic / batch AI-translated SRT
+    // 4. Fallback Live Embedded AI translation only when no SRT cues are loaded yet
     val displayedSubtitleText: String? = remember(
         subtitlesEnabled,
         selectedSubtitleTrack,
@@ -2363,20 +2345,24 @@ fun PlayerScreen(
         embeddedCueRawText,
         liveAiArabicText,
         aiSmartSubtitlesEnabled,
-        activeSubtitleText
+        activeSubtitleText,
+        subtitleCues.isEmpty()
     ) {
         if (!subtitlesEnabled) return@remember null
         val rawEmbedded = embeddedCueRawText
         when {
             embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null ->
-                rawEmbedded?.takeIf { it.isNotBlank() }
+                rawEmbedded?.takeIf { it.isNotBlank() && subtitleManager.containsArabicLetters(it) }
+                    ?: activeSubtitleText?.takeIf { it.isNotBlank() }
             selectedSubtitleTrack?.isEmbeddedStream == true ->
                 liveAiArabicText?.takeIf { it.isNotBlank() }
             hasEmbeddedSubtitles && !rawEmbedded.isNullOrBlank() && subtitleManager.containsArabicLetters(rawEmbedded) ->
                 rawEmbedded
-            aiSmartSubtitlesEnabled && (selectedSubtitleTrack == null) && !liveAiArabicText.isNullOrBlank() ->
+            !activeSubtitleText.isNullOrBlank() ->
+                activeSubtitleText
+            aiSmartSubtitlesEnabled && selectedSubtitleTrack == null && subtitleCues.isEmpty() && !liveAiArabicText.isNullOrBlank() ->
                 liveAiArabicText
-            else -> activeSubtitleText?.takeIf { it.isNotBlank() }
+            else -> null
         }
     }
 
