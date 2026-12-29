@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -94,7 +93,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -140,7 +138,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -155,12 +152,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -202,7 +197,6 @@ import com.example.util.NetworkErrorFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.Locale
@@ -238,19 +232,24 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
         <html>
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <meta name="referrer" content="origin">
           <style>
             html, body {
+              position: fixed;
+              inset: 0;
               margin: 0;
               padding: 0;
-              width: 100%;
-              height: 100%;
+              width: 100vw;
+              height: 100vh;
               overflow: hidden;
               background: #000000;
             }
             iframe {
+              position: fixed;
+              inset: 0;
               border: 0;
-              width: 100%;
-              height: 100%;
+              width: 100vw;
+              height: 100vh;
               display: block;
             }
           </style>
@@ -264,7 +263,9 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
             loading="eager"
             referrerpolicy="origin"
             allowfullscreen
-            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+            webkitallowfullscreen
+            mozallowfullscreen
+            allow="autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; accelerometer *; gyroscope *; clipboard-write *"
           ></iframe>
         </body>
         </html>
@@ -493,19 +494,14 @@ fun PlayerScreen(
     var pendingSeekRetried by remember { mutableStateOf(false) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
     val sharedOkHttpClient = remember {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 64
-            maxRequestsPerHost = 12
-        }
         OkHttpClient.Builder()
-            .dispatcher(dispatcher)
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(35, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
 
@@ -519,9 +515,8 @@ fun PlayerScreen(
     // Web Mode TV State
     var webModeTv by remember { mutableStateOf(true) }
 
-    // GPU HDR Color Enhancement State (Default: ORIGINAL for zero-copy SurfaceView 1080p smoothness;
-    // selecting any HDR preset automatically activates TextureView + GPU RenderEffect)
-    var hdrPreset by remember { mutableStateOf(HdrColorPreset.ORIGINAL) }
+    // GPU HDR Color Enhancement State (Default: Facial & Character Clarity)
+    var hdrPreset by remember { mutableStateOf(HdrColorPreset.FACE_CLARITY) }
 
     // Video Zoom Mode State
     var zoomMode by remember { mutableStateOf(VideoZoomMode.FIT) }
@@ -556,6 +551,7 @@ fun PlayerScreen(
     var streamDisableForcedMime by remember { mutableStateOf<Set<String>>(emptySet()) }
     var streamForceSoftwareDecoder by remember { mutableStateOf<Set<String>>(emptySet()) }
     var serverReloadRetryDone by remember { mutableStateOf(false) }
+    var serverDirectWebAttempt by remember { mutableStateOf(false) }
     var directStreamRetryDone by remember { mutableStateOf(false) }
     var streamRetryNonce by remember { mutableIntStateOf(0) }
     var mainFrameFatalErrorCode by remember { mutableIntStateOf(0) }
@@ -632,17 +628,16 @@ fun PlayerScreen(
         }
     }
 
-    fun loadUrlInWebView(wv: WebView, url: String, forceIframe: Boolean = false) {
+    fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
         lastLoadedWebUrl = url
-        val baseDomain = runCatching {
-            val uri = Uri.parse(url)
-            if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}/" else null
-        }.getOrNull()
+        val baseDomain = NativeStreamSniffer.extractOrigin(url)?.let { "$it/" }
+        val effectiveDirect = useDirectMode ?: isVidzeeUrl(url)
+        serverDirectWebAttempt = effectiveDirect
 
-        // Load VidZee SPA directly on first attempt so Origin, cookies, pushState, and workers work cleanly;
-        // fallback to the iframe wrapper on retry if a specific title expects an iframe host.
-        if (isVidzeeUrl(url) && !forceIframe) {
-            val referer = baseDomain ?: "https://vidzee.site/"
+        // Default to the proven full-viewport iframe wrapper (like Vidly Pro) for all servers except VidZee SPA,
+        // and alternate Direct <-> Iframe automatically on retry for every server.
+        if (effectiveDirect) {
+            val referer = baseDomain ?: url
             wv.loadUrl(url, mapOf("Referer" to referer))
         } else if (baseDomain != null) {
             wv.loadDataWithBaseURL(
@@ -663,8 +658,6 @@ fun PlayerScreen(
             if (blankPage && !backgroundWebViewBlanked[0]) {
                 backgroundWebViewBlanked[0] = true
                 lastLoadedWebUrl = null
-                // Briefly resume timers so Chromium actually tears down cross-origin iframe decoders/JS loops
-                wv.resumeTimers()
                 wv.stopLoading()
                 wv.loadUrl("about:blank")
                 wv.clearHistory()
@@ -864,7 +857,7 @@ fun PlayerScreen(
             sniffedStream = null
             webViewInstance?.let { wv ->
                 resumeBackgroundWebView(wv)
-                loadUrlInWebView(wv, activeUrl)
+                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
             }
             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
             return true
@@ -1032,7 +1025,7 @@ fun PlayerScreen(
                             stageElapsedMs = 0L
                             webViewInstance?.let { wv ->
                                 resumeBackgroundWebView(wv)
-                                loadUrlInWebView(wv, activeUrl, forceIframe = isVidzeeUrl(activeUrl))
+                                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
                             }
                             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
                             continue
@@ -1198,14 +1191,12 @@ fun PlayerScreen(
                     }
                 }
             }
-            val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 6)
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
                 .setConstantBitrateSeekingAlwaysEnabled(true)
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-                .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
             // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
             // Media3's built-in fallback seamlessly selects the next supported codec when needed.
@@ -1218,13 +1209,13 @@ fun PlayerScreen(
                 audioProcessor = audioCaptureProcessor
             )
 
-            // Balanced Auto ABR for smooth 1080p: confirm sustained bandwidth before stepping up,
-            // drop promptly on slow servers, and keep headroom for VBR bitrate spikes.
+            // Quality Auto ABR: start fast on any server, ramp up quickly to HD/FHD/4K when bandwidth allows,
+            // and step down promptly to avoid buffering stalls.
             val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 12_000,
-                /* maxDurationForQualityDecreaseMs = */ 10_000,
-                /* minDurationToRetainAfterDiscardMs = */ 25_000,
-                /* bandwidthFraction = */ 0.68f
+                /* minDurationForQualityIncreaseMs = */ 6_000,
+                /* maxDurationForQualityDecreaseMs = */ 15_000,
+                /* minDurationToRetainAfterDiscardMs = */ 15_000,
+                /* bandwidthFraction = */ 0.75f
             )
             val trackSelector = DefaultTrackSelector(context, adaptiveSelectionFactory).apply {
                 setParameters(
@@ -1245,20 +1236,15 @@ fun PlayerScreen(
                 )
             }
 
-            // Adapt 1080p buffer to real device RAM so normal TV boxes stay deeply cushioned without stalling
-            // while low-RAM TV sticks avoid GC pauses / OOM pressure.
-            val isLowRam = runCatching {
-                (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
-            }.getOrDefault(false)
+            // Fast startup buffer (1.5s first frame) with generous steady-state buffer to eliminate stutters
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isLowRam) 25_000 else 40_000,
-                    /* maxBufferMs = */ if (isLowRam) 50_000 else 80_000,
-                    /* bufferForPlaybackMs = */ if (isLowRam) 2_500 else 3_000,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRam) 5_000 else 6_000
+                    /* minBufferMs = */ 20_000,
+                    /* maxBufferMs = */ 50_000,
+                    /* bufferForPlaybackMs = */ 1_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ 3_500
                 )
-                .setTargetBufferBytes(if (isLowRam) 48 * 1024 * 1024 else 96 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(10_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
 
@@ -1326,7 +1312,7 @@ fun PlayerScreen(
                     if (format.height > 0 && format.height != activeVideoHeight) {
                         activeVideoHeight = format.height
                     }
-                    if (format.bitrate > 0 && kotlin.math.abs(format.bitrate - activeVideoBitrateBps) >= 100_000) {
+                    if (format.bitrate > 0) {
                         activeVideoBitrateBps = format.bitrate
                     }
                 }
@@ -1824,17 +1810,7 @@ fun PlayerScreen(
                 }
             })
 
-            val mediaItem = mediaItemBuilder.build()
-            val effectiveMime = if (stream.streamUrl !in streamDisableForcedMime) stream.mimeType else null
-            if (effectiveMime == MimeTypes.APPLICATION_M3U8) {
-                val hlsSource = HlsMediaSource.Factory(dataSourceFactory)
-                    .setAllowChunklessPreparation(true)
-                    .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                    .createMediaSource(mediaItem)
-                player.setMediaSource(hlsSource)
-            } else {
-                player.setMediaItem(mediaItem)
-            }
+            player.setMediaItem(mediaItemBuilder.build())
             player.playWhenReady = true
             player.prepare()
             exoPlayerInstance = player
@@ -1842,17 +1818,6 @@ fun PlayerScreen(
         } else if (!preferBuiltInPlayer) {
             preferBuiltInPlayer = true
             webFallbackRevealed = false
-        }
-    }
-
-    // Fully unload the hidden embed WebView once ExoPlayer has played steadily past the master.m3u8 upgrade window
-    // so background cross-origin iframes free CPU, RAM, bandwidth, and hardware decoder resources for smooth 1080p.
-    LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl) {
-        if (isUsingNativePlayer && nativePlaybackStarted) {
-            delay(10_500L)
-            if (isUsingNativePlayer && nativePlaybackStarted && !backgroundWebViewBlanked[0]) {
-                pauseBackgroundWebView(webViewInstance, blankPage = true)
-            }
         }
     }
 
@@ -2634,14 +2599,10 @@ fun PlayerScreen(
 
     LaunchedEffect(pendingSmartSync, smartSyncStartedAtMs) {
         if (!pendingSmartSync) {
-            audioCaptureProcessor.captureEnabled = false
             isAiSyncing = false
             return@LaunchedEffect
         }
-        audioCaptureProcessor.clear()
-        audioCaptureProcessor.captureEnabled = true
-        try {
-            val deadlineMs = smartSyncStartedAtMs + 45_000L
+        val deadlineMs = smartSyncStartedAtMs + 45_000L
         var lastTextSignature = ""
         var lastAudioAttemptAtMs = 0L
         var lastAudioEndPosMs = -1L
@@ -2738,9 +2699,6 @@ fun PlayerScreen(
             pendingSmartSync = false
             isAiSyncing = false
             triggerHudBanner("⚠️ $lastFailureNote")
-        }
-        } finally {
-            audioCaptureProcessor.captureEnabled = false
         }
     }
 
@@ -2977,7 +2935,7 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses full-viewport iframe wrapper like Vidly Pro with Direct/Iframe retry for all servers)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -3210,19 +3168,30 @@ fun PlayerScreen(
                                         });
                                     }
 
-                                    function reportIfMediaUrl(raw) {
+                                    function reportIfMediaUrl(raw, baseWin) {
                                         try {
                                             if (!raw || typeof raw !== 'string') return;
-                                            if (raw.indexOf('http://') !== 0 && raw.indexOf('https://') !== 0) return;
-                                            var lower = raw.toLowerCase();
+                                            var trimmed = raw.trim();
+                                            if (!trimmed) return;
+                                            var resolved = trimmed;
+                                            if (trimmed.indexOf('http://') !== 0 && trimmed.indexOf('https://') !== 0) {
+                                                var baseHref = (baseWin && baseWin.location && baseWin.location.href) ? baseWin.location.href : window.location.href;
+                                                if (!baseHref || baseHref.indexOf('http') !== 0) return;
+                                                resolved = new URL(trimmed, baseHref).href;
+                                            }
+                                            if (resolved.indexOf('http://') !== 0 && resolved.indexOf('https://') !== 0) return;
+                                            var lower = resolved.toLowerCase();
                                             if (lower.indexOf('.m3u8') !== -1 ||
                                                 lower.indexOf('.mpd') !== -1 ||
                                                 lower.indexOf('.mp4') !== -1 ||
+                                                lower.indexOf('.mkv') !== -1 ||
+                                                lower.indexOf('.webm') !== -1 ||
                                                 lower.indexOf('/master.txt') !== -1 ||
                                                 lower.indexOf('format=hls') !== -1 ||
+                                                lower.indexOf('mime=video') !== -1 ||
                                                 lower.indexOf('/playlist') !== -1
                                             ) {
-                                                AndroidPlayerBridge.reportStreamUrl(raw);
+                                                AndroidPlayerBridge.reportStreamUrl(resolved);
                                             }
                                         } catch (_) {}
                                     }
@@ -3236,7 +3205,7 @@ fun PlayerScreen(
                                                 win.fetch = function(input) {
                                                     try {
                                                         var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                                                        reportIfMediaUrl(u);
+                                                        reportIfMediaUrl(u, win);
                                                     } catch (_) {}
                                                     return origFetch.apply(this, arguments);
                                                 };
@@ -3245,7 +3214,7 @@ fun PlayerScreen(
                                                 var origOpen = win.XMLHttpRequest.prototype.open;
                                                 win.XMLHttpRequest.prototype.open = function(method, url) {
                                                     try {
-                                                        reportIfMediaUrl(typeof url === 'string' ? url : String(url || ''));
+                                                        reportIfMediaUrl(typeof url === 'string' ? url : String(url || ''), win);
                                                     } catch (_) {}
                                                     return origOpen.apply(this, arguments);
                                                 };
@@ -3253,7 +3222,18 @@ fun PlayerScreen(
                                         } catch (_) {}
                                     }
 
+                                    function ensureFullSizeVideoCss(doc) {
+                                        try {
+                                            if (!doc || !doc.head || doc.getElementById('__cinema_fullsize_css')) return;
+                                            var st = doc.createElement('style');
+                                            st.id = '__cinema_fullsize_css';
+                                            st.textContent = 'video{width:100%!important;height:100%!important;max-width:100vw!important;max-height:100vh!important;object-fit:contain!important;}';
+                                            doc.head.appendChild(st);
+                                        } catch (_) {}
+                                    }
+
                                     hookNetworkInDoc(window);
+                                    ensureFullSizeVideoCss(document);
 
                                     function findAnyVideo(doc) {
                                         if (!doc) return null;
@@ -3276,20 +3256,23 @@ fun PlayerScreen(
                                             if (window.__cinemaNativeActive) return;
                                             var v = findAnyVideo(document);
                                             if (v && !isNaN(v.currentTime)) {
+                                                var vWin = (v.ownerDocument && v.ownerDocument.defaultView) ? v.ownerDocument.defaultView : window;
                                                 AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
-                                                reportIfMediaUrl(v.currentSrc || v.src || '');
+                                                reportIfMediaUrl(v.currentSrc || v.src || '', vWin);
                                             }
                                         }, 450);
                                     }
 
                                     function nudgeDoc(doc) {
                                         if (!doc || window.__cinemaNativeActive) return;
+                                        ensureFullSizeVideoCss(doc);
+                                        var dWin = doc.defaultView || window;
                                         var hasPlayingVideo = false;
                                         doc.querySelectorAll('video').forEach(function(v) {
                                             try {
-                                                reportIfMediaUrl(v.currentSrc || v.src || '');
+                                                reportIfMediaUrl(v.currentSrc || v.src || '', dWin);
                                                 v.querySelectorAll('source').forEach(function(s) {
-                                                    reportIfMediaUrl(s.src || '');
+                                                    reportIfMediaUrl(s.src || '', dWin);
                                                 });
                                                 v.setAttribute('autoplay', 'autoplay');
                                                 v.setAttribute('playsinline', '');
@@ -3307,8 +3290,10 @@ fun PlayerScreen(
                                         });
                                         if (hasPlayingVideo) return;
                                         var playSelectors = [
-                                            '.play-btn', '.jw-display-icon-container',
-                                            '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
+                                            '.play-btn', '.jw-display-icon-container', '.jw-icon-playback',
+                                            '[aria-label*="Play" i]', '[aria-label*="تشغيل"]',
+                                            'div[role="button"][aria-label*="play" i]',
+                                            'button[class*="play" i]', '[data-testid*="play" i]',
                                             'button.vjs-big-play-button', '#play-button',
                                             '.plyr__control--overlaid', '[data-plyr="play"]',
                                             '.center-play', '.vjs-play-control'
@@ -3353,36 +3338,25 @@ fun PlayerScreen(
 
                             if (lowerUrl.startsWith("intent:") || lowerUrl.startsWith("market:") ||
                                 lowerUrl.startsWith("play.google.com") || lowerUrl.startsWith("tg:") ||
-                                lowerUrl.startsWith("whatsapp:")
+                                lowerUrl.startsWith("whatsapp:") || lowerUrl.startsWith("javascript:") ||
+                                lowerUrl.startsWith("file:")
                             ) {
                                 return true
                             }
 
                             val blockedAdPatterns = listOf(
                                 "doubleclick", "googlesyndication", "googleadservices", "adservice",
-                                "popads", "popcash", "propellerads", "adserver", "histats",
-                                "yandex", "mc.yandex", "adsterra", "monetag", "exoclick", "juicyads"
+                                "popads", "popcash", "popunder", "propellerads", "propeller",
+                                "adserver", "histats", "yandex", "mc.yandex", "adsterra", "monetag",
+                                "exoclick", "juicyads", "adnxs", "taboola", "outbrain", "mgid",
+                                "bidvertiser", "clickadu"
                             )
                             if (blockedAdPatterns.any { host.contains(it) || lowerUrl.contains(it) }) {
                                 return true
                             }
 
-                            if (!request.isForMainFrame) {
-                                return false
-                            }
-
-                            val allowedPatterns = listOf(
-                                "vidlink", "vidfast", "vidrock",
-                                "vidzee", "vidy", "vidup",
-                                "vidqueen", "vidly", "movenerds", "cineruv", "cinezo",
-                                "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
-                                "hls", "m3u8", "mp4",
-                                "stream", "cdn", "themoviedb", "tmdb", "embed", "google"
-                            )
-                            val isAllowed = allowedPatterns.any { host.contains(it) } ||
-                                lowerUrl.contains(".m3u8") || lowerUrl.contains(".mp4")
-
-                            return !isAllowed
+                            // Allow legitimate http/https main-frame and mirror/player redirects; popups are blocked by setSupportMultipleWindows(false)
+                            return !(lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://"))
                         }
                     }
 
@@ -3405,70 +3379,48 @@ fun PlayerScreen(
             }
         )
 
-        // 2. BUILT-IN NATIVE VIDEO PLAYER:
-        // Zero-copy SurfaceView hardware overlay when ORIGINAL (maximum 1080p/4K smoothness);
-        // automatically switches to TextureView + GPU RenderEffect when an HDR enhancement preset is active.
+        // 2. BUILT-IN NATIVE VIDEO PLAYER (Media3 ExoPlayer with TextureView + GPU HDR)
         if (isUsingNativePlayer) {
-            val useSurfaceView = hdrPreset == HdrColorPreset.ORIGINAL
-            key(useSurfaceView) {
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clipToBounds()
-                        .testTag("native_exoplayer_view"),
-                    factory = { ctx ->
-                        val tempParent = android.widget.FrameLayout(ctx)
-                        val layoutRes = if (useSurfaceView) {
-                            R.layout.exo_surface_player_view
-                        } else {
-                            R.layout.exo_texture_player_view
-                        }
-                        val inflated = LayoutInflater.from(ctx)
-                            .inflate(layoutRes, tempParent, false) as PlayerView
-                        inflated.apply {
-                            layoutParams = ViewGroup.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                            player = exoPlayerInstance
-                            subtitleView?.visibility = View.GONE
-                            keepScreenOn = true
-                            isFocusable = false
-                            isFocusableInTouchMode = false
-                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                            if (!useSurfaceView) {
-                                val targetSurface = videoSurfaceView ?: this
-                                HdrColorEngine.applyToView(targetSurface, hdrPreset)
-                            }
-                            applyZoomToPlayerView(this, zoomMode)
-                            tag = Pair(hdrPreset, zoomMode)
-                            nativePlayerView = this
-                        }
-                    },
-                    update = { pv ->
-                        if (pv.player !== exoPlayerInstance) {
-                            pv.player = exoPlayerInstance
-                        }
-                        val currentTag = Pair(hdrPreset, zoomMode)
-                        if (pv.tag != currentTag) {
-                            if (!useSurfaceView) {
-                                val targetSurface = pv.videoSurfaceView ?: pv
-                                HdrColorEngine.applyToView(targetSurface, hdrPreset)
-                            }
-                            applyZoomToPlayerView(pv, zoomMode)
-                            pv.tag = currentTag
-                        }
-                    },
-                    onRelease = { pv ->
-                        if (pv.player === exoPlayerInstance) {
-                            pv.player = null
-                        }
-                        if (nativePlayerView === pv) {
-                            nativePlayerView = null
-                        }
+            AndroidView(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clipToBounds()
+                    .testTag("native_exoplayer_view"),
+                factory = { ctx ->
+                    val tempParent = android.widget.FrameLayout(ctx)
+                    val inflated = LayoutInflater.from(ctx)
+                        .inflate(R.layout.exo_texture_player_view, tempParent, false) as PlayerView
+                    inflated.apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        player = exoPlayerInstance
+                        subtitleView?.visibility = View.GONE
+                        keepScreenOn = true
+                        isFocusable = false
+                        isFocusableInTouchMode = false
+                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                        val targetSurface = videoSurfaceView ?: this
+                        HdrColorEngine.applyToView(targetSurface, hdrPreset)
+                        applyZoomToPlayerView(this, zoomMode)
+                        tag = Pair(hdrPreset, zoomMode)
+                        nativePlayerView = this
                     }
-                )
-            }
+                },
+                update = { pv ->
+                    if (pv.player !== exoPlayerInstance) {
+                        pv.player = exoPlayerInstance
+                    }
+                    val currentTag = Pair(hdrPreset, zoomMode)
+                    if (pv.tag != currentTag) {
+                        val targetSurface = pv.videoSurfaceView ?: pv
+                        HdrColorEngine.applyToView(targetSurface, hdrPreset)
+                        applyZoomToPlayerView(pv, zoomMode)
+                        pv.tag = currentTag
+                    }
+                }
+            )
         }
 
         // Custom HTML5 Fullscreen view
@@ -3484,7 +3436,6 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .graphicsLayer {}
                 .padding(
                     start = 32.dp,
                     end = 32.dp,

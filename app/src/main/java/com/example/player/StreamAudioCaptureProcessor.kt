@@ -57,9 +57,6 @@ class StreamAudioCaptureProcessor(
     @Volatile
     private var anchorIsPlaying = false
 
-    @Volatile
-    var captureEnabled: Boolean = false
-
     fun updatePlaybackAnchor(positionMs: Long, isPlaying: Boolean) {
         anchorPosMs = positionMs.coerceAtLeast(0L)
         anchorElapsedMs = SystemClock.elapsedRealtime()
@@ -137,11 +134,9 @@ class StreamAudioCaptureProcessor(
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        if (captureEnabled) {
-            val fmt = inputFormat
-            if (fmt != AudioFormat.NOT_SET) {
-                tapPcmSamples(inputBuffer, fmt)
-            }
+        val fmt = inputFormat
+        if (fmt != AudioFormat.NOT_SET) {
+            tapPcmSamples(inputBuffer, fmt)
         }
 
         // Exact pass-through copy so playback audio is completely untouched
@@ -166,52 +161,40 @@ class StreamAudioCaptureProcessor(
 
         val step = srcRate.toDouble() / TARGET_SAMPLE_RATE.toDouble()
         val sampleTimeNow = estimateCurrentPosMs()
-        // Front L/R (and Center on 5.1) carries speech energy with lower per-buffer CPU overhead
-        val useChannels = channels.coerceAtMost(3)
-        val invChannels = 1f / useChannels.coerceAtLeast(1)
-        val isFloat = fmt.encoding == C.ENCODING_PCM_FLOAT
 
+        // Prefer front-left & front-right (or center if 5.1) for clean speech energy
         val readOrder = buffer.order()
-        val needsOrderChange = readOrder != ByteOrder.LITTLE_ENDIAN
-        if (needsOrderChange) {
-            buffer.order(ByteOrder.LITTLE_ENDIAN)
-        }
+        buffer.order(ByteOrder.LITTLE_ENDIAN)
         try {
             synchronized(lock) {
                 var pos = resampleCarry
-                var idx = writeIndex
-                var filled = filledSamples
                 while (pos < frameCount) {
                     val frameIdx = pos.toInt()
                     val frameByteOffset = startPos + frameIdx * frameSize
                     var sum = 0f
+                    val useChannels = channels.coerceAtMost(6)
                     for (ch in 0 until useChannels) {
                         val sampleOffset = frameByteOffset + ch * bytesPerSample
                         if (sampleOffset + bytesPerSample > limitPos) break
-                        val normSample = if (isFloat) {
+                        val normSample = if (fmt.encoding == C.ENCODING_PCM_FLOAT) {
                             buffer.getFloat(sampleOffset).coerceIn(-1f, 1f)
                         } else {
-                            buffer.getShort(sampleOffset) * INV_SHORT_MAX
+                            buffer.getShort(sampleOffset) / 32768f
                         }
                         sum += normSample
                     }
-                    val monoFloat = (sum * invChannels).coerceIn(-1f, 1f)
+                    val monoFloat = (sum / useChannels.coerceAtLeast(1)).coerceIn(-1f, 1f)
                     val pcm16 = (monoFloat * 32767f).toInt().coerceIn(-32768, 32767).toShort()
-                    ringBuffer[idx] = pcm16
-                    idx++
-                    if (idx == maxSamples) idx = 0
-                    if (filled < maxSamples) filled++
+                    ringBuffer[writeIndex] = pcm16
+                    writeIndex = (writeIndex + 1) % maxSamples
+                    if (filledSamples < maxSamples) filledSamples++
                     pos += step
                 }
-                writeIndex = idx
-                filledSamples = filled
                 resampleCarry = (pos - frameCount).coerceAtLeast(0.0)
                 lastWritePosMs = sampleTimeNow
             }
         } finally {
-            if (needsOrderChange) {
-                buffer.order(readOrder)
-            }
+            buffer.order(readOrder)
             buffer.position(startPos)
         }
     }
@@ -241,7 +224,6 @@ class StreamAudioCaptureProcessor(
 
     companion object {
         const val TARGET_SAMPLE_RATE = 16_000
-        private const val INV_SHORT_MAX = 1f / 32768f
 
         fun computeRms(samples: ShortArray): Double {
             if (samples.isEmpty()) return 0.0

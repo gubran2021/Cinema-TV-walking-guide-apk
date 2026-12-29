@@ -56,6 +56,8 @@ class ExampleUnitTest {
         val cinezo = links.find { it.serverId == "cinezo" }
         assertTrue(cinezo != null)
         assertTrue(cinezo?.embedUrl?.startsWith("https://player.cinezo.live/embed/movie/$tmdbId") == true)
+        assertTrue(cinezo?.embedUrl?.contains("autoplay=true") == true)
+        assertFalse(cinezo?.embedUrl?.contains("autoplay=false") == true)
     }
 
     @Test
@@ -181,6 +183,15 @@ class ExampleUnitTest {
         )
         assertEquals("https://vidzee.site/", vidzeeSniffed.referer)
         assertEquals("https://vidzee.site", vidzeeSniffed.origin)
+
+        val cinezoSniffed = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://cdn.example.com/cinezo/master.m3u8",
+            pageUrl = "https://player.cinezo.live/embed/movie/1515392?autoplay=true&poster=true&font=Roboto",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        assertEquals("https://player.cinezo.live/", cinezoSniffed.referer)
+        assertEquals("https://player.cinezo.live", cinezoSniffed.origin)
 
         assertTrue(NativeStreamSniffer.isMasterM3u8("https://cdn.example.com/hls/master.m3u8?token=xyz"))
         assertFalse(NativeStreamSniffer.isMasterM3u8("https://cdn.example.com/hls/1080p.m3u8"))

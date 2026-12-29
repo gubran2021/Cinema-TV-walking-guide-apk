@@ -226,7 +226,7 @@ object NativeStreamSniffer {
         userAgent: String
     ): SniffedStream {
         val normalizedStreamUrl = normalizeStreamUrl(streamUrl)
-        val normalizedFallbackReferer = when {
+        val normalizedFallbackReferer = extractOrigin(pageUrl)?.let { "$it/" } ?: when {
             pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
             pageUrl.contains("vidzee.wtf", ignoreCase = true) -> "https://vidzee.wtf/"
             else -> pageUrl
