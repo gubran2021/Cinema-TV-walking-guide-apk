@@ -511,5 +511,47 @@ class ExampleUnitTest {
         assertEquals(8_250L, assCues[0].endMs)
         assertEquals("مرحباً، كيف حالك؟\nبخير والحمد لله", assCues[0].text)
     }
+
+    @Test
+    fun testStreamHeaderMergingAndMimeDetection() {
+        val url = "https://cdn.example.com/stream/master.m3u8?token=abc"
+        val fromJsHook = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "  https:\\/\\/cdn.example.com\\/stream\\/master.m3u8?token=abc  ",
+            pageUrl = "https://embed.example.com/movie/123",
+            requestHeaders = null,
+            userAgent = "TV-UA"
+        )
+        assertEquals(url, fromJsHook.streamUrl)
+        assertFalse(fromJsHook.hasRealRequestHeaders)
+
+        val fromNetwork = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = url,
+            pageUrl = "https://embed.example.com/movie/123",
+            requestHeaders = mapOf(
+                "Referer" to "https://real-iframe.example.net/",
+                "Origin" to "https://real-iframe.example.net",
+                "User-Agent" to "Chrome-UA"
+            ),
+            userAgent = "TV-UA"
+        )
+        assertTrue(fromNetwork.hasRealRequestHeaders)
+
+        val merged = NativeStreamSniffer.mergeBetterStream(fromJsHook, fromNetwork)
+        assertEquals("https://real-iframe.example.net/", merged.referer)
+        assertEquals("https://real-iframe.example.net", merged.origin)
+        assertEquals("Chrome-UA", merged.userAgent)
+        assertTrue(merged.hasRealRequestHeaders)
+
+        // Do not blindly overwrite real headers with empty JS headers
+        val unchanged = NativeStreamSniffer.mergeBetterStream(merged, fromJsHook)
+        assertEquals("https://real-iframe.example.net/", unchanged.referer)
+
+        // Generic /playlist without .m3u8 or format=hls should not force HLS MIME
+        assertNull(NativeStreamSniffer.detectMimeType("https://cdn.example.com/playlist/video123"))
+        assertEquals(
+            "https://cdn.example.com:8443",
+            NativeStreamSniffer.extractOrigin("https://cdn.example.com:8443/hls/master.m3u8")
+        )
+    }
 }
 
