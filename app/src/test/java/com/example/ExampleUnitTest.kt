@@ -564,5 +564,51 @@ class ExampleUnitTest {
             NativeStreamSniffer.extractOrigin("https://cdn.example.com:8443/hls/master.m3u8")
         )
     }
+
+    @Test
+    fun testMuxed1080pStreamsAndReusableAudioProcessor() {
+        val hls1080 = "https://cdn.example.com/hls/s1080p-v1-a1.m3u8?token=xyz"
+        val mp41080 = "https://cdn.example.com/video/s1080p-v1-a1.mp4?token=xyz"
+        val master = "https://cdn.example.com/hls/master.m3u8?token=xyz"
+        val plainMp4 = "https://cdn.example.com/video/1080p.mp4"
+
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl(hls1080))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl(mp41080))
+        assertFalse(NativeStreamSniffer.isAudioOnlyUrl(hls1080))
+        assertFalse(NativeStreamSniffer.isAudioOnlyUrl(mp41080))
+        assertTrue(NativeStreamSniffer.isMuxedVideoAudioUrl(hls1080))
+        assertTrue(NativeStreamSniffer.isMuxedVideoAudioUrl(mp41080))
+        assertEquals(MimeTypes.APPLICATION_M3U8, NativeStreamSniffer.detectMimeType(hls1080))
+        assertEquals(MimeTypes.VIDEO_MP4, NativeStreamSniffer.detectMimeType(mp41080))
+
+        assertTrue(NativeStreamSniffer.streamQualityScore(master) > NativeStreamSniffer.streamQualityScore(hls1080))
+        assertTrue(NativeStreamSniffer.streamQualityScore(hls1080) > NativeStreamSniffer.streamQualityScore(mp41080))
+        assertTrue(NativeStreamSniffer.streamQualityScore(mp41080) > NativeStreamSniffer.streamQualityScore(plainMp4))
+
+        // Verify pass-through reuses the same direct ByteBuffer and skips capture when disabled
+        val processor = StreamAudioCaptureProcessor()
+        val fmt = androidx.media3.common.audio.AudioProcessor.AudioFormat(
+            48_000,
+            2,
+            androidx.media3.common.C.ENCODING_PCM_16BIT
+        )
+        processor.configure(fmt)
+        processor.captureEnabled = false
+        val pcm1 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(32) { pcm1.putShort(1234) }
+        pcm1.flip()
+        processor.queueInput(pcm1)
+        val out1 = processor.getOutput()
+        assertEquals(64, out1.remaining())
+        assertNull(processor.snapshotClip(maxDurationSec = 1, minDurationMs = 1))
+
+        val pcm2 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(32) { pcm2.putShort(5678) }
+        pcm2.flip()
+        processor.queueInput(pcm2)
+        val out2 = processor.getOutput()
+        assertTrue("Expected reusable direct ByteBuffer instance", out1 === out2)
+        assertEquals(64, out2.remaining())
+    }
 }
 
