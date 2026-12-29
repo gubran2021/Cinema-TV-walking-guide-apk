@@ -457,4 +457,59 @@ class ExampleUnitTest {
         )
         assertNull(invalidOffset)
     }
+
+    @Test
+    fun testOnlineSubtitleNormalizationArchiveDecodingAndAssParsing() {
+        // URL normalization and mirror candidates
+        assertEquals(
+            "https://dl.opensubtitles.org/en/download/src-api/filead/1956456432.gz",
+            SubtitleManager.normalizeSubtitleUrl("http://dl.opensubtitles.org/en/download/src-api/filead/1956456432.gz")
+        )
+        assertEquals(
+            "https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1234567",
+            SubtitleManager.normalizeSubtitleUrl("//subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1234567")
+        )
+        val candidates = SubtitleManager.buildDownloadCandidateUrls(
+            rawUrl = "http://dl.opensubtitles.org/en/download/src-api/vrf-abc/filead/1956456432.gz",
+            trackId = "1956456432"
+        )
+        assertTrue(candidates.any { it.startsWith("https://dl.opensubtitles.org/") })
+        assertTrue(candidates.any { it.contains("subs5.strem.io") && it.endsWith("/1956456432") })
+
+        // HTML error detection vs valid subtitle
+        assertTrue(SubtitleManager.isLikelyHtmlError("<!DOCTYPE html><html><title>403 Forbidden</title></html>"))
+        assertFalse(SubtitleManager.isLikelyHtmlError("1\n00:00:01,000 --> 00:00:03,000\nمرحباً"))
+
+        // ZIP archive containing UTF-16 LE Arabic SRT
+        val srtText = "1\n0:01:02,5 --> 0:01:04,25\nمرحباً بكم في الفيلم\n\n"
+        val utf16LeWithBom = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + srtText.toByteArray(Charsets.UTF_16LE)
+        val baos = java.io.ByteArrayOutputStream()
+        java.util.zip.ZipOutputStream(baos).use { zos ->
+            zos.putNextEntry(java.util.zip.ZipEntry("movie.nfo"))
+            zos.write("ignored info".toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+            zos.putNextEntry(java.util.zip.ZipEntry("arabic.srt"))
+            zos.write(utf16LeWithBom)
+            zos.closeEntry()
+        }
+        val decoded = SubtitleManager.decodeSubtitleBytes(baos.toByteArray(), encodingHint = "CP1256")
+        val srtCues = SubtitleParser.parseSrtOrVtt(decoded)
+        assertEquals(1, srtCues.size)
+        assertEquals(62_500L, srtCues[0].startMs)
+        assertEquals(64_250L, srtCues[0].endMs)
+        assertEquals("مرحباً بكم في الفيلم", srtCues[0].text)
+
+        // ASS/SSA fallback parsing with commas and override tags
+        val assContent = """
+            [Events]
+            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            Dialogue: 0,0:00:05.50,0:00:08.25,Default,,0,0,0,,{\i1}مرحباً، كيف حالك؟\Nبخير والحمد لله
+        """.trimIndent()
+        val assCues = SubtitleParser.parseSrtOrVtt(assContent)
+        assertEquals(1, assCues.size)
+        assertEquals(5_500L, assCues[0].startMs)
+        assertEquals(8_250L, assCues[0].endMs)
+        assertEquals("مرحباً، كيف حالك؟\nبخير والحمد لله", assCues[0].text)
+    }
 }
+

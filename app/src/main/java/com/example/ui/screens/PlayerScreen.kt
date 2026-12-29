@@ -1687,7 +1687,6 @@ fun PlayerScreen(
     // Poll ExoPlayer with zero unnecessary full-screen recompositions while controls are hidden
     LaunchedEffect(isUsingNativePlayer, exoPlayerInstance, season, episode, currentServer.id) {
         var lastEmittedPosMs = -1L
-        var lastCueText: String? = null
         while (isUsingNativePlayer && exoPlayerInstance != null) {
             val player = exoPlayerInstance
             if (player != null) {
@@ -1705,9 +1704,8 @@ fun PlayerScreen(
                 } else {
                     null
                 }
-                if (activeCueText != lastCueText) {
+                if (activeCueText != activeOnlineCueText) {
                     activeOnlineCueText = activeCueText
-                    lastCueText = activeCueText
                 }
                 val activeSeekTarget = pendingSeekTargetMs
                 val seekAgeMs = if (activeSeekTarget != null) SystemClock.elapsedRealtime() - pendingSeekSetAtMs else Long.MAX_VALUE
@@ -2188,6 +2186,7 @@ fun PlayerScreen(
         }
         if (currentSelected?.isEmbeddedStream != true) {
             subtitleCues = emptyList()
+            activeOnlineCueText = null
         }
         val positionProvider = {
             (exoPlayerInstance?.currentPosition ?: playbackPosMs).coerceAtLeast(initialPositionMs)
@@ -2243,6 +2242,9 @@ fun PlayerScreen(
                 is SubtitleLoadState.Unavailable -> {
                     if (!embeddedPriorityActive && !subtitlesAutoDisabledForArabicAudio) {
                         subtitleStatusLabel = state.reason
+                        if (currentSelected != null && !currentSelected.isEmbeddedStream) {
+                            triggerHudBanner("⚠️ ${state.reason}")
+                        }
                     }
                 }
             }
@@ -2424,7 +2426,11 @@ fun PlayerScreen(
     ) {
         if (!subtitlesEnabled) return@remember null
         val rawEmbedded = embeddedCueRawText
+        val currentTrack = selectedSubtitleTrack
+        val isExplicitOnlineTrack = currentTrack != null && !currentTrack.isEmbeddedStream
         when {
+            isExplicitOnlineTrack ->
+                activeSubtitleText?.takeIf { it.isNotBlank() }
             embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null ->
                 rawEmbedded?.takeIf { it.isNotBlank() && subtitleManager.containsArabicLetters(it) }
                     ?: activeSubtitleText?.takeIf { it.isNotBlank() }
@@ -4305,9 +4311,21 @@ fun PlayerScreen(
                                     subtitlesEnabled = true
                                     embeddedSubtitlesEnabled = false
                                     selectedEmbeddedSubtitleTrackId = null
+                                    embeddedCueRawText = null
+                                    activeOnlineCueText = null
+                                    liveAiArabicText = null
+                                    liveAiError = null
                                     userForcedAiTranslation = false
                                     isSmartSyncActive = false
                                     pendingSmartSync = false
+                                    val selector = exoPlayerInstance?.trackSelector as? DefaultTrackSelector
+                                    if (selector != null) {
+                                        selector.setParameters(
+                                            selector.buildUponParameters()
+                                                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                                        )
+                                    }
                                     skipNextTrackReloadKey = "${result.track.id}|${result.track.url}"
                                     selectedSubtitleTrack = result.track
                                     availableSubtitleTracks = availableSubtitleTracks.map { item ->
@@ -4371,13 +4389,34 @@ fun PlayerScreen(
                             triggerHudBanner("💬 ترجمة عربية ذكية AI متزامنة مع الصوت")
                         }
                     } else {
+                        val isSameTrack = selectedSubtitleTrack?.url == track.url &&
+                            selectedSubtitleTrack?.id == track.id
                         userSelectedOnlineSubtitleThisStream = true
                         userManuallyEnabledSubsThisStream = true
                         subtitlesAutoDisabledForArabicAudio = false
                         subtitlesEnabled = true
                         embeddedSubtitlesEnabled = false
                         selectedEmbeddedSubtitleTrackId = null
+                        embeddedCueRawText = null
+                        activeOnlineCueText = null
+                        liveAiArabicText = null
+                        liveAiError = null
+                        subtitleOffsetMs = 0L
+                        pendingSmartSync = false
+                        isSmartSyncActive = false
+                        userForcedAiTranslation = false
+                        val selector = exoPlayerInstance?.trackSelector as? DefaultTrackSelector
+                        if (selector != null) {
+                            selector.setParameters(
+                                selector.buildUponParameters()
+                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                            )
+                        }
                         selectedSubtitleTrack = track
+                        if (isSameTrack) {
+                            subtitleReloadTrigger++
+                        }
                         triggerHudBanner("💬 جاري تحميل الترجمة: ${track.fileName.ifBlank { "عربي أونلاين" }}")
                     }
                 },
