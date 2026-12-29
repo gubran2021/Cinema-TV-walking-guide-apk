@@ -145,7 +145,6 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -493,7 +492,6 @@ fun PlayerScreen(
             .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
-            .followSslRedirects(true)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
@@ -540,9 +538,6 @@ fun PlayerScreen(
     var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
     var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
     var failedStreamUrlsForServer by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var streamHeaderFallbackLevel by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var streamDisableForcedMime by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var streamForceSoftwareDecoder by remember { mutableStateOf<Set<String>>(emptySet()) }
     var serverReloadRetryDone by remember { mutableStateOf(false) }
     var directStreamRetryDone by remember { mutableStateOf(false) }
     var streamRetryNonce by remember { mutableIntStateOf(0) }
@@ -699,54 +694,10 @@ fun PlayerScreen(
 
     fun resetServerVerificationState() {
         failedStreamUrlsForServer = emptySet()
-        streamHeaderFallbackLevel = emptyMap()
-        streamDisableForcedMime = emptySet()
-        streamForceSoftwareDecoder = emptySet()
         serverReloadRetryDone = false
         directStreamRetryDone = false
         mainFrameFatalErrorCode = 0
         mainFrameFatalErrorUrl = null
-    }
-
-    fun registerCapturedStream(captured: SniffedStream) {
-        val existingIdx = discoveredStreams.indexOfFirst { it.streamUrl == captured.streamUrl }
-        var upgradedStream: SniffedStream? = null
-        if (existingIdx >= 0) {
-            val existing = discoveredStreams[existingIdx]
-            val merged = NativeStreamSniffer.mergeBetterStream(existing, captured)
-            if (merged !== existing) {
-                discoveredStreams = discoveredStreams.toMutableList().apply { set(existingIdx, merged) }
-                upgradedStream = merged
-            }
-        } else {
-            discoveredStreams = (discoveredStreams + captured)
-                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
-                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
-                .take(20)
-        }
-        if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
-            val latest = sniffedStream
-            // Upgrade the active sniffed URL in place if real request headers arrived before playback started
-            if (upgradedStream != null && latest?.streamUrl == upgradedStream.streamUrl && !nativePlaybackStarted) {
-                sniffedStream = upgradedStream
-                return
-            }
-            val isMasterUpgrade = latest != null &&
-                NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
-                !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
-            val canUpgradeToMaster = isMasterUpgrade &&
-                (!nativePlaybackStarted || playbackPosMs < 10_000L)
-            if (latest == null ||
-                canUpgradeToMaster ||
-                (!nativePlaybackStarted && !isUsingNativePlayer &&
-                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
-            ) {
-                if (canUpgradeToMaster && nativePlaybackStarted) {
-                    nativePlaybackStarted = false
-                }
-                sniffedStream = upgradedStream ?: captured
-            }
-        }
     }
 
     fun tryAdvanceToNextServerConfirmed(bannerPrefix: String): Boolean {
@@ -1132,56 +1083,29 @@ fun PlayerScreen(
             // Release previous player and build fresh ExoPlayer reusing shared OkHttp connection pool
             exoPlayerInstance?.release()
 
-            val headerFallbackLevel = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
-            val streamOrigin = NativeStreamSniffer.extractOrigin(stream.streamUrl)
-            val cookieHeader = if (headerFallbackLevel == 0) {
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    val refererHost = runCatching { Uri.parse(stream.referer).host?.lowercase() }.getOrNull()
-                    val streamHost = runCatching { Uri.parse(stream.streamUrl).host?.lowercase() }.getOrNull()
-                    val cookieSources = if (!streamHost.isNullOrBlank() && streamHost == refererHost) {
-                        listOf(stream.streamUrl, stream.referer)
-                    } else {
-                        listOf(stream.streamUrl)
-                    }
-                    cookieSources
-                        .distinct()
-                        .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
-                        .flatMap { it.split(';').map(String::trim) }
-                        .filter { it.contains('=') }
-                        .distinctBy { it.substringBefore('=').trim().lowercase() }
-                        .joinToString("; ")
-                        .takeIf { it.isNotBlank() }
-                }.getOrNull()
-            } else {
-                null
-            }
+            val cookieHeader = runCatching {
+                val cm = CookieManager.getInstance()
+                listOf(stream.streamUrl, stream.referer, activeUrl)
+                    .distinct()
+                    .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
+                    .flatMap { it.split(';').map(String::trim) }
+                    .filter { it.contains('=') }
+                    .distinctBy { it.substringBefore('=').trim().lowercase() }
+                    .joinToString("; ")
+                    .takeIf { it.isNotBlank() }
+            }.getOrNull()
 
             val headers = buildMap {
+                put("Referer", stream.referer)
+                put("User-Agent", stream.userAgent)
                 put("Accept", "*/*")
                 // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
                 put("Accept-Encoding", "identity")
-                when (headerFallbackLevel) {
-                    0 -> {
-                        put("Referer", stream.referer)
-                        put("User-Agent", stream.userAgent)
-                        if (!stream.origin.isNullOrBlank()) {
-                            put("Origin", stream.origin)
-                        }
-                        if (!cookieHeader.isNullOrBlank()) {
-                            put("Cookie", cookieHeader)
-                        }
-                    }
-                    1 -> {
-                        put("User-Agent", STANDARD_CHROME_UA)
-                        if (!streamOrigin.isNullOrBlank()) {
-                            put("Referer", "$streamOrigin/")
-                            put("Origin", streamOrigin)
-                        }
-                    }
-                    else -> {
-                        put("User-Agent", STANDARD_CHROME_UA)
-                    }
+                if (!stream.origin.isNullOrBlank()) {
+                    put("Origin", stream.origin)
+                }
+                if (!cookieHeader.isNullOrBlank()) {
+                    put("Cookie", cookieHeader)
                 }
             }
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
@@ -1193,12 +1117,11 @@ fun PlayerScreen(
 
             // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
             // Media3's built-in fallback seamlessly selects the next supported codec when needed.
-            val forceSoftware = hwAccelMode.preferSoftwareCodec || stream.streamUrl in streamForceSoftwareDecoder
             val renderersFactory = mediaCodecDecoder.createRenderersFactory(
                 context = context,
                 extensionMode = hwAccelMode.extensionMode,
-                preferSoftware = forceSoftware,
-                preferAdaptiveHardware = !forceSoftware,
+                preferSoftware = hwAccelMode.preferSoftwareCodec,
+                preferAdaptiveHardware = !hwAccelMode.preferSoftwareCodec,
                 audioProcessor = audioCaptureProcessor
             )
 
@@ -1312,7 +1235,7 @@ fun PlayerScreen(
             })
 
             val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
-            if (stream.streamUrl !in streamDisableForcedMime && !stream.mimeType.isNullOrBlank()) {
+            if (!stream.mimeType.isNullOrBlank()) {
                 mediaItemBuilder.setMimeType(stream.mimeType)
             }
 
@@ -1537,7 +1460,7 @@ fun PlayerScreen(
 
                     // Guard against audio-only streams: only reject when there is NO video track group at all
                     // (HLS/DASH streams can briefly report a video group before width/height/bitrate metadata parses)
-                    if (player.playbackState == Player.STATE_READY && !hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
+                    if (!hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
                         val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
                         if (!failedUrl.isNullOrBlank()) {
                             failedStreamUrlsForServer = failedStreamUrlsForServer + failedUrl
@@ -1732,72 +1655,9 @@ fun PlayerScreen(
                     pendingSeekTargetMs = null
                     pendingSeekRetried = false
 
-                    val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
-                    if (!failedUrl.isNullOrBlank()) {
-                        // Find underlying HTTP status code if present
-                        var cause: Throwable? = error.cause
-                        var httpStatusCode: Int? = null
-                        var depth = 0
-                        while (cause != null && depth < 6) {
-                            if (cause is HttpDataSource.InvalidResponseCodeException) {
-                                httpStatusCode = cause.responseCode
-                                break
-                            }
-                            cause = cause.cause
-                            depth++
-                        }
-
-                        // 1. Retry with relaxed/minimal headers when CDN rejects Referer/Origin/UA/Cookie
-                        val currentHeaderLevel = streamHeaderFallbackLevel[failedUrl] ?: 0
-                        val isHeaderSensitiveError = httpStatusCode in setOf(400, 401, 403, 406, 412, 415) ||
-                            code == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
-                        if (isHeaderSensitiveError && currentHeaderLevel < 2) {
-                            streamHeaderFallbackLevel = streamHeaderFallbackLevel + (failedUrl to (currentHeaderLevel + 1))
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة تشغيل الرابط بترويسة بديلة...")
-                            return
-                        }
-
-                        // 2. Retry without forced MIME type when container/manifest doesn't match URL extension
-                        val isParsingError = code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                            code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
-                            code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
-                            code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
-                        if (isParsingError &&
-                            failedUrl !in streamDisableForcedMime &&
-                            !sniffedStream?.mimeType.isNullOrBlank()
-                        ) {
-                            streamDisableForcedMime = streamDisableForcedMime + failedUrl
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة فحص صيغة رابط البث...")
-                            return
-                        }
-
-                        // 3. Retry with software decoder when HW codec rejects stream profile/level
-                        val isDecoderError = code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                            code == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-                            code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
-                            code == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
-                        if (isDecoderError &&
-                            !hwAccelMode.preferSoftwareCodec &&
-                            failedUrl !in streamForceSoftwareDecoder
-                        ) {
-                            streamForceSoftwareDecoder = streamForceSoftwareDecoder + failedUrl
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة تشغيل الرابط بترميز متوافق...")
-                            return
-                        }
-                    }
-
                     // Before abandoning the server, exhaust all untried captured streams and retry/reload once.
                     tryNextCandidateOrFailover(
-                        failedUrl = failedUrl,
+                        failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
                         confirmBannerPrefix = "⚠️ تم التأكد من عدم عمل رابط السيرفر — انتقال تلقائي إلى:"
                     )
                 }
@@ -2989,7 +2849,30 @@ fun PlayerScreen(
                                         userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                     )
                                     mainHandler.post {
-                                        registerCapturedStream(captured)
+                                        if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                            discoveredStreams = (discoveredStreams + captured)
+                                                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                                                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                                .take(20)
+                                        }
+                                        if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
+                                            val latest = sniffedStream
+                                            val isMasterUpgrade = latest != null &&
+                                                NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
+                                                !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
+                                            val canUpgradeToMaster = isMasterUpgrade &&
+                                                (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                                            if (latest == null ||
+                                                canUpgradeToMaster ||
+                                                (!nativePlaybackStarted && !isUsingNativePlayer &&
+                                                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
+                                            ) {
+                                                if (canUpgradeToMaster && nativePlaybackStarted) {
+                                                    nativePlaybackStarted = false
+                                                }
+                                                sniffedStream = captured
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3113,7 +2996,30 @@ fun PlayerScreen(
                                     userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                 )
                                 mainHandler.post {
-                                    registerCapturedStream(captured)
+                                    if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                        discoveredStreams = (discoveredStreams + captured)
+                                            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                                            .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                            .take(20)
+                                    }
+                                    if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
+                                        val latest = sniffedStream
+                                        val isMasterUpgrade = latest != null &&
+                                            NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
+                                            !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
+                                        val canUpgradeToMaster = isMasterUpgrade &&
+                                            (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                                        if (latest == null ||
+                                            canUpgradeToMaster ||
+                                            (!nativePlaybackStarted && !isUsingNativePlayer &&
+                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
+                                        ) {
+                                            if (canUpgradeToMaster && nativePlaybackStarted) {
+                                                nativePlaybackStarted = false
+                                            }
+                                            sniffedStream = captured
+                                        }
+                                    }
                                 }
                             }
                             return super.shouldInterceptRequest(view, request)
