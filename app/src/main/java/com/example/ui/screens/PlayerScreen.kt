@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -93,6 +94,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -517,8 +519,9 @@ fun PlayerScreen(
     // Web Mode TV State
     var webModeTv by remember { mutableStateOf(true) }
 
-    // GPU HDR Color Enhancement State (Default: Facial & Character Clarity)
-    var hdrPreset by remember { mutableStateOf(HdrColorPreset.FACE_CLARITY) }
+    // GPU HDR Color Enhancement State (Default: ORIGINAL for zero-copy SurfaceView 1080p smoothness;
+    // selecting any HDR preset automatically activates TextureView + GPU RenderEffect)
+    var hdrPreset by remember { mutableStateOf(HdrColorPreset.ORIGINAL) }
 
     // Video Zoom Mode State
     var zoomMode by remember { mutableStateOf(VideoZoomMode.FIT) }
@@ -660,6 +663,8 @@ fun PlayerScreen(
             if (blankPage && !backgroundWebViewBlanked[0]) {
                 backgroundWebViewBlanked[0] = true
                 lastLoadedWebUrl = null
+                // Briefly resume timers so Chromium actually tears down cross-origin iframe decoders/JS loops
+                wv.resumeTimers()
                 wv.stopLoading()
                 wv.loadUrl("about:blank")
                 wv.clearHistory()
@@ -1240,16 +1245,19 @@ fun PlayerScreen(
                 )
             }
 
-            // Smooth 1080p buffer: 2.5s start cushion, 5s post-stall rebuild, 30–60s steady-state
-            // capped at 64 MB to prevent GC pauses / memory pressure on Android TV boxes.
+            // Adapt 1080p buffer to real device RAM so normal TV boxes stay deeply cushioned without stalling
+            // while low-RAM TV sticks avoid GC pauses / OOM pressure.
+            val isLowRam = runCatching {
+                (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)?.isLowRamDevice == true
+            }.getOrDefault(false)
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ 30_000,
-                    /* maxBufferMs = */ 60_000,
-                    /* bufferForPlaybackMs = */ 2_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ 5_000
+                    /* minBufferMs = */ if (isLowRam) 25_000 else 40_000,
+                    /* maxBufferMs = */ if (isLowRam) 50_000 else 80_000,
+                    /* bufferForPlaybackMs = */ if (isLowRam) 2_500 else 3_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRam) 5_000 else 6_000
                 )
-                .setTargetBufferBytes(64 * 1024 * 1024)
+                .setTargetBufferBytes(if (isLowRam) 48 * 1024 * 1024 else 96 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .setBackBuffer(10_000, /* retainBackBufferFromKeyframe = */ true)
                 .build()
@@ -1318,7 +1326,7 @@ fun PlayerScreen(
                     if (format.height > 0 && format.height != activeVideoHeight) {
                         activeVideoHeight = format.height
                     }
-                    if (format.bitrate > 0) {
+                    if (format.bitrate > 0 && kotlin.math.abs(format.bitrate - activeVideoBitrateBps) >= 100_000) {
                         activeVideoBitrateBps = format.bitrate
                     }
                 }
@@ -1841,7 +1849,7 @@ fun PlayerScreen(
     // so background cross-origin iframes free CPU, RAM, bandwidth, and hardware decoder resources for smooth 1080p.
     LaunchedEffect(isUsingNativePlayer, nativePlaybackStarted, activePlayerStreamUrl) {
         if (isUsingNativePlayer && nativePlaybackStarted) {
-            delay(12_000L)
+            delay(10_500L)
             if (isUsingNativePlayer && nativePlaybackStarted && !backgroundWebViewBlanked[0]) {
                 pauseBackgroundWebView(webViewInstance, blankPage = true)
             }
@@ -2626,10 +2634,14 @@ fun PlayerScreen(
 
     LaunchedEffect(pendingSmartSync, smartSyncStartedAtMs) {
         if (!pendingSmartSync) {
+            audioCaptureProcessor.captureEnabled = false
             isAiSyncing = false
             return@LaunchedEffect
         }
-        val deadlineMs = smartSyncStartedAtMs + 45_000L
+        audioCaptureProcessor.clear()
+        audioCaptureProcessor.captureEnabled = true
+        try {
+            val deadlineMs = smartSyncStartedAtMs + 45_000L
         var lastTextSignature = ""
         var lastAudioAttemptAtMs = 0L
         var lastAudioEndPosMs = -1L
@@ -2726,6 +2738,9 @@ fun PlayerScreen(
             pendingSmartSync = false
             isAiSyncing = false
             triggerHudBanner("⚠️ $lastFailureNote")
+        }
+        } finally {
+            audioCaptureProcessor.captureEnabled = false
         }
     }
 
@@ -3390,48 +3405,70 @@ fun PlayerScreen(
             }
         )
 
-        // 2. BUILT-IN NATIVE VIDEO PLAYER (Media3 ExoPlayer with TextureView + GPU HDR)
+        // 2. BUILT-IN NATIVE VIDEO PLAYER:
+        // Zero-copy SurfaceView hardware overlay when ORIGINAL (maximum 1080p/4K smoothness);
+        // automatically switches to TextureView + GPU RenderEffect when an HDR enhancement preset is active.
         if (isUsingNativePlayer) {
-            AndroidView(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clipToBounds()
-                    .testTag("native_exoplayer_view"),
-                factory = { ctx ->
-                    val tempParent = android.widget.FrameLayout(ctx)
-                    val inflated = LayoutInflater.from(ctx)
-                        .inflate(R.layout.exo_texture_player_view, tempParent, false) as PlayerView
-                    inflated.apply {
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                        player = exoPlayerInstance
-                        subtitleView?.visibility = View.GONE
-                        keepScreenOn = true
-                        isFocusable = false
-                        isFocusableInTouchMode = false
-                        descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
-                        val targetSurface = videoSurfaceView ?: this
-                        HdrColorEngine.applyToView(targetSurface, hdrPreset)
-                        applyZoomToPlayerView(this, zoomMode)
-                        tag = Pair(hdrPreset, zoomMode)
-                        nativePlayerView = this
+            val useSurfaceView = hdrPreset == HdrColorPreset.ORIGINAL
+            key(useSurfaceView) {
+                AndroidView(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clipToBounds()
+                        .testTag("native_exoplayer_view"),
+                    factory = { ctx ->
+                        val tempParent = android.widget.FrameLayout(ctx)
+                        val layoutRes = if (useSurfaceView) {
+                            R.layout.exo_surface_player_view
+                        } else {
+                            R.layout.exo_texture_player_view
+                        }
+                        val inflated = LayoutInflater.from(ctx)
+                            .inflate(layoutRes, tempParent, false) as PlayerView
+                        inflated.apply {
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            player = exoPlayerInstance
+                            subtitleView?.visibility = View.GONE
+                            keepScreenOn = true
+                            isFocusable = false
+                            isFocusableInTouchMode = false
+                            descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                            if (!useSurfaceView) {
+                                val targetSurface = videoSurfaceView ?: this
+                                HdrColorEngine.applyToView(targetSurface, hdrPreset)
+                            }
+                            applyZoomToPlayerView(this, zoomMode)
+                            tag = Pair(hdrPreset, zoomMode)
+                            nativePlayerView = this
+                        }
+                    },
+                    update = { pv ->
+                        if (pv.player !== exoPlayerInstance) {
+                            pv.player = exoPlayerInstance
+                        }
+                        val currentTag = Pair(hdrPreset, zoomMode)
+                        if (pv.tag != currentTag) {
+                            if (!useSurfaceView) {
+                                val targetSurface = pv.videoSurfaceView ?: pv
+                                HdrColorEngine.applyToView(targetSurface, hdrPreset)
+                            }
+                            applyZoomToPlayerView(pv, zoomMode)
+                            pv.tag = currentTag
+                        }
+                    },
+                    onRelease = { pv ->
+                        if (pv.player === exoPlayerInstance) {
+                            pv.player = null
+                        }
+                        if (nativePlayerView === pv) {
+                            nativePlayerView = null
+                        }
                     }
-                },
-                update = { pv ->
-                    if (pv.player !== exoPlayerInstance) {
-                        pv.player = exoPlayerInstance
-                    }
-                    val currentTag = Pair(hdrPreset, zoomMode)
-                    if (pv.tag != currentTag) {
-                        val targetSurface = pv.videoSurfaceView ?: pv
-                        HdrColorEngine.applyToView(targetSurface, hdrPreset)
-                        applyZoomToPlayerView(pv, zoomMode)
-                        pv.tag = currentTag
-                    }
-                }
-            )
+                )
+            }
         }
 
         // Custom HTML5 Fullscreen view
@@ -3447,6 +3484,7 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
+                .graphicsLayer {}
                 .padding(
                     start = 32.dp,
                     end = 32.dp,

@@ -57,6 +57,9 @@ class StreamAudioCaptureProcessor(
     @Volatile
     private var anchorIsPlaying = false
 
+    @Volatile
+    var captureEnabled: Boolean = false
+
     fun updatePlaybackAnchor(positionMs: Long, isPlaying: Boolean) {
         anchorPosMs = positionMs.coerceAtLeast(0L)
         anchorElapsedMs = SystemClock.elapsedRealtime()
@@ -134,9 +137,11 @@ class StreamAudioCaptureProcessor(
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val fmt = inputFormat
-        if (fmt != AudioFormat.NOT_SET) {
-            tapPcmSamples(inputBuffer, fmt)
+        if (captureEnabled) {
+            val fmt = inputFormat
+            if (fmt != AudioFormat.NOT_SET) {
+                tapPcmSamples(inputBuffer, fmt)
+            }
         }
 
         // Exact pass-through copy so playback audio is completely untouched
