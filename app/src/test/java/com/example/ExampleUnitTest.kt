@@ -682,5 +682,19 @@ class ExampleUnitTest {
         assertNull(lvl4["Cookie"])
         assertEquals(chromeUa, lvl4["User-Agent"])
     }
+
+    @Test
+    fun testExactServerDocumentUrlMatching() {
+        val tvEpisodeUrl = "https://vidly.pro/tv/94605/2/5"
+        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5", tvEpisodeUrl))
+        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/", tvEpisodeUrl))
+        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5?autoplay=true", tvEpisodeUrl))
+
+        // Sub-paths under a TV episode URL must NOT trigger document-level fatal errors
+        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/subtitles", tvEpisodeUrl))
+        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/next", tvEpisodeUrl))
+        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/6", tvEpisodeUrl))
+        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://player.cinezo.live/embed/tv/94605/2/5", tvEpisodeUrl))
+    }
 }
 

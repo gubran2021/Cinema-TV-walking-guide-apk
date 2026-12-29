@@ -232,6 +232,13 @@ private fun isVidzeeUrl(url: String): Boolean {
         url.contains("vidzee.wtf/", ignoreCase = true)
 }
 
+internal fun isExactServerDocumentUrl(requestUrl: String, activeUrl: String): Boolean {
+    if (requestUrl.isBlank() || activeUrl.isBlank()) return false
+    val reqClean = requestUrl.substringBefore('#').substringBefore('?').trimEnd('/')
+    val activeClean = activeUrl.substringBefore('#').substringBefore('?').trimEnd('/')
+    return reqClean.equals(activeClean, ignoreCase = true)
+}
+
 private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
     val safeUrl = streamUrl
         .replace("&", "&amp;")
@@ -511,8 +518,8 @@ fun PlayerScreen(
         mutableIntStateOf(startIndex)
     }
     val currentServer = orderedServers.getOrElse(serverIndex) { orderedServers.first() }
-    var season by remember { mutableIntStateOf(initialSeason) }
-    var episode by remember { mutableIntStateOf(initialEpisode) }
+    var season by remember { mutableIntStateOf(initialSeason.coerceAtLeast(1)) }
+    var episode by remember { mutableIntStateOf(initialEpisode.coerceAtLeast(1)) }
     var showServerPicker by remember { mutableStateOf(false) }
     var showExtractorInfo by remember { mutableStateOf(false) }
     var showControls by remember { mutableStateOf(true) }
@@ -695,6 +702,8 @@ fun PlayerScreen(
             currentServer.getStreamUrl(tmdbId, season, episode, isTv)
         }
     }
+    val currentActiveUrl by rememberUpdatedState(activeUrl)
+    val currentWebModeTv by rememberUpdatedState(webModeTv)
 
     fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
         lastLoadedWebUrl = url
@@ -1042,9 +1051,11 @@ fun PlayerScreen(
             discoveredStreams = listOf(direct)
         } else {
             sniffedStream = null
-            webViewInstance?.let { wv ->
-                resumeBackgroundWebView(wv)
-                loadUrlInWebView(wv, activeUrl)
+            if (lastLoadedWebUrl != activeUrl) {
+                webViewInstance?.let { wv ->
+                    resumeBackgroundWebView(wv)
+                    loadUrlInWebView(wv, activeUrl)
+                }
             }
         }
     }
@@ -1104,8 +1115,8 @@ fun PlayerScreen(
                     val hasRealWebPlayback = hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
                     if (!hasRealWebPlayback) {
                         val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
-                        if (!serverReloadRetryDone && (stageElapsedMs >= 17_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))) {
-                            // Stage 1 (17s): Reload and re-verify the current server once inside the 35s window
+                        if (!serverReloadRetryDone && (stageElapsedMs >= 17_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 8_000L))) {
+                            // Stage 1 (17s or 8s on confirmed document error): Reload and re-verify the current server once
                             serverReloadRetryDone = true
                             mainFrameFatalErrorCode = 0
                             mainFrameFatalErrorUrl = null
@@ -1121,7 +1132,7 @@ fun PlayerScreen(
                         if (serverReloadRetryDone &&
                             autoServerEnabled &&
                             customStreamUrl.isNullOrBlank() &&
-                            (stageElapsedMs >= 18_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))
+                            (stageElapsedMs >= 18_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 10_000L))
                         ) {
                             // Stage 2 (total 35s): Current server failed initial load AND full reload retry
                             val switched = tryAdvanceToNextServerConfirmed("⚠️ تم التأكد من عدم عمل السيرفر — انتقال تلقائي إلى:")
@@ -3210,9 +3221,9 @@ fun PlayerScreen(
                                 ) {
                                     val captured = NativeStreamSniffer.buildSniffedStream(
                                         streamUrl = detectedUrl,
-                                        pageUrl = lastLoadedWebUrl ?: activeUrl,
+                                        pageUrl = lastLoadedWebUrl ?: currentActiveUrl,
                                         requestHeaders = null,
-                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                        userAgent = if (currentWebModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                     )
                                     mainHandler.post {
                                         registerCapturedStream(captured)
@@ -3283,10 +3294,15 @@ fun PlayerScreen(
                             super.onReceivedError(view, request, error)
                             if (isUsingNativePlayer || hasBridgeTime || request == null || error == null) return
                             val reqUrl = request.url?.toString().orEmpty()
-                            val activeHost = runCatching { Uri.parse(activeUrl).host?.lowercase() }.getOrNull()
-                            val reqHost = request.url?.host?.lowercase()
+                            val expectedUrl = currentActiveUrl
+                            val accept = request.requestHeaders?.entries
+                                ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+                                ?.value?.lowercase().orEmpty()
+                            if (accept.contains("application/json") || accept.contains("image/") ||
+                                accept.contains("text/css") || accept.contains("javascript")
+                            ) return
                             val matchesServerDocument = request.isForMainFrame ||
-                                (!activeHost.isNullOrBlank() && reqHost == activeHost && reqUrl.startsWith(activeUrl.substringBefore('?'), ignoreCase = true))
+                                isExactServerDocumentUrl(reqUrl, expectedUrl)
                             if (!matchesServerDocument) return
                             val code = error.errorCode
                             val isFatalLinkError = code == WebViewClient.ERROR_HOST_LOOKUP ||
@@ -3296,8 +3312,13 @@ fun PlayerScreen(
                                 code == WebViewClient.ERROR_FAILED_SSL_HANDSHAKE
                             if (isFatalLinkError) {
                                 mainHandler.post {
-                                    mainFrameFatalErrorCode = code
-                                    mainFrameFatalErrorUrl = reqUrl
+                                    if (!isUsingNativePlayer && !hasBridgeTime &&
+                                        currentActiveUrl == expectedUrl &&
+                                        lastLoadedWebUrl == expectedUrl
+                                    ) {
+                                        mainFrameFatalErrorCode = code
+                                        mainFrameFatalErrorUrl = reqUrl
+                                    }
                                 }
                             }
                         }
@@ -3310,17 +3331,27 @@ fun PlayerScreen(
                             super.onReceivedHttpError(view, request, errorResponse)
                             if (isUsingNativePlayer || hasBridgeTime || request == null || errorResponse == null) return
                             val reqUrl = request.url?.toString().orEmpty()
-                            val activeHost = runCatching { Uri.parse(activeUrl).host?.lowercase() }.getOrNull()
-                            val reqHost = request.url?.host?.lowercase()
+                            val expectedUrl = currentActiveUrl
+                            val accept = request.requestHeaders?.entries
+                                ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
+                                ?.value?.lowercase().orEmpty()
+                            if (accept.contains("application/json") || accept.contains("image/") ||
+                                accept.contains("text/css") || accept.contains("javascript")
+                            ) return
                             val matchesServerDocument = request.isForMainFrame ||
-                                (!activeHost.isNullOrBlank() && reqHost == activeHost && reqUrl.startsWith(activeUrl.substringBefore('?'), ignoreCase = true))
+                                isExactServerDocumentUrl(reqUrl, expectedUrl)
                             if (!matchesServerDocument) return
-                            // Only treat definitive dead-link HTTP codes as fatal; exclude 403/503 (often Cloudflare challenges)
+                            // Only treat definitive dead-link HTTP codes on the exact document URL as fatal; exclude 403/503
                             val status = errorResponse.statusCode
                             if (status == 404 || status == 410 || status == 502 || status == 504) {
                                 mainHandler.post {
-                                    mainFrameFatalErrorCode = status
-                                    mainFrameFatalErrorUrl = reqUrl
+                                    if (!isUsingNativePlayer && !hasBridgeTime &&
+                                        currentActiveUrl == expectedUrl &&
+                                        lastLoadedWebUrl == expectedUrl
+                                    ) {
+                                        mainFrameFatalErrorCode = status
+                                        mainFrameFatalErrorUrl = reqUrl
+                                    }
                                 }
                             }
                         }
@@ -3334,9 +3365,9 @@ fun PlayerScreen(
                             if (!NativeStreamSniffer.isAudioOnlyUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
                                 val captured = NativeStreamSniffer.buildSniffedStream(
                                     streamUrl = reqUrl,
-                                    pageUrl = lastLoadedWebUrl ?: activeUrl,
+                                    pageUrl = lastLoadedWebUrl ?: currentActiveUrl,
                                     requestHeaders = request.requestHeaders,
-                                    userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    userAgent = if (currentWebModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                 )
                                 mainHandler.post {
                                     registerCapturedStream(captured)
@@ -3592,7 +3623,7 @@ fun PlayerScreen(
                 }
                 if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
-                    backgroundWebViewBlanked[0] = false
+                    resumeBackgroundWebView(wv)
                     loadUrlInWebView(wv, activeUrl)
                 }
             }
