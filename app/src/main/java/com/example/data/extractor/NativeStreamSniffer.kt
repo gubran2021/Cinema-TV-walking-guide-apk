@@ -11,7 +11,8 @@ data class SniffedStream(
     val origin: String?,
     val userAgent: String,
     val mimeType: String?,
-    val hasRealRequestHeaders: Boolean = false
+    val hasRealRequestHeaders: Boolean = false,
+    val hasExplicitOrigin: Boolean = false
 )
 
 object NativeStreamSniffer {
@@ -106,7 +107,11 @@ object NativeStreamSniffer {
 
         // Only treat generic /playlist paths as media if they don't look like JSON/API or subtitle endpoints
         if (lower.contains("/playlist")) {
-            return NON_MEDIA_URL_HINTS.none { lower.contains(it) }
+            val isFalsePlaylist = lower.contains("/playlists") ||
+                lower.contains("playlist-info") ||
+                lower.contains("playlist_info") ||
+                lower.contains("manifest.json")
+            return !isFalsePlaylist && NON_MEDIA_URL_HINTS.none { lower.contains(it) }
         }
         return false
     }
@@ -157,7 +162,8 @@ object NativeStreamSniffer {
         val lower = url.lowercase()
         val path = lower.substringBefore('?').substringBefore('#')
         return when {
-            path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ->
+            path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ||
+                path.endsWith("/master.txt") || lower.contains("/master.txt") ->
                 MimeTypes.APPLICATION_M3U8
             path.endsWith(".mpd") || lower.contains(".mpd") ->
                 MimeTypes.APPLICATION_MPD
@@ -241,15 +247,80 @@ object NativeStreamSniffer {
     }
 
     fun mergeBetterStream(existing: SniffedStream, incoming: SniffedStream): SniffedStream {
-        return if (incoming.hasRealRequestHeaders && !existing.hasRealRequestHeaders) {
+        val incomingImprovesHeaders = incoming.hasRealRequestHeaders && !existing.hasRealRequestHeaders
+        val incomingImprovesOrigin = incoming.hasExplicitOrigin && !existing.hasExplicitOrigin
+        return if (incomingImprovesHeaders || incomingImprovesOrigin) {
             existing.copy(
                 referer = incoming.referer,
                 origin = incoming.origin,
                 userAgent = incoming.userAgent,
-                hasRealRequestHeaders = true
+                hasRealRequestHeaders = existing.hasRealRequestHeaders || incoming.hasRealRequestHeaders,
+                hasExplicitOrigin = existing.hasExplicitOrigin || incoming.hasExplicitOrigin
             )
         } else {
             existing
+        }
+    }
+
+    const val MAX_HEADER_FALLBACK_LEVEL = 4
+
+    /**
+     * Builds ordered HTTP header strategies for ExoPlayer so CDNs rejecting Origin,
+     * stale cookies, Linux TV User-Agent, or foreign Referers recover quickly instead
+     * of spinning and failing over to another server.
+     */
+    fun buildRequestHeaders(
+        stream: SniffedStream,
+        headerFallbackLevel: Int,
+        cookieHeader: String?,
+        fallbackChromeUa: String
+    ): Map<String, String> {
+        val streamOrigin = extractOrigin(stream.streamUrl)
+        val refererOrigin = extractOrigin(stream.referer)
+        return buildMap {
+            put("Accept", "*/*")
+            // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
+            put("Accept-Encoding", "identity")
+            when (headerFallbackLevel) {
+                0 -> {
+                    put("Referer", stream.referer)
+                    put("User-Agent", stream.userAgent)
+                    if (!stream.origin.isNullOrBlank()) {
+                        put("Origin", stream.origin)
+                    }
+                    if (!cookieHeader.isNullOrBlank()) {
+                        put("Cookie", cookieHeader)
+                    }
+                }
+                1 -> {
+                    // Embed Referer only: avoids CORS Origin mismatches, stale cookies, and Linux TV UA blocks
+                    put("Referer", stream.referer)
+                    put("User-Agent", fallbackChromeUa)
+                }
+                2 -> {
+                    // Clean embed origin + Fetch metadata for strict CORS/anti-hotlink CDNs
+                    put("User-Agent", fallbackChromeUa)
+                    if (!refererOrigin.isNullOrBlank()) {
+                        put("Referer", "$refererOrigin/")
+                        put("Origin", refererOrigin)
+                    }
+                    put("Sec-Fetch-Dest", "empty")
+                    put("Sec-Fetch-Mode", "cors")
+                    put("Sec-Fetch-Site", "cross-site")
+                }
+                3 -> {
+                    // Self-referential CDN origin
+                    put("User-Agent", fallbackChromeUa)
+                    if (!streamOrigin.isNullOrBlank()) {
+                        put("Referer", "$streamOrigin/")
+                        put("Origin", streamOrigin)
+                    }
+                }
+                else -> {
+                    // Bare minimal request without Referer/Origin/Cookie
+                    put("User-Agent", fallbackChromeUa)
+                }
+            }
         }
     }
 
@@ -292,7 +363,8 @@ object NativeStreamSniffer {
             origin = origin,
             userAgent = effectiveUa,
             mimeType = detectMimeType(normalizedStreamUrl),
-            hasRealRequestHeaders = hasRealHeaders
+            hasRealRequestHeaders = hasRealHeaders,
+            hasExplicitOrigin = headerOrigin != null
         )
     }
 }

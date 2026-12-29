@@ -161,6 +161,7 @@ import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -202,10 +203,14 @@ import com.example.util.NetworkErrorFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
+import okhttp3.Cookie
+import okhttp3.CookieJar
 import okhttp3.Dispatcher
+import okhttp3.HttpUrl
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 private const val WEB_TV_USER_AGENT =
@@ -276,6 +281,49 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
         </body>
         </html>
     """.trimIndent()
+}
+
+private class StreamSessionCookieJar : CookieJar {
+    private val cookiesByHost = ConcurrentHashMap<String, MutableList<Cookie>>()
+
+    override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+        if (cookies.isEmpty()) return
+        val now = System.currentTimeMillis()
+        cookies.forEach { cookie ->
+            val key = cookie.domain.lowercase(Locale.ROOT)
+            cookiesByHost.compute(key) { _, existing ->
+                val list = existing ?: mutableListOf()
+                list.removeAll { it.expiresAt < now || (it.name == cookie.name && it.path == cookie.path && it.domain == cookie.domain) }
+                if (cookie.expiresAt >= now) {
+                    list.add(cookie)
+                }
+                if (list.isEmpty()) null else list
+            }
+        }
+    }
+
+    override fun loadForRequest(url: HttpUrl): List<Cookie> {
+        val now = System.currentTimeMillis()
+        val matched = mutableListOf<Cookie>()
+        cookiesByHost.forEach { (key, list) ->
+            synchronized(list) {
+                list.removeAll { it.expiresAt < now }
+                list.forEach { cookie ->
+                    if (cookie.matches(url)) {
+                        matched.add(cookie)
+                    }
+                }
+                if (list.isEmpty()) {
+                    cookiesByHost.remove(key, list)
+                }
+            }
+        }
+        return matched
+    }
+
+    fun clear() {
+        cookiesByHost.clear()
+    }
 }
 
 private class PlayerJsBridge(
@@ -504,6 +552,7 @@ fun PlayerScreen(
     var pendingSeekSetAtMs by remember { mutableLongStateOf(0L) }
     var pendingSeekRetried by remember { mutableStateOf(false) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
+    val sessionCookieJar = remember { StreamSessionCookieJar() }
     val sharedOkHttpClient = remember {
         val dispatcher = Dispatcher().apply {
             maxRequests = 32
@@ -511,9 +560,10 @@ fun PlayerScreen(
         }
         OkHttpClient.Builder()
             .dispatcher(dispatcher)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .cookieJar(sessionCookieJar)
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
@@ -565,6 +615,8 @@ fun PlayerScreen(
     var failedStreamUrlsForServer by remember { mutableStateOf<Set<String>>(emptySet()) }
     var streamHeaderFallbackLevel by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var streamDisableForcedMime by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var streamDisableChunklessHls by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var streamForceHls by remember { mutableStateOf<Set<String>>(emptySet()) }
     var streamForceSoftwareDecoder by remember { mutableStateOf<Set<String>>(emptySet()) }
     var serverReloadRetryDone by remember { mutableStateOf(false) }
     var serverDirectWebAttempt by remember { mutableStateOf(false) }
@@ -724,7 +776,10 @@ fun PlayerScreen(
         failedStreamUrlsForServer = emptySet()
         streamHeaderFallbackLevel = emptyMap()
         streamDisableForcedMime = emptySet()
+        streamDisableChunklessHls = emptySet()
+        streamForceHls = emptySet()
         streamForceSoftwareDecoder = emptySet()
+        sessionCookieJar.clear()
         serverReloadRetryDone = false
         directStreamRetryDone = false
         mainFrameFatalErrorCode = 0
@@ -857,8 +912,16 @@ fun PlayerScreen(
                 return true
             }
         } else if (!serverReloadRetryDone) {
-            // 3. Reload the current server's embed page once to obtain fresh tokens/streams
+            // 3. Reload the current server's embed page once (alternating Direct <-> Iframe) to obtain fresh tokens/headers
+            // Clear per-stream failure caches so deterministic URLs on the reloaded page get verified with fresh cookies/headers
             serverReloadRetryDone = true
+            failedStreamUrlsForServer = emptySet()
+            streamHeaderFallbackLevel = emptyMap()
+            streamDisableForcedMime = emptySet()
+            streamDisableChunklessHls = emptySet()
+            streamForceHls = emptySet()
+            streamForceSoftwareDecoder = emptySet()
+            sessionCookieJar.clear()
             mainFrameFatalErrorCode = 0
             mainFrameFatalErrorUrl = null
             exoPlayerInstance?.stop()
@@ -1000,6 +1063,14 @@ fun PlayerScreen(
             }
             elapsedMs += 1_000L
         }
+        // Brief grace period (up to +10s) if the player has already buffered real media bytes
+        var graceMs = 0L
+        while (graceMs < 10_000L && isUsingNativePlayer && !nativePlaybackStarted) {
+            val buffered = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
+            if (buffered <= 1_000L) break
+            delay(1_000L)
+            graceMs += 1_000L
+        }
         val isVideoVisibleAfterWait = (isUsingNativePlayer && nativePlaybackStarted) ||
             (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
         if (!isVideoVisibleAfterWait) {
@@ -1114,7 +1185,7 @@ fun PlayerScreen(
                 } else {
                     stallElapsedMs += 2_000L
                 }
-                if (stallElapsedMs >= 15_000L || totalWaitMs >= 20_000L) {
+                if (stallElapsedMs >= 10_000L || totalWaitMs >= 18_000L) {
                     if (isUsingNativePlayer && !nativePlaybackStarted && activePlayerStreamUrl == currentStreamUrl) {
                         tryNextCandidateOrFailover(
                             failedUrl = currentStreamUrl,
@@ -1131,6 +1202,19 @@ fun PlayerScreen(
     LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode, streamRetryNonce) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
+            // Brief 350ms window for headerless JS-hook captures so shouldInterceptRequest can supply real
+            // Referer/Origin/User-Agent headers before ExoPlayer launches its first request.
+            val currentHeaderLevelForStream = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
+            if (!stream.hasRealRequestHeaders &&
+                !NativeStreamSniffer.isDirectMediaUrl(activeUrl) &&
+                !nativePlaybackStarted &&
+                activePlayerStreamUrl != stream.streamUrl &&
+                streamRetryNonce == 0 &&
+                currentHeaderLevelForStream == 0
+            ) {
+                delay(350L)
+            }
+
             // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
             val existingPos = exoPlayerInstance?.currentPosition?.coerceAtLeast(0L) ?: 0L
             if (activePlayerStreamUrl == stream.streamUrl && existingPos >= 3_000L) {
@@ -1156,7 +1240,6 @@ fun PlayerScreen(
             exoPlayerInstance?.release()
 
             val headerFallbackLevel = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
-            val streamOrigin = NativeStreamSniffer.extractOrigin(stream.streamUrl)
             val cookieHeader = if (headerFallbackLevel == 0) {
                 runCatching {
                     val cm = CookieManager.getInstance()
@@ -1180,38 +1263,37 @@ fun PlayerScreen(
                 null
             }
 
-            val headers = buildMap {
-                put("Accept", "*/*")
-                // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
-                put("Accept-Encoding", "identity")
-                when (headerFallbackLevel) {
-                    0 -> {
-                        put("Referer", stream.referer)
-                        put("User-Agent", stream.userAgent)
-                        if (!stream.origin.isNullOrBlank()) {
-                            put("Origin", stream.origin)
-                        }
-                        if (!cookieHeader.isNullOrBlank()) {
-                            put("Cookie", cookieHeader)
-                        }
-                    }
-                    1 -> {
-                        put("User-Agent", STANDARD_CHROME_UA)
-                        if (!streamOrigin.isNullOrBlank()) {
-                            put("Referer", "$streamOrigin/")
-                            put("Origin", streamOrigin)
-                        }
-                    }
-                    else -> {
-                        put("User-Agent", STANDARD_CHROME_UA)
-                    }
-                }
-            }
+            val headers = NativeStreamSniffer.buildRequestHeaders(
+                stream = stream,
+                headerFallbackLevel = headerFallbackLevel,
+                cookieHeader = cookieHeader,
+                fallbackChromeUa = STANDARD_CHROME_UA
+            )
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
                 .setDefaultRequestProperties(headers)
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-            val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4)
+            val loadErrorPolicy = object : DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4) {
+                override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    // Before playback starts, fail fast on auth/header/not-found HTTP codes so our header ladder
+                    // tests the next strategy in <1s instead of spinning for 12s on repeated doomed retries.
+                    if (!nativePlaybackStarted) {
+                        var cause: Throwable? = loadErrorInfo.exception
+                        var depth = 0
+                        while (cause != null && depth < 5) {
+                            if (cause is HttpDataSource.InvalidResponseCodeException) {
+                                if (cause.responseCode in setOf(400, 401, 403, 404, 405, 406, 410, 412, 415)) {
+                                    return C.TIME_UNSET
+                                }
+                                break
+                            }
+                            cause = cause.cause
+                            depth++
+                        }
+                    }
+                    return super.getRetryDelayMsFor(loadErrorInfo)
+                }
+            }
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
                 .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
@@ -1342,9 +1424,17 @@ fun PlayerScreen(
                 }
             })
 
+            val disableForcedMimeForItem = stream.streamUrl in streamDisableForcedMime
+            val forceHlsForItem = stream.streamUrl in streamForceHls
+            val disableChunklessForItem = stream.streamUrl in streamDisableChunklessHls
+            val effectiveMimeForItem = when {
+                forceHlsForItem -> MimeTypes.APPLICATION_M3U8
+                disableForcedMimeForItem -> null
+                else -> stream.mimeType
+            }
             val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
-            if (stream.streamUrl !in streamDisableForcedMime && !stream.mimeType.isNullOrBlank()) {
-                mediaItemBuilder.setMimeType(stream.mimeType)
+            if (!effectiveMimeForItem.isNullOrBlank()) {
+                mediaItemBuilder.setMimeType(effectiveMimeForItem)
             }
 
             var initialReadyHandled = false
@@ -1763,13 +1853,14 @@ fun PlayerScreen(
                     pendingSeekTargetMs = null
                     pendingSeekRetried = false
 
-                    val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
+                    val failedUrl = stream.streamUrl
+                    val currentStreamSnapshot = stream
                     if (!failedUrl.isNullOrBlank()) {
                         // Find underlying HTTP status code if present
                         var cause: Throwable? = error.cause
                         var httpStatusCode: Int? = null
                         var depth = 0
-                        while (cause != null && depth < 6) {
+                        while (cause != null && depth < 8) {
                             if (cause is HttpDataSource.InvalidResponseCodeException) {
                                 httpStatusCode = cause.responseCode
                                 break
@@ -1778,34 +1869,98 @@ fun PlayerScreen(
                             depth++
                         }
 
-                        // 1. Retry with relaxed/minimal headers when CDN rejects Referer/Origin/UA/Cookie
-                        val currentHeaderLevel = streamHeaderFallbackLevel[failedUrl] ?: 0
-                        val isHeaderSensitiveError = httpStatusCode in setOf(400, 401, 403, 406, 412, 415) ||
-                            code == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
-                        if (isHeaderSensitiveError && currentHeaderLevel < 2) {
-                            streamHeaderFallbackLevel = streamHeaderFallbackLevel + (failedUrl to (currentHeaderLevel + 1))
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة تشغيل الرابط بترويسة بديلة...")
-                            return
+                        fun findNextDistinctHeaderLevel(fromLevel: Int, maxLevel: Int): Int? {
+                            val currentMap = NativeStreamSniffer.buildRequestHeaders(
+                                stream = currentStreamSnapshot,
+                                headerFallbackLevel = fromLevel,
+                                cookieHeader = if (fromLevel == 0) cookieHeader else null,
+                                fallbackChromeUa = STANDARD_CHROME_UA
+                            )
+                            for (candidate in (fromLevel + 1)..maxLevel) {
+                                val nextMap = NativeStreamSniffer.buildRequestHeaders(
+                                    stream = currentStreamSnapshot,
+                                    headerFallbackLevel = candidate,
+                                    cookieHeader = null,
+                                    fallbackChromeUa = STANDARD_CHROME_UA
+                                )
+                                if (nextMap != currentMap) {
+                                    return candidate
+                                }
+                            }
+                            return null
                         }
 
-                        // 2. Retry without forced MIME type when container/manifest doesn't match URL extension
+                        val currentHeaderLevel = streamHeaderFallbackLevel[failedUrl] ?: 0
+                        val isDefinitiveNotFound = httpStatusCode == 404 || httpStatusCode == 410
+                        val isHeaderSensitiveError = !isDefinitiveNotFound && (
+                            httpStatusCode in setOf(400, 401, 403, 405, 406, 412, 415, 429, 503) ||
+                                code == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
+                            )
+
+                        // 1. Retry with next distinct header strategy (Referer-only, Fetch-Metadata Origin, self-origin, bare)
+                        if (isHeaderSensitiveError) {
+                            val nextLevel = findNextDistinctHeaderLevel(
+                                fromLevel = currentHeaderLevel,
+                                maxLevel = NativeStreamSniffer.MAX_HEADER_FALLBACK_LEVEL
+                            )
+                            if (nextLevel != null) {
+                                sessionCookieJar.clear()
+                                streamHeaderFallbackLevel = streamHeaderFallbackLevel + (failedUrl to nextLevel)
+                                nativePlaybackStarted = false
+                                nativeIsBuffering = true
+                                streamRetryNonce += 1
+                                triggerHudBanner("🔄 إعادة تشغيل الرابط بترويسة بديلة...")
+                                return
+                            }
+                        }
+
+                        // 2. Recover container/manifest format mismatches (chunkless HLS -> auto-detect -> force HLS -> anti-bot header retry)
                         val isParsingError = code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
                             code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
                             code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
                             code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
-                        if (isParsingError &&
-                            failedUrl !in streamDisableForcedMime &&
-                            !sniffedStream?.mimeType.isNullOrBlank()
-                        ) {
-                            streamDisableForcedMime = streamDisableForcedMime + failedUrl
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة فحص صيغة رابط البث...")
-                            return
+                        if (isParsingError && !isDefinitiveNotFound) {
+                            if (effectiveMimeForItem == MimeTypes.APPLICATION_M3U8 && failedUrl !in streamDisableChunklessHls) {
+                                streamDisableChunklessHls = streamDisableChunklessHls + failedUrl
+                                nativePlaybackStarted = false
+                                nativeIsBuffering = true
+                                streamRetryNonce += 1
+                                triggerHudBanner("🔄 إعادة قراءة قائمة البث بوضع متوافق...")
+                                return
+                            }
+                            if (failedUrl !in streamDisableForcedMime && !currentStreamSnapshot?.mimeType.isNullOrBlank()) {
+                                streamDisableForcedMime = streamDisableForcedMime + failedUrl
+                                nativePlaybackStarted = false
+                                nativeIsBuffering = true
+                                streamRetryNonce += 1
+                                triggerHudBanner("🔄 إعادة فحص صيغة رابط البث...")
+                                return
+                            }
+                            if (effectiveMimeForItem != MimeTypes.APPLICATION_M3U8 && failedUrl !in streamForceHls) {
+                                streamForceHls = streamForceHls + failedUrl
+                                streamDisableChunklessHls = streamDisableChunklessHls + failedUrl
+                                nativePlaybackStarted = false
+                                nativeIsBuffering = true
+                                streamRetryNonce += 1
+                                triggerHudBanner("🔄 تجربة تشغيل الرابط كبث HLS...")
+                                return
+                            }
+                            // Some CDNs return HTTP 200 HTML challenge pages when Origin/Cookie/UA is rejected
+                            val nextChallengeLevel = findNextDistinctHeaderLevel(
+                                fromLevel = currentHeaderLevel,
+                                maxLevel = 2
+                            )
+                            if (nextChallengeLevel != null) {
+                                sessionCookieJar.clear()
+                                streamHeaderFallbackLevel = streamHeaderFallbackLevel + (failedUrl to nextChallengeLevel)
+                                streamDisableForcedMime = streamDisableForcedMime - failedUrl
+                                streamForceHls = streamForceHls - failedUrl
+                                nativePlaybackStarted = false
+                                nativeIsBuffering = true
+                                streamRetryNonce += 1
+                                triggerHudBanner("🔄 إعادة التحقق من الرابط بترويسة بديلة...")
+                                return
+                            }
                         }
 
                         // 3. Retry with software decoder when HW codec rejects stream profile/level
@@ -1835,17 +1990,15 @@ fun PlayerScreen(
             })
 
             val mediaItem = mediaItemBuilder.build()
-            val disableForcedMime = stream.streamUrl in streamDisableForcedMime
-            val effectiveMime = if (!disableForcedMime) stream.mimeType else null
             val mediaSource = when {
-                effectiveMime == MimeTypes.APPLICATION_M3U8 ->
+                effectiveMimeForItem == MimeTypes.APPLICATION_M3U8 ->
                     HlsMediaSource.Factory(dataSourceFactory)
-                        .setAllowChunklessPreparation(true)
+                        .setAllowChunklessPreparation(!disableChunklessForItem)
                         .setLoadErrorHandlingPolicy(loadErrorPolicy)
                         .createMediaSource(mediaItem)
-                effectiveMime == MimeTypes.VIDEO_MP4 ||
-                    effectiveMime == MimeTypes.VIDEO_MATROSKA ||
-                    effectiveMime == MimeTypes.VIDEO_WEBM ->
+                effectiveMimeForItem == MimeTypes.VIDEO_MP4 ||
+                    effectiveMimeForItem == MimeTypes.VIDEO_MATROSKA ||
+                    effectiveMimeForItem == MimeTypes.VIDEO_WEBM ->
                     ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
                         .setContinueLoadingCheckIntervalBytes(512 * 1024)
                         .setLoadErrorHandlingPolicy(loadErrorPolicy)
@@ -3193,7 +3346,7 @@ fun PlayerScreen(
                         }
 
                         override fun onPageFinished(view: WebView?, url: String?) {
-                            if (isUsingNativePlayer) {
+                            if (isUsingNativePlayer && nativePlaybackStarted) {
                                 pauseBackgroundWebView(view)
                                 return
                             }

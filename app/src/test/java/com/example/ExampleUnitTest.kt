@@ -612,5 +612,75 @@ class ExampleUnitTest {
         assertTrue("Expected reusable direct ByteBuffer instance", out1 === out2)
         assertNull(processor.snapshotClip(maxDurationSec = 1, minDurationMs = 1))
     }
+
+    @Test
+    fun testStreamRecoveryHeaderLadderAndMasterTxtMime() {
+        // /master.txt must resolve to HLS MIME while generic /playlist/id remains null
+        assertEquals(
+            MimeTypes.APPLICATION_M3U8,
+            NativeStreamSniffer.detectMimeType("https://cdn.example.com/hls/master.txt?token=abc")
+        )
+        assertNull(NativeStreamSniffer.detectMimeType("https://cdn.example.com/playlist/video123"))
+
+        // False-positive playlist endpoints must be rejected
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://embed.example.com/playlists"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://embed.example.com/playlist_info?id=1"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://embed.example.com/playlist/manifest.json"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/hls/playlist?token=xyz"))
+
+        // hasExplicitOrigin tracks whether Chromium actually sent an Origin header
+        val withoutOrigin = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://cdn.example.com/hls/master.m3u8",
+            pageUrl = "https://embed.example.com/movie/10",
+            requestHeaders = mapOf("Referer" to "https://inner.example.net/"),
+            userAgent = "TV-UA"
+        )
+        assertTrue(withoutOrigin.hasRealRequestHeaders)
+        assertFalse(withoutOrigin.hasExplicitOrigin)
+
+        val withOrigin = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://cdn.example.com/hls/master.m3u8",
+            pageUrl = "https://embed.example.com/movie/10",
+            requestHeaders = mapOf(
+                "Referer" to "https://inner.example.net/embed/10",
+                "Origin" to "https://inner.example.net"
+            ),
+            userAgent = "TV-UA"
+        )
+        assertTrue(withOrigin.hasExplicitOrigin)
+        val upgraded = NativeStreamSniffer.mergeBetterStream(withoutOrigin, withOrigin)
+        assertTrue(upgraded.hasExplicitOrigin)
+        assertEquals("https://inner.example.net", upgraded.origin)
+
+        // Verify 5-level header fallback ladder covers captured, referer-only, CORS origin, self-origin, and bare
+        val chromeUa = "Chrome-UA"
+        val lvl0 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 0, "sid=123", chromeUa)
+        val lvl1 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 1, "sid=123", chromeUa)
+        val lvl2 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 2, "sid=123", chromeUa)
+        val lvl3 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 3, "sid=123", chromeUa)
+        val lvl4 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 4, "sid=123", chromeUa)
+
+        assertEquals("https://inner.example.net/embed/10", lvl0["Referer"])
+        assertEquals("https://inner.example.net", lvl0["Origin"])
+        assertEquals("sid=123", lvl0["Cookie"])
+        assertEquals("TV-UA", lvl0["User-Agent"])
+
+        assertEquals("https://inner.example.net/embed/10", lvl1["Referer"])
+        assertNull(lvl1["Origin"])
+        assertNull(lvl1["Cookie"])
+        assertEquals(chromeUa, lvl1["User-Agent"])
+
+        assertEquals("https://inner.example.net/", lvl2["Referer"])
+        assertEquals("https://inner.example.net", lvl2["Origin"])
+        assertEquals("cors", lvl2["Sec-Fetch-Mode"])
+
+        assertEquals("https://cdn.example.com/", lvl3["Referer"])
+        assertEquals("https://cdn.example.com", lvl3["Origin"])
+
+        assertNull(lvl4["Referer"])
+        assertNull(lvl4["Origin"])
+        assertNull(lvl4["Cookie"])
+        assertEquals(chromeUa, lvl4["User-Agent"])
+    }
 }
 
