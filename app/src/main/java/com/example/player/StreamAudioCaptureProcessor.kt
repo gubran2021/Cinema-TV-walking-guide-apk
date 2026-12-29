@@ -44,9 +44,13 @@ class StreamAudioCaptureProcessor(
     private var lastWritePosMs = 0L
 
     private var inputFormat: AudioFormat = AudioFormat.NOT_SET
+    private var reusableBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var outputBuffer: ByteBuffer = AudioProcessor.EMPTY_BUFFER
     private var inputEnded = false
     private var resampleCarry = 0.0
+
+    @Volatile
+    var captureEnabled: Boolean = false
 
     @Volatile
     private var anchorPosMs = 0L
@@ -134,19 +138,23 @@ class StreamAudioCaptureProcessor(
         val remaining = inputBuffer.remaining()
         if (remaining == 0) return
 
-        val fmt = inputFormat
-        if (fmt != AudioFormat.NOT_SET) {
-            tapPcmSamples(inputBuffer, fmt)
+        // Only run locking + resampling when AI audio sync is actively capturing.
+        if (captureEnabled) {
+            val fmt = inputFormat
+            if (fmt != AudioFormat.NOT_SET) {
+                tapPcmSamples(inputBuffer, fmt)
+            }
         }
 
-        // Exact pass-through copy so playback audio is completely untouched
-        if (outputBuffer.capacity() < remaining) {
-            outputBuffer = ByteBuffer.allocateDirect(remaining).order(ByteOrder.nativeOrder())
+        // Exact pass-through copy into a reusable direct buffer (prevents ~50/sec off-heap allocations)
+        if (reusableBuffer.capacity() < remaining) {
+            reusableBuffer = ByteBuffer.allocateDirect(remaining).order(ByteOrder.nativeOrder())
         } else {
-            outputBuffer.clear()
+            reusableBuffer.clear()
         }
-        outputBuffer.put(inputBuffer)
-        outputBuffer.flip()
+        reusableBuffer.put(inputBuffer)
+        reusableBuffer.flip()
+        outputBuffer = reusableBuffer
     }
 
     private fun tapPcmSamples(buffer: ByteBuffer, fmt: AudioFormat) {
@@ -164,7 +172,10 @@ class StreamAudioCaptureProcessor(
 
         // Prefer front-left & front-right (or center if 5.1) for clean speech energy
         val readOrder = buffer.order()
-        buffer.order(ByteOrder.LITTLE_ENDIAN)
+        val changedOrder = readOrder != ByteOrder.LITTLE_ENDIAN
+        if (changedOrder) {
+            buffer.order(ByteOrder.LITTLE_ENDIAN)
+        }
         try {
             synchronized(lock) {
                 var pos = resampleCarry
@@ -179,7 +190,7 @@ class StreamAudioCaptureProcessor(
                         val normSample = if (fmt.encoding == C.ENCODING_PCM_FLOAT) {
                             buffer.getFloat(sampleOffset).coerceIn(-1f, 1f)
                         } else {
-                            buffer.getShort(sampleOffset) / 32768f
+                            buffer.getShort(sampleOffset) * INV_SHORT_MAX
                         }
                         sum += normSample
                     }
@@ -194,7 +205,9 @@ class StreamAudioCaptureProcessor(
                 lastWritePosMs = sampleTimeNow
             }
         } finally {
-            buffer.order(readOrder)
+            if (changedOrder) {
+                buffer.order(readOrder)
+            }
             buffer.position(startPos)
         }
     }
@@ -219,11 +232,13 @@ class StreamAudioCaptureProcessor(
 
     override fun reset() {
         flush()
+        reusableBuffer = AudioProcessor.EMPTY_BUFFER
         inputFormat = AudioFormat.NOT_SET
     }
 
     companion object {
         const val TARGET_SAMPLE_RATE = 16_000
+        private const val INV_SHORT_MAX = 1f / 32768f
 
         fun computeRms(samples: ShortArray): Double {
             if (samples.isEmpty()) return 0.0

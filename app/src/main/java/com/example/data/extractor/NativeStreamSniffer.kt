@@ -200,28 +200,43 @@ object NativeStreamSniffer {
     }
 
     /**
+     * Detects muxed video+audio streams such as s1080p-v1-a1.m3u8 / s1080p-v1-a1.mp4
+     * where video and audio share synchronized PTS timestamps inside the same stream.
+     */
+    fun isMuxedVideoAudioUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        return lower.contains("-v1-a1") ||
+            lower.contains("_v1_a1") ||
+            lower.contains("-v1a1") ||
+            lower.contains("/v1-a1") ||
+            lower.contains("tracks-v1a1")
+    }
+
+    /**
      * Scores candidate stream URLs so master.m3u8 playlists always take top priority,
-     * followed by other master/DASH manifests and higher-resolution streams (including 1440p/2K).
+     * followed by DASH/master manifests, then HLS and muxed video+audio streams up to 4K/2K/1440p/1080p.
      */
     fun streamQualityScore(url: String): Int {
         if (isAudioOnlyUrl(url)) return -100
         val lower = url.lowercase()
-        val hlsBonus = if (lower.contains(".m3u8") || lower.contains("format=hls")) 4 else 0
+        val isHls = lower.contains(".m3u8") || lower.contains("format=hls")
+        val hlsBonus = if (isHls) 4 else 0
+        val muxedBonus = if (isMuxedVideoAudioUrl(lower)) 2 else 0
         return when {
             lower.contains("master.m3u8") -> 150
             lower.contains("master.txt") -> 110
             lower.contains(".mpd") -> 105
-            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 90 + hlsBonus
-            is2kUrl(lower) -> 80 + hlsBonus
-            lower.contains("1080") || lower.contains("fhd") -> 75 + hlsBonus
-            lower.contains("720") || lower.contains("hd") -> 55 + hlsBonus
-            lower.contains("480") || lower.contains("sd") -> 30 + hlsBonus
-            lower.contains("360") -> 15 + hlsBonus
-            lower.contains("240") -> 10 + hlsBonus
-            lower.contains(".m3u8") || lower.contains("format=hls") -> 65
-            lower.contains(".mkv") -> 70
-            lower.contains(".mp4") -> 60
-            else -> 50
+            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 90 + hlsBonus + muxedBonus
+            is2kUrl(lower) -> 80 + hlsBonus + muxedBonus
+            lower.contains("1080") || lower.contains("fhd") -> 75 + hlsBonus + muxedBonus
+            lower.contains("720") || lower.contains("hd") -> 55 + hlsBonus + muxedBonus
+            lower.contains("480") || lower.contains("sd") -> 30 + hlsBonus + muxedBonus
+            lower.contains("360") -> 15 + hlsBonus + muxedBonus
+            lower.contains("240") -> 10 + hlsBonus + muxedBonus
+            isHls -> 65 + muxedBonus
+            lower.contains(".mkv") -> 70 + muxedBonus
+            lower.contains(".mp4") -> 60 + muxedBonus
+            else -> 50 + muxedBonus
         }
     }
 

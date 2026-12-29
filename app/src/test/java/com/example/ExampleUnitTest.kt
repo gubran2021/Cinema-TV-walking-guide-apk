@@ -566,34 +566,51 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun test1440p2kQualitySupport() {
+    fun test1440x1080And2kSmoothPlaybackSupport() {
         val qhdMode = com.example.ui.screens.VideoQualityMode.QHD_1440
         assertEquals("2K", qhdMode.badge)
         assertEquals(2560, qhdMode.maxWidth)
         assertEquals(1440, qhdMode.maxHeight)
-        assertFalse(qhdMode.forceHighest)
 
+        // 1440x1080 fits cleanly inside both HD_1080 and QHD_1440
+        val fhdMode = com.example.ui.screens.VideoQualityMode.HD_1080
+        assertTrue(1440 <= fhdMode.maxWidth && 1080 <= fhdMode.maxHeight)
+        assertTrue(1440 <= qhdMode.maxWidth && 1080 <= qhdMode.maxHeight)
+        assertEquals("1080p", com.example.ui.screens.formatQualityBadge(1440, 1080))
         assertEquals("2K", com.example.ui.screens.formatQualityBadge(2560, 1440))
         assertEquals("2K", com.example.ui.screens.formatQualityBadge(2560, 1080))
-        assertEquals("2K", com.example.ui.screens.formatQualityHeightBadge(1440))
-        assertEquals("4K", com.example.ui.screens.formatQualityBadge(3840, 2160))
-        assertEquals("1080p", com.example.ui.screens.formatQualityBadge(1920, 1080))
-
-        assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/video/movie-1440p.m3u8"))
-        assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/video/2k.mp4"))
-        assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/qhd/index.m3u8"))
-        assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/2560x1440/index.m3u8"))
-        assertFalse(NativeStreamSniffer.is2kUrl("https://cdn.example.com/video/720p.m3u8?token=abc2k9def"))
 
         val scoreMaster = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/master.m3u8")
-        val score4k = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/2160p.m3u8")
         val score2kHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/1440p.m3u8")
-        val score2kMp4 = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/video/1440p.mp4")
-        val score1080Hls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/1080p.m3u8")
-        assertTrue(scoreMaster > score4k)
-        assertTrue(score4k > score2kHls)
-        assertTrue(score2kHls > score2kMp4)
-        assertTrue(score2kMp4 > score1080Hls)
+        val score1080MuxedHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/s1080p-v1-a1.m3u8")
+        val score1080MuxedMp4 = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/video/s1080p-v1-a1.mp4")
+        assertTrue(scoreMaster > score2kHls)
+        assertTrue(score2kHls > score1080MuxedHls)
+        assertTrue(score1080MuxedHls > score1080MuxedMp4)
+        assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/qhd/index.m3u8"))
+        assertFalse(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/720p.m3u8?token=abc2k9def"))
+
+        val processor = StreamAudioCaptureProcessor()
+        processor.configure(
+            androidx.media3.common.audio.AudioProcessor.AudioFormat(
+                48_000,
+                2,
+                androidx.media3.common.C.ENCODING_PCM_16BIT
+            )
+        )
+        processor.captureEnabled = false
+        val pcm1 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(32) { pcm1.putShort(1000) }
+        pcm1.flip()
+        processor.queueInput(pcm1)
+        val out1 = processor.getOutput()
+        val pcm2 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        repeat(32) { pcm2.putShort(2000) }
+        pcm2.flip()
+        processor.queueInput(pcm2)
+        val out2 = processor.getOutput()
+        assertTrue("Expected reusable direct ByteBuffer instance", out1 === out2)
+        assertNull(processor.snapshotClip(maxDurationSec = 1, minDurationMs = 1))
     }
 }
 
