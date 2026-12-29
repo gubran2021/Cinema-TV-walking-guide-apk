@@ -139,7 +139,6 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
@@ -154,13 +153,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.SeekParameters
 import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -202,7 +198,6 @@ import com.example.util.NetworkErrorFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import okhttp3.ConnectionPool
-import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import org.json.JSONObject
 import java.util.Locale
@@ -351,6 +346,7 @@ enum class VideoQualityMode(
 ) {
     AUTO("جودة تلقائية ذكية (Auto)", "Auto", Int.MAX_VALUE, Int.MAX_VALUE, false),
     HIGHEST("أعلى جودة متاحة (MAX)", "MAX", Int.MAX_VALUE, Int.MAX_VALUE, true),
+    QHD_1440("1440p 2K (QHD)", "2K", 2560, 1440, false),
     HD_1080("1080p FHD", "1080p", 1920, 1080, false),
     HD_720("720p HD", "720p", 1280, 720, false),
     SD_480("480p SD", "480p", 854, 480, false);
@@ -361,17 +357,21 @@ enum class VideoQualityMode(
     }
 }
 
-internal fun formatQualityHeightBadge(height: Int): String? {
+internal fun formatQualityBadge(width: Int, height: Int): String? {
     return when {
-        height >= 2000 -> "4K"
-        height >= 1400 -> "2K"
-        height >= 1000 -> "1080p"
-        height >= 680 -> "720p"
-        height >= 460 -> "480p"
-        height >= 340 -> "360p"
+        height >= 2000 || width >= 3500 -> "4K"
+        height >= 1400 || width >= 2500 -> "2K"
+        height >= 1000 || width >= 1800 -> "1080p"
+        height >= 680 || width >= 1200 -> "720p"
+        height >= 460 || width >= 800 -> "480p"
+        height >= 340 || width >= 600 -> "360p"
         height > 0 -> "${height}p"
         else -> null
     }
+}
+
+internal fun formatQualityHeightBadge(height: Int): String? {
+    return formatQualityBadge(width = 0, height = height)
 }
 
 @OptIn(UnstableApi::class)
@@ -500,19 +500,14 @@ fun PlayerScreen(
     var pendingSeekRetried by remember { mutableStateOf(false) }
     var activePlayerStreamUrl by remember { mutableStateOf<String?>(null) }
     val sharedOkHttpClient = remember {
-        val dispatcher = Dispatcher().apply {
-            maxRequests = 32
-            maxRequestsPerHost = 12
-        }
         OkHttpClient.Builder()
-            .dispatcher(dispatcher)
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
-            .writeTimeout(20, TimeUnit.SECONDS)
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(35, TimeUnit.SECONDS)
+            .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
-            .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+            .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
 
@@ -1206,9 +1201,8 @@ fun PlayerScreen(
                 .setDefaultRequestProperties(headers)
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
-            val loadErrorPolicy = DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 4)
+                .setConstantBitrateSeekingAlwaysEnabled(true)
             val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-                .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
             // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
             // Media3's built-in fallback seamlessly selects the next supported codec when needed.
@@ -1221,12 +1215,13 @@ fun PlayerScreen(
                 audioProcessor = audioCaptureProcessor
             )
 
-            // Quality Auto ABR: stabilize high-bitrate 1080p playback without greedy upward jumps that cause stalls
+            // Quality Auto ABR: start fast on any server, ramp up quickly to HD/FHD/4K when bandwidth allows,
+            // and step down promptly to avoid buffering stalls.
             val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 10_000,
-                /* maxDurationForQualityDecreaseMs = */ 12_000,
-                /* minDurationToRetainAfterDiscardMs = */ 18_000,
-                /* bandwidthFraction = */ 0.68f
+                /* minDurationForQualityIncreaseMs = */ 6_000,
+                /* maxDurationForQualityDecreaseMs = */ 15_000,
+                /* minDurationToRetainAfterDiscardMs = */ 15_000,
+                /* bandwidthFraction = */ 0.75f
             )
             val trackSelector = DefaultTrackSelector(context, adaptiveSelectionFactory).apply {
                 setParameters(
@@ -1234,8 +1229,8 @@ fun PlayerScreen(
                         .setMaxVideoSize(videoQualityMode.maxWidth, videoQualityMode.maxHeight)
                         .setMaxVideoBitrate(Int.MAX_VALUE)
                         .setForceHighestSupportedBitrate(videoQualityMode.forceHighest)
-                        .setAllowVideoMixedMimeTypeAdaptiveness(false)
-                        .setAllowVideoNonSeamlessAdaptiveness(false)
+                        .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                        .setAllowVideoNonSeamlessAdaptiveness(true)
                         .setAllowAudioMixedMimeTypeAdaptiveness(true)
                         .setAllowAudioMixedChannelCountAdaptiveness(true)
                         .setAllowAudioMixedSampleRateAdaptiveness(true)
@@ -1247,22 +1242,21 @@ fun PlayerScreen(
                 )
             }
 
-            // RAM-aware LoadControl for smooth 1080p HLS (s1080p-v1-a1.m3u8) and MP4 (s1080p-v1-a1.mp4)
-            // playback without micro-stutters, audio underruns, or excessive memory pressure.
+            // RAM-aware buffer sized for high-bitrate 1440p/2K (8–20 Mbps) streams without stalling or OOM
             val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val isLowRamDevice = activityManager?.isLowRamDevice == true ||
                 (activityManager?.memoryClass ?: 256) <= 128
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isLowRamDevice) 18_000 else 30_000,
-                    /* maxBufferMs = */ if (isLowRamDevice) 35_000 else 60_000,
-                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 2_000 else 2_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 4_000 else 5_000
+                    /* minBufferMs = */ if (isLowRamDevice) 15_000 else 25_000,
+                    /* maxBufferMs = */ if (isLowRamDevice) 30_000 else 55_000,
+                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 1_800 else 2_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 3_500 else 4_000
                 )
-                .setTargetBufferBytes(if (isLowRamDevice) 24 * 1024 * 1024 else 48 * 1024 * 1024)
+                .setTargetBufferBytes(if (isLowRamDevice) 32 * 1024 * 1024 else 64 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(
-                    if (isLowRamDevice) 8_000 else 15_000,
+                    if (isLowRamDevice) 8_000 else 12_000,
                     /* retainBackBufferFromKeyframe = */ true
                 )
                 .build()
@@ -1829,27 +1823,7 @@ fun PlayerScreen(
                 }
             })
 
-            val mediaItem = mediaItemBuilder.build()
-            val disableForcedMime = stream.streamUrl in streamDisableForcedMime
-            val effectiveMime = if (!disableForcedMime) stream.mimeType else null
-            val mediaSource = when {
-                effectiveMime == MimeTypes.APPLICATION_M3U8 ->
-                    HlsMediaSource.Factory(dataSourceFactory)
-                        .setAllowChunklessPreparation(true)
-                        .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                        .createMediaSource(mediaItem)
-                effectiveMime == MimeTypes.VIDEO_MP4 ||
-                    effectiveMime == MimeTypes.VIDEO_MATROSKA ||
-                    effectiveMime == MimeTypes.VIDEO_WEBM ->
-                    ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                        .setContinueLoadingCheckIntervalBytes(512 * 1024)
-                        .setLoadErrorHandlingPolicy(loadErrorPolicy)
-                        .createMediaSource(mediaItem)
-                else ->
-                    mediaSourceFactory.createMediaSource(mediaItem)
-            }
-
-            player.setMediaSource(mediaSource)
+            player.setMediaItem(mediaItemBuilder.build())
             player.playWhenReady = true
             player.prepare()
             exoPlayerInstance = player
@@ -1857,17 +1831,6 @@ fun PlayerScreen(
         } else if (!preferBuiltInPlayer) {
             preferBuiltInPlayer = true
             webFallbackRevealed = false
-        }
-    }
-
-    // After ExoPlayer is confirmed playing steadily, blank the hidden WebView page so cross-origin iframes
-    // stop competing for network bandwidth, CPU/GPU, and hardware video decoders during 1080p playback.
-    LaunchedEffect(nativePlaybackStarted, isUsingNativePlayer, activePlayerStreamUrl) {
-        if (nativePlaybackStarted && isUsingNativePlayer) {
-            delay(10_000L)
-            if (nativePlaybackStarted && isUsingNativePlayer) {
-                pauseBackgroundWebView(webViewInstance, blankPage = true)
-            }
         }
     }
 
@@ -2072,10 +2035,11 @@ fun PlayerScreen(
                 onSavePreferredQualityHeight(track.height)
             }
             val mappedMode = when {
-                track.height >= 1400 -> VideoQualityMode.HIGHEST
-                track.height >= 1000 -> VideoQualityMode.HD_1080
-                track.height >= 680 -> VideoQualityMode.HD_720
-                track.height >= 460 -> VideoQualityMode.SD_480
+                track.height >= 2000 || track.width >= 3500 -> VideoQualityMode.HIGHEST
+                track.height >= 1400 || track.width >= 2500 -> VideoQualityMode.QHD_1440
+                track.height >= 1000 || track.width >= 1800 -> VideoQualityMode.HD_1080
+                track.height >= 680 || track.width >= 1200 -> VideoQualityMode.HD_720
+                track.height >= 460 || track.width >= 800 -> VideoQualityMode.SD_480
                 else -> videoQualityMode
             }
             videoQualityMode = mappedMode
@@ -2649,113 +2613,106 @@ fun PlayerScreen(
 
     LaunchedEffect(pendingSmartSync, smartSyncStartedAtMs) {
         if (!pendingSmartSync) {
-            audioCaptureProcessor.captureEnabled = false
             isAiSyncing = false
             return@LaunchedEffect
         }
-        audioCaptureProcessor.clear()
-        audioCaptureProcessor.captureEnabled = true
-        try {
-            val deadlineMs = smartSyncStartedAtMs + 45_000L
-            var lastTextSignature = ""
-            var lastAudioAttemptAtMs = 0L
-            var lastAudioEndPosMs = -1L
-            var attempts = 0
-            var lastFailureNote = "لم يُلتقط حوار واضح للمطابقة — جرّب الضغط أثناء كلام واضح"
+        val deadlineMs = smartSyncStartedAtMs + 45_000L
+        var lastTextSignature = ""
+        var lastAudioAttemptAtMs = 0L
+        var lastAudioEndPosMs = -1L
+        var attempts = 0
+        var lastFailureNote = "لم يُلتقط حوار واضح للمطابقة — جرّب الضغط أثناء كلام واضح"
 
-            while (pendingSmartSync && SystemClock.elapsedRealtime() < deadlineMs) {
-                val cuesSnapshot = latestSubtitleCues
-                if (cuesSnapshot.isEmpty()) {
-                    pendingSmartSync = false
+        while (pendingSmartSync && SystemClock.elapsedRealtime() < deadlineMs) {
+            val cuesSnapshot = latestSubtitleCues
+            if (cuesSnapshot.isEmpty()) {
+                pendingSmartSync = false
+                isAiSyncing = false
+                return@LaunchedEffect
+            }
+
+            // 1. If we already have 2+ embedded English text lines, try instant text sequence alignment first
+            val strongTextAnchors = latestEnglishAnchors.filter { it.text.length >= 10 }
+            if (strongTextAnchors.size >= 2) {
+                val textSlice = latestEnglishAnchors.takeLast(5)
+                val sig = textSlice.joinToString("|") { "${it.positionMs}:${it.text}" }
+                if (sig != lastTextSignature) {
+                    lastTextSignature = sig
+                    isAiSyncing = true
+                    val textAligned = subtitleManager.computeMultiLineSmartSyncOffsetMs(
+                        spokenAnchors = textSlice,
+                        cues = cuesSnapshot,
+                        currentOffsetMs = latestSubtitleOffsetMs
+                    )
                     isAiSyncing = false
-                    return@LaunchedEffect
+                    if (!pendingSmartSync) return@LaunchedEffect
+                    if (textAligned != null) {
+                        subtitleOffsetMs = textAligned
+                        pendingSmartSync = false
+                        isSmartSyncActive = true
+                        smartSyncAttempts = 0
+                        subtitleStatusLabel = "ترجمة متزامنة مع الصوت (${formatOffsetSec(textAligned)})"
+                        triggerHudBanner("✅ تمت مطابقة الصوت مع الترجمة (${formatOffsetSec(textAligned)})")
+                        return@LaunchedEffect
+                    }
                 }
+            }
 
-                // 1. If we already have 2+ embedded English text lines, try instant text sequence alignment first
-                val strongTextAnchors = latestEnglishAnchors.filter { it.text.length >= 10 }
-                if (strongTextAnchors.size >= 2) {
-                    val textSlice = latestEnglishAnchors.takeLast(5)
-                    val sig = textSlice.joinToString("|") { "${it.positionMs}:${it.text}" }
-                    if (sig != lastTextSignature) {
-                        lastTextSignature = sig
+            // 2. Direct ExoPlayer PCM audio alignment (works on ALL native streams even without embedded subtitles!)
+            val now = SystemClock.elapsedRealtime()
+            val canTryAudio = isUsingNativePlayer && (lastAudioAttemptAtMs == 0L || now - lastAudioAttemptAtMs >= 4_500L)
+            if (canTryAudio) {
+                val clip = audioCaptureProcessor.snapshotClip(maxDurationSec = 12, minDurationMs = 5_000L)
+                if (clip != null) {
+                    val clipEndPosMs = clip.clipStartPosMs + clip.durationMs
+                    val isNewAudio = lastAudioEndPosMs < 0L || kotlin.math.abs(clipEndPosMs - lastAudioEndPosMs) >= 3_500L
+                    if (isNewAudio && clip.rmsEnergy >= 100.0) {
+                        lastAudioAttemptAtMs = now
+                        lastAudioEndPosMs = clipEndPosMs
+                        attempts += 1
+                        smartSyncAttempts = attempts
                         isAiSyncing = true
-                        val textAligned = subtitleManager.computeMultiLineSmartSyncOffsetMs(
-                            spokenAnchors = textSlice,
+                        triggerHudBanner("🎧 جاري مطابقة الصوت الفعلي مع توقيت الترجمة...")
+
+                        val audioResult = subtitleManager.alignAudioClipToSubtitles(
+                            clip = clip,
                             cues = cuesSnapshot,
                             currentOffsetMs = latestSubtitleOffsetMs
                         )
                         isAiSyncing = false
                         if (!pendingSmartSync) return@LaunchedEffect
-                        if (textAligned != null) {
-                            subtitleOffsetMs = textAligned
+
+                        if (audioResult.offsetMs != null) {
+                            subtitleOffsetMs = audioResult.offsetMs
                             pendingSmartSync = false
                             isSmartSyncActive = true
                             smartSyncAttempts = 0
-                            subtitleStatusLabel = "ترجمة متزامنة مع الصوت (${formatOffsetSec(textAligned)})"
-                            triggerHudBanner("✅ تمت مطابقة الصوت مع الترجمة (${formatOffsetSec(textAligned)})")
+                            subtitleStatusLabel = "ترجمة متزامنة مع الصوت (${formatOffsetSec(audioResult.offsetMs)})"
+                            triggerHudBanner("✅ تمت مطابقة الصوت مع الترجمة (${formatOffsetSec(audioResult.offsetMs)})")
                             return@LaunchedEffect
                         }
-                    }
-                }
 
-                // 2. Direct ExoPlayer PCM audio alignment (works on ALL native streams even without embedded subtitles!)
-                val now = SystemClock.elapsedRealtime()
-                val canTryAudio = isUsingNativePlayer && (lastAudioAttemptAtMs == 0L || now - lastAudioAttemptAtMs >= 4_500L)
-                if (canTryAudio) {
-                    val clip = audioCaptureProcessor.snapshotClip(maxDurationSec = 12, minDurationMs = 5_000L)
-                    if (clip != null) {
-                        val clipEndPosMs = clip.clipStartPosMs + clip.durationMs
-                        val isNewAudio = lastAudioEndPosMs < 0L || kotlin.math.abs(clipEndPosMs - lastAudioEndPosMs) >= 3_500L
-                        if (isNewAudio && clip.rmsEnergy >= 100.0) {
-                            lastAudioAttemptAtMs = now
-                            lastAudioEndPosMs = clipEndPosMs
-                            attempts += 1
-                            smartSyncAttempts = attempts
-                            isAiSyncing = true
-                            triggerHudBanner("🎧 جاري مطابقة الصوت الفعلي مع توقيت الترجمة...")
-
-                            val audioResult = subtitleManager.alignAudioClipToSubtitles(
-                                clip = clip,
-                                cues = cuesSnapshot,
-                                currentOffsetMs = latestSubtitleOffsetMs
-                            )
-                            isAiSyncing = false
-                            if (!pendingSmartSync) return@LaunchedEffect
-
-                            if (audioResult.offsetMs != null) {
-                                subtitleOffsetMs = audioResult.offsetMs
-                                pendingSmartSync = false
-                                isSmartSyncActive = true
-                                smartSyncAttempts = 0
-                                subtitleStatusLabel = "ترجمة متزامنة مع الصوت (${formatOffsetSec(audioResult.offsetMs)})"
-                                triggerHudBanner("✅ تمت مطابقة الصوت مع الترجمة (${formatOffsetSec(audioResult.offsetMs)})")
-                                return@LaunchedEffect
-                            }
-
-                            lastFailureNote = audioResult.statusNoteAr
-                            if (attempts >= 3) {
-                                pendingSmartSync = false
-                                triggerHudBanner("⚠️ $lastFailureNote")
-                                return@LaunchedEffect
-                            } else {
-                                triggerHudBanner("🎧 جاري الاستماع لجملة أخرى لتأكيد التوقيت...")
-                            }
-                        } else if (isNewAudio && clip.rmsEnergy < 100.0) {
-                            lastFailureNote = "المقطع الحالي صامت أو منخفض الصوت — انتظر لحظة حوار"
+                        lastFailureNote = audioResult.statusNoteAr
+                        if (attempts >= 3) {
+                            pendingSmartSync = false
+                            triggerHudBanner("⚠️ $lastFailureNote")
+                            return@LaunchedEffect
+                        } else {
+                            triggerHudBanner("🎧 جاري الاستماع لجملة أخرى لتأكيد التوقيت...")
                         }
+                    } else if (isNewAudio && clip.rmsEnergy < 100.0) {
+                        lastFailureNote = "المقطع الحالي صامت أو منخفض الصوت — انتظر لحظة حوار"
                     }
                 }
-
-                delay(450L)
             }
 
-            if (pendingSmartSync) {
-                pendingSmartSync = false
-                isAiSyncing = false
-                triggerHudBanner("⚠️ $lastFailureNote")
-            }
-        } finally {
-            audioCaptureProcessor.captureEnabled = false
+            delay(450L)
+        }
+
+        if (pendingSmartSync) {
+            pendingSmartSync = false
+            isAiSyncing = false
+            triggerHudBanner("⚠️ $lastFailureNote")
         }
     }
 
@@ -3493,7 +3450,6 @@ fun PlayerScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .graphicsLayer {}
                 .padding(
                     start = 32.dp,
                     end = 32.dp,
@@ -3734,23 +3690,19 @@ fun PlayerScreen(
 
                     Spacer(modifier = Modifier.width(6.dp))
 
-                    val currentQualityBadge = when {
-                        activeVideoHeight >= 2000 -> "4K"
-                        activeVideoHeight >= 1400 -> "2K"
-                        activeVideoHeight >= 1000 -> "1080p"
-                        activeVideoHeight >= 680 -> "720p"
-                        activeVideoHeight >= 460 -> "480p"
-                        activeVideoHeight >= 340 -> "360p"
-                        activeVideoHeight > 0 -> "${activeVideoHeight}p"
-                        !activeVideoResolution.isNullOrBlank() -> {
-                            val h = activeVideoResolution
-                                ?.substringAfter('×', "")
-                                ?.substringAfter('x', "")
-                                ?.trim()
-                                ?.toIntOrNull() ?: 0
-                            formatQualityHeightBadge(h)
-                        }
-                        else -> availableQualityTracks.firstOrNull { it.isSelected && it.badge != "AUTO" }?.badge
+                    val currentQualityBadge = run {
+                        val parsedW = activeVideoResolution
+                            ?.substringBefore('×', "")
+                            ?.substringBefore('x', "")
+                            ?.trim()
+                            ?.toIntOrNull() ?: 0
+                        val parsedH = activeVideoResolution
+                            ?.substringAfter('×', "")
+                            ?.substringAfter('x', "")
+                            ?.trim()
+                            ?.toIntOrNull() ?: activeVideoHeight
+                        formatQualityBadge(parsedW, parsedH)
+                            ?: availableQualityTracks.firstOrNull { it.isSelected && it.badge != "AUTO" }?.badge
                     }
                     val qualityButtonLabel = when {
                         manualQualityTrackId != null && !currentQualityBadge.isNullOrBlank() -> currentQualityBadge
