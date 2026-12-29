@@ -1223,15 +1223,16 @@ fun PlayerScreen(
                 extensionMode = hwAccelMode.extensionMode,
                 preferSoftware = forceSoftware,
                 preferAdaptiveHardware = !forceSoftware,
+                enableAsyncQueueing = hwAccelMode.asyncQueueing && !forceSoftware,
                 audioProcessor = audioCaptureProcessor
             )
 
-            // Quality Auto ABR: stabilize 1440x1080 / 1440p / 2K playback without greedy jumps that stall
+            // Quality Auto ABR: calm hysteresis so high-res playback locks smoothly without ping-pong stalls
             val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 10_000,
-                /* maxDurationForQualityDecreaseMs = */ 12_000,
-                /* minDurationToRetainAfterDiscardMs = */ 18_000,
-                /* bandwidthFraction = */ 0.68f
+                /* minDurationForQualityIncreaseMs = */ 15_000,
+                /* maxDurationForQualityDecreaseMs = */ 15_000,
+                /* minDurationToRetainAfterDiscardMs = */ 25_000,
+                /* bandwidthFraction = */ 0.65f
             )
             val trackSelector = DefaultTrackSelector(context, adaptiveSelectionFactory).apply {
                 setParameters(
@@ -1252,18 +1253,18 @@ fun PlayerScreen(
                 )
             }
 
-            // RAM-aware LoadControl sized for high-bitrate 1440x1080 and 1440p/2K streams without freezing or OOM
+            // RAM-aware LoadControl with deeper steady-state cushion to eliminate micro-stutters
             val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val isLowRamDevice = activityManager?.isLowRamDevice == true ||
                 (activityManager?.memoryClass ?: 256) <= 128
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isLowRamDevice) 15_000 else 28_000,
-                    /* maxBufferMs = */ if (isLowRamDevice) 32_000 else 60_000,
-                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 1_800 else 2_200,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 3_500 else 4_500
+                    /* minBufferMs = */ if (isLowRamDevice) 20_000 else 35_000,
+                    /* maxBufferMs = */ if (isLowRamDevice) 38_000 else 65_000,
+                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 2_000 else 2_500,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 4_500 else 5_500
                 )
-                .setTargetBufferBytes(if (isLowRamDevice) 32 * 1024 * 1024 else 64 * 1024 * 1024)
+                .setTargetBufferBytes(if (isLowRamDevice) 36 * 1024 * 1024 else 72 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(
                     if (isLowRamDevice) 8_000 else 15_000,
@@ -1868,7 +1869,8 @@ fun PlayerScreen(
     // stop competing for network bandwidth, CPU/GPU, and hardware video decoders during 1440x1080/2K playback.
     LaunchedEffect(nativePlaybackStarted, isUsingNativePlayer, activePlayerStreamUrl) {
         if (nativePlaybackStarted && isUsingNativePlayer) {
-            delay(10_000L)
+            val isMaster = NativeStreamSniffer.isMasterM3u8(activePlayerStreamUrl.orEmpty())
+            delay(if (isMaster) 2_000L else 6_000L)
             if (nativePlaybackStarted && isUsingNativePlayer) {
                 pauseBackgroundWebView(webViewInstance, blankPage = true)
             }
@@ -1892,7 +1894,9 @@ fun PlayerScreen(
             val player = exoPlayerInstance
             if (player != null) {
                 val pos = player.currentPosition.coerceAtLeast(0L)
-                audioCaptureProcessor.updatePlaybackAnchor(pos, player.isPlaying)
+                if (audioCaptureProcessor.captureEnabled) {
+                    audioCaptureProcessor.updatePlaybackAnchor(pos, player.isPlaying)
+                }
                 val dur = player.duration
                 if (dur > 0L && dur != nativeDurationMs) {
                     nativeDurationMs = dur
@@ -1964,8 +1968,8 @@ fun PlayerScreen(
             }
             val pollDelayMs = when {
                 showControls -> 250L
-                subtitlesEnabled && subtitleCues.isNotEmpty() -> 250L
-                else -> 500L
+                subtitlesEnabled && subtitleCues.isNotEmpty() -> 350L
+                else -> 750L
             }
             delay(pollDelayMs)
         }
@@ -3458,6 +3462,7 @@ fun PlayerScreen(
                             ViewGroup.LayoutParams.MATCH_PARENT
                         )
                         player = exoPlayerInstance
+                        setShutterBackgroundColor(android.graphics.Color.BLACK)
                         subtitleView?.visibility = View.GONE
                         keepScreenOn = true
                         isFocusable = false
@@ -3532,8 +3537,8 @@ fun PlayerScreen(
                                 lineHeight = 44.sp,
                                 shadow = Shadow(
                                     color = Color.Black,
-                                    offset = Offset(2f, 3f),
-                                    blurRadius = 8f
+                                    offset = Offset(1.5f, 2f),
+                                    blurRadius = 3f
                                 )
                             ),
                             modifier = Modifier.testTag("mandatory_arabic_subtitle_text")
