@@ -715,7 +715,10 @@ fun PlayerScreen(
             currentServer.getStreamUrl(tmdbId, season, episode, isTv)
         }
     }
+    val isVidlyProActive = isVidlyProUrl(activeUrl) ||
+        (customStreamUrl.isNullOrBlank() && currentServer.id == "vidly")
     val currentActiveUrl by rememberUpdatedState(activeUrl)
+    val currentIsVidlyProActive by rememberUpdatedState(isVidlyProActive)
     val currentWebModeTv by rememberUpdatedState(webModeTv)
 
     fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
@@ -809,18 +812,27 @@ fun PlayerScreen(
     }
 
     fun registerCapturedStream(captured: SniffedStream) {
+        if (NativeStreamSniffer.isAudioOnlyUrl(captured.streamUrl) ||
+            NativeStreamSniffer.isSubtitlePlaylistUrl(captured.streamUrl)
+        ) {
+            return
+        }
+        if (currentIsVidlyProActive && !NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl)) {
+            return
+        }
         val existingIdx = discoveredStreams.indexOfFirst { it.streamUrl == captured.streamUrl }
         var upgradedStream: SniffedStream? = null
         if (existingIdx >= 0) {
             val existing = discoveredStreams[existingIdx]
             val merged = NativeStreamSniffer.mergeBetterStream(existing, captured)
             if (merged !== existing) {
-                discoveredStreams = discoveredStreams.toMutableList().apply { set(existingIdx, merged) }
+                discoveredStreams = NativeStreamSniffer
+                    .filterStreamsForServer(discoveredStreams.toMutableList().apply { set(existingIdx, merged) }, currentIsVidlyProActive)
                 upgradedStream = merged
             }
         } else {
-            discoveredStreams = (discoveredStreams + captured)
-                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+            discoveredStreams = NativeStreamSniffer
+                .filterStreamsForServer(discoveredStreams + captured, currentIsVidlyProActive)
                 .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .take(20)
         }
@@ -890,9 +902,10 @@ fun PlayerScreen(
         }
         failedStreamUrlsForServer = updatedFailed
 
-        // 1. Try any other untried captured stream on the exact same server first (strictly excluding audio-only links)
-        val nextCandidate = discoveredStreams
-            .filter { it.streamUrl !in updatedFailed && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+        // 1. Try any other untried captured stream on the exact same server first (strictly excluding audio-only & subtitle links; Vidly Pro keeps only main/master.m3u8)
+        val nextCandidate = NativeStreamSniffer
+            .filterStreamsForServer(discoveredStreams, currentIsVidlyProActive)
+            .filter { it.streamUrl !in updatedFailed }
             .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
         if (nextCandidate != null) {
             exoPlayerInstance?.stop()
@@ -1142,9 +1155,10 @@ fun PlayerScreen(
                 delay(1_500L)
                 stageElapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    // Never abandon a server if an untried captured stream is already waiting (excluding audio links)
-                    val pendingCandidate = discoveredStreams
-                        .filter { it.streamUrl !in failedStreamUrlsForServer && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                    // Never abandon a server if an untried captured stream is already waiting (excluding audio & subtitle links; Vidly Pro keeps only main/master.m3u8)
+                    val pendingCandidate = NativeStreamSniffer
+                        .filterStreamsForServer(discoveredStreams, currentIsVidlyProActive)
+                        .filter { it.streamUrl !in failedStreamUrlsForServer }
                         .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     if (preferBuiltInPlayer && pendingCandidate != null) {
                         sniffedStream = pendingCandidate
@@ -4883,6 +4897,7 @@ fun PlayerScreen(
                 qualityMode = videoQualityMode,
                 qualityTracks = availableQualityTracks,
                 manualTrackSelectedId = manualQualityTrackId,
+                onlyMainMaster = isVidlyProActive,
                 onSelectQualityMode = { mode -> applyQualityMode(mode) },
                 onSelectQualityTrack = { track -> applySpecificQualityTrack(track) },
                 onSelectStream = { stream -> switchToDiscoveredStream(stream) },

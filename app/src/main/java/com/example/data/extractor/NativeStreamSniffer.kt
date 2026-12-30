@@ -86,11 +86,81 @@ object NativeStreamSniffer {
         return false
     }
 
+    /**
+     * Identifies HLS/DASH subtitle & closed-caption playlists (such as main/subs/er-cc-1/index.m3u8)
+     * so they are never shown in the discovered stream list or selected for video playback.
+     */
+    fun isSubtitlePlaylistUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
+        if (lower.contains("main/subs/") ||
+            lower.contains("/subs/") ||
+            lower.contains("/sub/") ||
+            lower.contains("/subtitles/") ||
+            lower.contains("/subtitle/") ||
+            lower.contains("/captions/") ||
+            lower.contains("/caption/") ||
+            lower.contains("er-cc-") ||
+            lower.contains("/cc-") ||
+            lower.contains("/cc/")
+        ) {
+            return true
+        }
+        if (pathWithoutQuery.endsWith("/subs.m3u8") ||
+            pathWithoutQuery.endsWith("/sub.m3u8") ||
+            pathWithoutQuery.endsWith("/subtitle.m3u8") ||
+            pathWithoutQuery.endsWith("/subtitles.m3u8") ||
+            pathWithoutQuery.endsWith("/caption.m3u8") ||
+            pathWithoutQuery.endsWith("/captions.m3u8") ||
+            pathWithoutQuery.endsWith("/cc.m3u8")
+        ) {
+            return true
+        }
+        return lower.contains("type=subtitle") ||
+            lower.contains("type=subs") ||
+            lower.contains("kind=captions") ||
+            lower.contains("kind=subtitles") ||
+            lower.contains("mime=text") ||
+            lower.contains("format=vtt") ||
+            lower.contains("format=srt")
+    }
+
+    /**
+     * Matches the primary Vidly Pro master playlist (main/master.m3u8) while rejecting
+     * subtitle, audio-only, and secondary variant playlists.
+     */
+    fun isMainMasterM3u8(url: String): Boolean {
+        if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return false
+        val pathWithoutQuery = url.lowercase().substringBefore('?').substringBefore('#')
+        return pathWithoutQuery.contains("main/master.m3u8")
+    }
+
+    /**
+     * Filters discovered streams for the active server:
+     * - Always drops audio-only and subtitle playlists.
+     * - When [onlyMainMaster] is true (Vidly Pro), keeps exclusively main/master.m3u8.
+     */
+    fun filterStreamsForServer(
+        streams: List<SniffedStream>,
+        onlyMainMaster: Boolean
+    ): List<SniffedStream> {
+        return streams.filter { candidate ->
+            val url = candidate.streamUrl
+            if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) {
+                false
+            } else if (onlyMainMaster) {
+                isMainMasterM3u8(url)
+            } else {
+                true
+            }
+        }
+    }
+
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
-        if (isAudioOnlyUrl(url)) return false
+        if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return false
 
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
@@ -184,7 +254,7 @@ object NativeStreamSniffer {
     }
 
     fun isMasterM3u8(url: String): Boolean {
-        return !isAudioOnlyUrl(url) && url.lowercase().contains("master.m3u8")
+        return !isAudioOnlyUrl(url) && !isSubtitlePlaylistUrl(url) && url.lowercase().contains("master.m3u8")
     }
 
     private val TOKEN_2K_REGEX = Regex("(^|[^a-z0-9])2k([^a-z0-9]|$)")
@@ -223,12 +293,13 @@ object NativeStreamSniffer {
      * followed by DASH/master manifests, then HLS and muxed video+audio streams up to 4K/2K/1440p/1080p.
      */
     fun streamQualityScore(url: String): Int {
-        if (isAudioOnlyUrl(url)) return -100
+        if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return -100
         val lower = url.lowercase()
         val isHls = lower.contains(".m3u8") || lower.contains("format=hls")
         val hlsBonus = if (isHls) 4 else 0
         val muxedBonus = if (isMuxedVideoAudioUrl(lower)) 2 else 0
         return when {
+            isMainMasterM3u8(url) -> 200
             lower.contains("master.m3u8") -> 150
             lower.contains("master.txt") -> 110
             lower.contains(".mpd") -> 105

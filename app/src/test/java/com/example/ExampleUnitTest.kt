@@ -711,5 +711,58 @@ class ExampleUnitTest {
         assertEquals(1L, com.example.ui.screens.remainingAutoSwitchSeconds(34_999L))
         assertEquals(0L, com.example.ui.screens.remainingAutoSwitchSeconds(35_000L))
     }
+
+    @Test
+    fun testVidlyProShowsOnlyMainMasterM3u8() {
+        val mainMaster = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/master.m3u8?token=abc",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val subtitlePlaylist = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/subs/er-cc-1/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val variantPlaylist = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/1080p/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val otherHostMaster = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://other.cdn.example/master.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val audioOnly = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/audio/en/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl(subtitlePlaylist.streamUrl))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl(subtitlePlaylist.streamUrl))
+        assertTrue(NativeStreamSniffer.isMainMasterM3u8(mainMaster.streamUrl))
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8(variantPlaylist.streamUrl))
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8(otherHostMaster.streamUrl))
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8(subtitlePlaylist.streamUrl))
+
+        val all = listOf(subtitlePlaylist, variantPlaylist, otherHostMaster, audioOnly, mainMaster)
+        val vidlyFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = true)
+        assertEquals(listOf(mainMaster), vidlyFiltered)
+
+        val otherServerFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = false)
+        assertEquals(3, otherServerFiltered.size)
+        assertTrue(
+            NativeStreamSniffer.streamQualityScore(mainMaster.streamUrl) >
+                NativeStreamSniffer.streamQualityScore(otherHostMaster.streamUrl)
+        )
+    }
 }
+
 

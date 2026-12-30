@@ -207,6 +207,7 @@ fun StreamQualityModal(
     qualityMode: VideoQualityMode,
     qualityTracks: List<VideoQualityTrack>,
     manualTrackSelectedId: String?,
+    onlyMainMaster: Boolean = false,
     onSelectQualityMode: (VideoQualityMode) -> Unit,
     onSelectQualityTrack: (VideoQualityTrack?) -> Unit,
     onSelectStream: (SniffedStream) -> Unit,
@@ -230,17 +231,17 @@ fun StreamQualityModal(
         }
     }.joinToString(" • ").ifBlank { if (isUsingNativePlayer) "مباشر" else "جاري الالتقاط" }
 
-    val orderedStreams = remember(discoveredStreams, activeStream) {
+    val orderedStreams = remember(discoveredStreams, activeStream, onlyMainMaster) {
         val combined = if (activeStream == null) {
             discoveredStreams
         } else {
             listOf(activeStream) + discoveredStreams
         }
-        combined
-            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+        NativeStreamSniffer.filterStreamsForServer(combined, onlyMainMaster)
             .distinctBy { it.streamUrl }
             .sortedWith(
-                compareByDescending<SniffedStream> { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
+                compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+                    .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
                     .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     .thenByDescending { it.streamUrl == activeStream?.streamUrl }
             )
