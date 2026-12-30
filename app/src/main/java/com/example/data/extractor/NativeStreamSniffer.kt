@@ -396,16 +396,20 @@ object NativeStreamSniffer {
     ): Map<String, String> {
         val streamOrigin = extractOrigin(stream.streamUrl)
         val refererOrigin = extractOrigin(stream.referer)
+        val isNgCloud = stream.streamUrl.contains("ngcloud.app", ignoreCase = true)
+        val ngCloudReferer = "https://vidzee.wtf/"
+        val ngCloudOrigin = "https://vidzee.wtf"
         return buildMap {
             put("Accept", "*/*")
             // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
             put("Accept-Encoding", "identity")
             when (headerFallbackLevel) {
                 0 -> {
-                    put("Referer", stream.referer)
+                    put("Referer", if (isNgCloud) ngCloudReferer else stream.referer)
                     put("User-Agent", stream.userAgent)
-                    if (!stream.origin.isNullOrBlank()) {
-                        put("Origin", stream.origin)
+                    val effectiveOrigin = if (isNgCloud) ngCloudOrigin else stream.origin
+                    if (!effectiveOrigin.isNullOrBlank()) {
+                        put("Origin", effectiveOrigin)
                     }
                     if (!cookieHeader.isNullOrBlank()) {
                         put("Cookie", cookieHeader)
@@ -413,13 +417,16 @@ object NativeStreamSniffer {
                 }
                 1 -> {
                     // Embed Referer only: avoids CORS Origin mismatches, stale cookies, and Linux TV UA blocks
-                    put("Referer", stream.referer)
+                    put("Referer", if (isNgCloud) ngCloudReferer else stream.referer)
                     put("User-Agent", fallbackChromeUa)
                 }
                 2 -> {
                     // Clean embed origin + Fetch metadata for strict CORS/anti-hotlink CDNs
                     put("User-Agent", fallbackChromeUa)
-                    if (!refererOrigin.isNullOrBlank()) {
+                    if (isNgCloud) {
+                        put("Referer", ngCloudReferer)
+                        put("Origin", ngCloudOrigin)
+                    } else if (!refererOrigin.isNullOrBlank()) {
                         put("Referer", "$refererOrigin/")
                         put("Origin", refererOrigin)
                     }
@@ -430,7 +437,10 @@ object NativeStreamSniffer {
                 3 -> {
                     // Self-referential CDN origin
                     put("User-Agent", fallbackChromeUa)
-                    if (!streamOrigin.isNullOrBlank()) {
+                    if (isNgCloud) {
+                        put("Referer", ngCloudReferer)
+                        put("Origin", ngCloudOrigin)
+                    } else if (!streamOrigin.isNullOrBlank()) {
                         put("Referer", "$streamOrigin/")
                         put("Origin", streamOrigin)
                     }
@@ -438,6 +448,9 @@ object NativeStreamSniffer {
                 else -> {
                     // Bare minimal request without Referer/Origin/Cookie
                     put("User-Agent", fallbackChromeUa)
+                    if (isNgCloud) {
+                        put("Referer", ngCloudReferer)
+                    }
                 }
             }
         }
@@ -452,21 +465,27 @@ object NativeStreamSniffer {
         val normalizedStreamUrl = normalizeStreamUrl(streamUrl)
         val normalizedFallbackReferer = extractOrigin(pageUrl)?.let { "$it/" } ?: when {
             pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
-            pageUrl.contains("vidzee.wtf", ignoreCase = true) -> "https://vidzee.wtf/"
             else -> pageUrl
         }
 
+        val isNgCloud = normalizedStreamUrl.contains("ngcloud.app", ignoreCase = true)
         val headerReferer = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
             ?.value
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        val referer = headerReferer ?: normalizedFallbackReferer
+        val referer = when {
+            isNgCloud -> "https://vidzee.wtf/"
+            else -> headerReferer ?: normalizedFallbackReferer
+        }
 
         val headerOrigin = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
             ?.value
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        val origin = headerOrigin ?: extractOrigin(referer)
+        val origin = when {
+            isNgCloud -> "https://vidzee.wtf"
+            else -> headerOrigin ?: extractOrigin(referer)
+        }
 
         val headerUa = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }

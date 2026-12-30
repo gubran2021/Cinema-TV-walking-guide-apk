@@ -169,6 +169,7 @@ import androidx.media3.ui.PlayerView
 import com.example.R
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
+import com.example.data.extractor.VidzeeApiExtractor
 import com.example.data.model.StreamServer
 import com.example.player.MediaCodecHardwareDecoder
 import com.example.player.MediaCodecHardwareHelper
@@ -229,8 +230,7 @@ private fun isCinezoUrl(url: String): Boolean {
 }
 
 private fun isVidzeeUrl(url: String): Boolean {
-    return url.contains("vidzee.site", ignoreCase = true) ||
-        url.contains("vidzee.wtf", ignoreCase = true)
+    return url.contains("vidzee.site", ignoreCase = true)
 }
 
 private fun isMovenerdsUrl(url: String): Boolean {
@@ -244,9 +244,6 @@ private fun isMovenerdsUrl(url: String): Boolean {
 internal fun resolveAlternateServerUrl(url: String): String? {
     val lower = url.lowercase()
     return when {
-        lower.contains("vidzee.site") -> url.replace("vidzee.site", "player.vidzee.wtf", ignoreCase = true)
-        lower.contains("player.vidzee.wtf") -> url.replace("player.vidzee.wtf", "vidzee.site", ignoreCase = true)
-        lower.contains("vidzee.wtf") -> url.replace("vidzee.wtf", "vidzee.site", ignoreCase = true)
         lower.contains("player.vidfast.vc") -> url.replace("player.vidfast.vc", "vidfast.pro", ignoreCase = true)
         lower.contains("vidfast.vc") -> url.replace("vidfast.vc", "vidfast.pro", ignoreCase = true)
         lower.contains("vidrock.net") -> url.replace("vidrock.net", "vidrock.to", ignoreCase = true)
@@ -776,7 +773,7 @@ fun PlayerScreen(
         lastLoadedWebUrl = url
         lastLoadedSourceServerUrl = sourceServerUrl
         val baseDomain = NativeStreamSniffer.extractOrigin(url)?.let { "$it/" }
-        val effectiveDirect = useDirectMode ?: (isMovenerdsUrl(url) && url.contains("/watch/", ignoreCase = true))
+        val effectiveDirect = useDirectMode ?: (isVidzeeUrl(url) || (isMovenerdsUrl(url) && url.contains("/watch/", ignoreCase = true)))
         serverDirectWebAttempt = effectiveDirect
 
         // Use desktop Chrome UA across all servers so Cloudflare/bot checks don't stall on Linux TV UA
@@ -1172,6 +1169,50 @@ fun PlayerScreen(
                     resumeBackgroundWebView(wv)
                     loadUrlInWebView(wv, activeUrl, sourceServerUrl = activeUrl)
                 }
+            }
+        }
+    }
+
+    // Parallel direct API extraction for VidZee so playable HLS links arrive immediately
+    // with required headers even when the WebView embed SPA spins.
+    LaunchedEffect(activeUrl, preferBuiltInPlayer, tmdbId, isTv, season, episode, currentServer.id) {
+        val isTarget = isVidzeeUrl(activeUrl) || (customStreamUrl.isNullOrBlank() && currentServer.id == "vidzee")
+        if (!preferBuiltInPlayer || !isTarget) return@LaunchedEffect
+        val expectedUrl = activeUrl
+
+        var effectiveTmdbId = tmdbId
+        var effectiveIsTv = isTv
+        var effectiveSeason = season
+        var effectiveEpisode = episode
+
+        if (effectiveTmdbId <= 0) {
+            val parsed = VidzeeApiExtractor.extractTmdbInfoFromUrl(activeUrl)
+            if (parsed != null) {
+                effectiveTmdbId = parsed.first
+                effectiveSeason = parsed.second
+                effectiveEpisode = parsed.third
+                effectiveIsTv = activeUrl.contains("/tv/", ignoreCase = true)
+            }
+        }
+
+        if (effectiveTmdbId <= 0) return@LaunchedEffect
+
+        val extracted = VidzeeApiExtractor.extractStreams(
+            client = sharedOkHttpClient,
+            tmdbId = effectiveTmdbId,
+            isTv = effectiveIsTv,
+            season = effectiveSeason,
+            episode = effectiveEpisode,
+            userAgent = STANDARD_CHROME_UA
+        )
+        if (currentActiveUrl == expectedUrl && extracted.isNotEmpty()) {
+            val best = extracted.first()
+            registerCapturedStream(best)
+            extracted.drop(1).forEach { stream ->
+                registerCapturedStream(stream)
+            }
+            if (sniffedStream == null || !nativePlaybackStarted) {
+                sniffedStream = best
             }
         }
     }

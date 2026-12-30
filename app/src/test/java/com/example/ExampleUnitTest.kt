@@ -849,14 +849,7 @@ class ExampleUnitTest {
 
     @Test
     fun testAlternateMirrorResolutionAndHlsTxtDetection() {
-        assertEquals(
-            "https://player.vidzee.wtf/embed/movie/12345",
-            com.example.ui.screens.resolveAlternateServerUrl("https://vidzee.site/embed/movie/12345")
-        )
-        assertEquals(
-            "https://vidzee.site/embed/tv/94605/2/5",
-            com.example.ui.screens.resolveAlternateServerUrl("https://player.vidzee.wtf/embed/tv/94605/2/5")
-        )
+        assertNull(com.example.ui.screens.resolveAlternateServerUrl("https://vidzee.site/embed/movie/12345"))
         assertEquals(
             "https://vidfast.pro/movie/12345",
             com.example.ui.screens.resolveAlternateServerUrl("https://player.vidfast.vc/movie/12345")
@@ -899,6 +892,99 @@ class ExampleUnitTest {
             NativeStreamSniffer.detectMimeType("https://cdn.example.com/stream/hls.txt")
         )
         assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://example.com/robots.txt"))
+    }
+
+    @Test
+    fun testVidzeeApiExtractorJsonParsing() {
+        val sampleJson = """
+            {
+              "sources": [
+                {
+                  "url": "https://cdn1.1shows.app/movie/master.m3u8?token=xyz",
+                  "headers": {
+                    "Referer": "https://vidzee.site/"
+                  }
+                },
+                {
+                  "link": "https://cdn2.example.com/movie/audio.m3u8"
+                },
+                {
+                  "file": "https://cdn3.example.com/main/subs/er-cc-1/index.m3u8"
+                },
+                {
+                  "src": "https://cdn4.example.com/movie/1080p.mp4"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val parsed = com.example.data.extractor.VidzeeApiExtractor.parseStreamsJson(
+            rawJson = sampleJson,
+            userAgent = "Chrome-UA"
+        )
+        assertEquals(2, parsed.size)
+        assertEquals("https://cdn1.1shows.app/movie/master.m3u8?token=xyz", parsed[0].streamUrl)
+        assertEquals("https://vidzee.site/", parsed[0].referer)
+        assertEquals("https://vidzee.site", parsed[0].origin)
+        assertEquals("https://cdn4.example.com/movie/1080p.mp4", parsed[1].streamUrl)
+
+        val encryptedBlob = """{"c":"aGVsbG8gd29ybGQ="}"""
+        assertTrue(
+            com.example.data.extractor.VidzeeApiExtractor.parseStreamsJson(
+                rawJson = encryptedBlob,
+                userAgent = "Chrome-UA"
+            ).isEmpty()
+        )
+    }
+
+    @Test
+    fun testVidzeeNgCloudStreamHeadersAndUrlParsing() {
+        val movieInfo = com.example.data.extractor.VidzeeApiExtractor.extractTmdbInfoFromUrl(
+            "https://vidzee.site/embed/movie/550"
+        )
+        assertNotNull(movieInfo)
+        assertEquals(550, movieInfo?.first)
+        assertEquals(1, movieInfo?.second)
+        assertEquals(1, movieInfo?.third)
+
+        val tvInfo = com.example.data.extractor.VidzeeApiExtractor.extractTmdbInfoFromUrl(
+            "https://vidzee.site/embed/tv/1399/2/7"
+        )
+        assertNotNull(tvInfo)
+        assertEquals(1399, tvInfo?.first)
+        assertEquals(2, tvInfo?.second)
+        assertEquals(7, tvInfo?.third)
+
+        // ngcloud.app responses from core.vidzee.wtf API
+        val ngCloudJson = """
+            {
+              "language": "Auto",
+              "url": "https://cdn.ngcloud.app/movie/abc123xyz/bigtits.m3u8",
+              "headers": {}
+            }
+        """.trimIndent()
+        val parsed = com.example.data.extractor.VidzeeApiExtractor.parseStreamsJson(
+            rawJson = ngCloudJson,
+            userAgent = "Chrome-UA"
+        )
+        assertEquals(1, parsed.size)
+        assertEquals("https://cdn.ngcloud.app/movie/abc123xyz/bigtits.m3u8", parsed[0].streamUrl)
+        assertEquals("https://vidzee.wtf/", parsed[0].referer)
+        assertEquals("https://vidzee.wtf", parsed[0].origin)
+
+        // NativeStreamSniffer.buildRequestHeaders must keep https://vidzee.wtf/ referer across all fallback levels
+        val ngStream = parsed[0]
+        val lvl0 = NativeStreamSniffer.buildRequestHeaders(ngStream, 0, null, "Chrome-UA")
+        val lvl1 = NativeStreamSniffer.buildRequestHeaders(ngStream, 1, null, "Chrome-UA")
+        val lvl2 = NativeStreamSniffer.buildRequestHeaders(ngStream, 2, null, "Chrome-UA")
+        val lvl3 = NativeStreamSniffer.buildRequestHeaders(ngStream, 3, null, "Chrome-UA")
+        val lvl4 = NativeStreamSniffer.buildRequestHeaders(ngStream, 4, null, "Chrome-UA")
+
+        assertEquals("https://vidzee.wtf/", lvl0["Referer"])
+        assertEquals("https://vidzee.wtf/", lvl1["Referer"])
+        assertEquals("https://vidzee.wtf/", lvl2["Referer"])
+        assertEquals("https://vidzee.wtf/", lvl3["Referer"])
+        assertEquals("https://vidzee.wtf/", lvl4["Referer"])
     }
 }
 
