@@ -68,18 +68,18 @@ data class StreamServer(
                 tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "vidlink",
-                name = "VidLink Pro (سيرفر 6)",
-                description = "السيرفر البديل فائق السرعة - يدعم الترجمة والتشغيل المباشر",
-                movieUrlPattern = "https://vidlink.pro/movie/{id}",
-                tvUrlPattern = "https://vidlink.pro/tv/{id}/{s}/{e}"
-            ),
-            StreamServer(
                 id = "vidzee",
-                name = "VidZee (سيرفر 7)",
+                name = "VidZee (سيرفر 6)",
                 description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
                 movieUrlPattern = "https://vidzee.site/embed/movie/{id}?autoplay=true",
                 tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}?autoplay=true"
+            ),
+            StreamServer(
+                id = "vidlink",
+                name = "VidLink Pro (سيرفر 7)",
+                description = "السيرفر البديل فائق السرعة - يدعم الترجمة والتشغيل المباشر",
+                movieUrlPattern = "https://vidlink.pro/movie/{id}",
+                tvUrlPattern = "https://vidlink.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_net",
