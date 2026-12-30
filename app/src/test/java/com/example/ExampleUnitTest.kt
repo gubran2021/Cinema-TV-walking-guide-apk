@@ -713,11 +713,20 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testVidlyProShowsOnlyMainMasterM3u8() {
-        val mainMaster = NativeStreamSniffer.buildSniffedStream(
-            streamUrl = "https://api.rousav.tech/main/master.m3u8?token=abc",
+    fun testVidlyProShowsOnlySingleMainMasterM3u8() {
+        val mainMasterNoHeaders = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/master.m3u8?token=old",
             pageUrl = "https://vidly.pro/movie/12345",
             requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val mainMasterWithHeaders = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/master.m3u8?token=fresh",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = mapOf(
+                "Referer" to "https://vidly.pro/",
+                "Origin" to "https://vidly.pro"
+            ),
             userAgent = "TestUA"
         )
         val subtitlePlaylist = NativeStreamSniffer.buildSniffedStream(
@@ -747,19 +756,27 @@ class ExampleUnitTest {
 
         assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl(subtitlePlaylist.streamUrl))
         assertFalse(NativeStreamSniffer.isDirectMediaUrl(subtitlePlaylist.streamUrl))
-        assertTrue(NativeStreamSniffer.isMainMasterM3u8(mainMaster.streamUrl))
+        assertTrue(NativeStreamSniffer.isMainMasterM3u8(mainMasterWithHeaders.streamUrl))
         assertFalse(NativeStreamSniffer.isMainMasterM3u8(variantPlaylist.streamUrl))
         assertFalse(NativeStreamSniffer.isMainMasterM3u8(otherHostMaster.streamUrl))
         assertFalse(NativeStreamSniffer.isMainMasterM3u8(subtitlePlaylist.streamUrl))
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8("https://api.rousav.tech/main/master.m3u8.bak"))
 
-        val all = listOf(subtitlePlaylist, variantPlaylist, otherHostMaster, audioOnly, mainMaster)
+        val all = listOf(
+            subtitlePlaylist,
+            variantPlaylist,
+            otherHostMaster,
+            audioOnly,
+            mainMasterNoHeaders,
+            mainMasterWithHeaders
+        )
         val vidlyFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = true)
-        assertEquals(listOf(mainMaster), vidlyFiltered)
+        assertEquals(listOf(mainMasterWithHeaders), vidlyFiltered)
 
         val otherServerFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = false)
-        assertEquals(3, otherServerFiltered.size)
+        assertEquals(4, otherServerFiltered.size)
         assertTrue(
-            NativeStreamSniffer.streamQualityScore(mainMaster.streamUrl) >
+            NativeStreamSniffer.streamQualityScore(mainMasterWithHeaders.streamUrl) >
                 NativeStreamSniffer.streamQualityScore(otherHostMaster.streamUrl)
         )
     }

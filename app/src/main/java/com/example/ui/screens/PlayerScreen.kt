@@ -220,7 +220,7 @@ private const val STANDARD_CHROME_UA =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
 private fun isVidlyProUrl(url: String): Boolean {
-    return url.contains("vidly.pro/", ignoreCase = true)
+    return url.contains("vidly.pro", ignoreCase = true)
 }
 
 private fun isCinezoUrl(url: String): Boolean {
@@ -826,13 +826,20 @@ fun PlayerScreen(
             val existing = discoveredStreams[existingIdx]
             val merged = NativeStreamSniffer.mergeBetterStream(existing, captured)
             if (merged !== existing) {
-                discoveredStreams = NativeStreamSniffer
-                    .filterStreamsForServer(discoveredStreams.toMutableList().apply { set(existingIdx, merged) }, currentIsVidlyProActive)
+                discoveredStreams = NativeStreamSniffer.filterStreamsForServer(
+                    discoveredStreams.toMutableList().apply { set(existingIdx, merged) },
+                    currentIsVidlyProActive
+                )
                 upgradedStream = merged
             }
         } else {
+            val candidateList = if (currentIsVidlyProActive) {
+                listOf(captured) + discoveredStreams
+            } else {
+                discoveredStreams + captured
+            }
             discoveredStreams = NativeStreamSniffer
-                .filterStreamsForServer(discoveredStreams + captured, currentIsVidlyProActive)
+                .filterStreamsForServer(candidateList, currentIsVidlyProActive)
                 .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .take(20)
         }
@@ -902,7 +909,7 @@ fun PlayerScreen(
         }
         failedStreamUrlsForServer = updatedFailed
 
-        // 1. Try any other untried captured stream on the exact same server first (strictly excluding audio-only & subtitle links; Vidly Pro keeps only main/master.m3u8)
+        // 1. Try any other untried captured stream on the exact same server first (excluding audio-only & subtitle links; Vidly Pro keeps only main/master.m3u8)
         val nextCandidate = NativeStreamSniffer
             .filterStreamsForServer(discoveredStreams, currentIsVidlyProActive)
             .filter { it.streamUrl !in updatedFailed }

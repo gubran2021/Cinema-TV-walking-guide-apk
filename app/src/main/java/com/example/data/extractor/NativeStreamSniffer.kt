@@ -131,20 +131,22 @@ object NativeStreamSniffer {
      */
     fun isMainMasterM3u8(url: String): Boolean {
         if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return false
-        val pathWithoutQuery = url.lowercase().substringBefore('?').substringBefore('#')
-        return pathWithoutQuery.contains("main/master.m3u8")
+        val pathWithoutQuery = url.lowercase().substringBefore('?').substringBefore('#').trimEnd('/')
+        return pathWithoutQuery.endsWith("/main/master.m3u8") ||
+            pathWithoutQuery == "main/master.m3u8"
     }
 
     /**
      * Filters discovered streams for the active server:
      * - Always drops audio-only and subtitle playlists.
-     * - When [onlyMainMaster] is true (Vidly Pro), keeps exclusively main/master.m3u8.
+     * - When [onlyMainMaster] is true (Vidly Pro), keeps strictly ONE main/master.m3u8 entry,
+     *   preferring api.rousav.tech and streams with real captured headers/origin.
      */
     fun filterStreamsForServer(
         streams: List<SniffedStream>,
         onlyMainMaster: Boolean
     ): List<SniffedStream> {
-        return streams.filter { candidate ->
+        val base = streams.filter { candidate ->
             val url = candidate.streamUrl
             if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) {
                 false
@@ -154,6 +156,14 @@ object NativeStreamSniffer {
                 true
             }
         }
+        if (!onlyMainMaster || base.size <= 1) return base
+        return listOf(
+            base.sortedWith(
+                compareByDescending<SniffedStream> { it.streamUrl.contains("api.rousav.tech", ignoreCase = true) }
+                    .thenByDescending { it.hasRealRequestHeaders }
+                    .thenByDescending { it.hasExplicitOrigin }
+            ).first()
+        )
     }
 
     fun isDirectMediaUrl(url: String): Boolean {

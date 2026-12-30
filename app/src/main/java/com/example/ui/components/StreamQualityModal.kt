@@ -220,7 +220,10 @@ fun StreamQualityModal(
         runCatching { initialFocusRequester.requestFocus() }
     }
 
-    val activeProtocol = activeStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
+    val displayActiveStream = remember(activeStream, onlyMainMaster) {
+        activeStream?.takeIf { !onlyMainMaster || NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+    }
+    val activeProtocol = displayActiveStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
     val activeHeaderBadge = buildList {
         if (!activeProtocol.isNullOrBlank()) add(activeProtocol)
         if (!activeResolution.isNullOrBlank()) {
@@ -231,20 +234,22 @@ fun StreamQualityModal(
         }
     }.joinToString(" • ").ifBlank { if (isUsingNativePlayer) "مباشر" else "جاري الالتقاط" }
 
-    val orderedStreams = remember(discoveredStreams, activeStream, onlyMainMaster) {
-        val combined = if (activeStream == null) {
+    val orderedStreams = remember(discoveredStreams, displayActiveStream, onlyMainMaster) {
+        val combined = if (displayActiveStream == null) {
             discoveredStreams
         } else {
-            listOf(activeStream) + discoveredStreams
+            listOf(displayActiveStream) + discoveredStreams
         }
-        NativeStreamSniffer.filterStreamsForServer(combined, onlyMainMaster)
-            .distinctBy { it.streamUrl }
-            .sortedWith(
-                compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
-                    .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
-                    .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
-                    .thenByDescending { it.streamUrl == activeStream?.streamUrl }
-            )
+        val filtered = NativeStreamSniffer.filterStreamsForServer(
+            combined.distinctBy { it.streamUrl },
+            onlyMainMaster
+        )
+        filtered.sortedWith(
+            compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+                .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
+                .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                .thenByDescending { it.streamUrl == displayActiveStream?.streamUrl }
+        )
     }
 
     Dialog(
@@ -350,12 +355,12 @@ fun StreamQualityModal(
                                     Icon(
                                         imageVector = Icons.Default.Sensors,
                                         contentDescription = null,
-                                        tint = if (activeStream != null) CinemaCyan else CinemaGold,
+                                        tint = if (displayActiveStream != null) CinemaCyan else CinemaGold,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = if (activeStream != null) "البث النشط الآن" else "بانتظار التقاط رابط البث",
-                                        color = if (activeStream != null) CinemaCyan else CinemaGold,
+                                        text = if (displayActiveStream != null) "البث النشط الآن" else "بانتظار التقاط رابط البث",
+                                        color = if (displayActiveStream != null) CinemaCyan else CinemaGold,
                                         fontSize = 13.sp,
                                         fontWeight = FontWeight.Bold
                                     )
@@ -395,7 +400,7 @@ fun StreamQualityModal(
                                     )
                                 }
 
-                                if (activeStream != null) {
+                                if (displayActiveStream != null) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier
@@ -405,7 +410,7 @@ fun StreamQualityModal(
                                             .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp)
                                     ) {
                                         Text(
-                                            text = activeStream.streamUrl,
+                                            text = displayActiveStream.streamUrl,
                                             color = TextWhite.copy(alpha = 0.85f),
                                             fontSize = 11.sp,
                                             maxLines = 1,
@@ -414,7 +419,7 @@ fun StreamQualityModal(
                                             modifier = Modifier.weight(1f)
                                         )
                                         IconButton(
-                                            onClick = { onCopyStreamUrl(activeStream.streamUrl) },
+                                            onClick = { onCopyStreamUrl(displayActiveStream.streamUrl) },
                                             modifier = Modifier.testTag("btn_copy_active_stream_url")
                                         ) {
                                             Icon(
@@ -795,7 +800,7 @@ fun StreamQualityModal(
                         }
                     } else {
                         items(orderedStreams, key = { "stream_${it.streamUrl}" }) { candidate ->
-                            val isActiveCandidate = activeStream?.streamUrl == candidate.streamUrl
+                            val isActiveCandidate = displayActiveStream?.streamUrl == candidate.streamUrl
                             val protocol = formatStreamProtocolBadge(candidate.streamUrl, candidate.mimeType)
                             val hint = inferStreamQualityHint(candidate.streamUrl)
                             val host = extractStreamHost(candidate.streamUrl)
