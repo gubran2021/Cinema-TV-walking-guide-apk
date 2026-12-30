@@ -86,11 +86,63 @@ object NativeStreamSniffer {
         return false
     }
 
+    private val SUBTITLE_PLAYLIST_REGEX =
+        Regex("(^|[/_.-])(subs|subtitles?|captions?|webvtt|er-cc|cc[-_]?\\d+)([/_.-]|$)")
+
+    /**
+     * Identifies HLS/DASH subtitle and closed-caption sub-playlists (e.g. main/subs/er-cc-1/index.m3u8)
+     * so they are never treated, displayed, or played as video stream links.
+     */
+    fun isSubtitlePlaylistUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        if (lower.contains("master.m3u8") || lower.contains("master.txt") ||
+            lower.contains("mime=video") || lower.contains("type=video") ||
+            lower.contains("format=video")
+        ) {
+            return false
+        }
+
+        val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
+        if (lower.contains("main/subs/") ||
+            pathWithoutQuery.contains("/subs/") ||
+            pathWithoutQuery.contains("/sub/") ||
+            pathWithoutQuery.contains("/subtitles/") ||
+            pathWithoutQuery.contains("/subtitle/") ||
+            pathWithoutQuery.contains("/captions/") ||
+            pathWithoutQuery.contains("/caption/") ||
+            pathWithoutQuery.contains("/cc/") ||
+            pathWithoutQuery.contains("/webvtt/") ||
+            pathWithoutQuery.contains("/vtt/") ||
+            pathWithoutQuery.contains("/srt/") ||
+            SUBTITLE_PLAYLIST_REGEX.containsMatchIn(pathWithoutQuery)
+        ) {
+            return true
+        }
+
+        return lower.contains("mime=text") ||
+            lower.contains("type=subtitle") ||
+            lower.contains("type=subtitles") ||
+            lower.contains("type=caption") ||
+            lower.contains("type=captions") ||
+            lower.contains("kind=subtitle") ||
+            lower.contains("kind=subtitles") ||
+            lower.contains("kind=caption") ||
+            lower.contains("kind=captions") ||
+            lower.contains("format=vtt") ||
+            lower.contains("format=srt") ||
+            lower.contains("subtitle_only") ||
+            lower.contains("sub_only")
+    }
+
+    fun isNonVideoStreamUrl(url: String): Boolean {
+        return isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)
+    }
+
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
-        if (isAudioOnlyUrl(url)) return false
+        if (isNonVideoStreamUrl(url)) return false
 
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
@@ -184,7 +236,7 @@ object NativeStreamSniffer {
     }
 
     fun isMasterM3u8(url: String): Boolean {
-        return !isAudioOnlyUrl(url) && url.lowercase().contains("master.m3u8")
+        return !isNonVideoStreamUrl(url) && url.lowercase().contains("master.m3u8")
     }
 
     private val TOKEN_2K_REGEX = Regex("(^|[^a-z0-9])2k([^a-z0-9]|$)")
@@ -223,7 +275,7 @@ object NativeStreamSniffer {
      * followed by DASH/master manifests, then HLS and muxed video+audio streams up to 4K/2K/1440p/1080p.
      */
     fun streamQualityScore(url: String): Int {
-        if (isAudioOnlyUrl(url)) return -100
+        if (isNonVideoStreamUrl(url)) return -100
         val lower = url.lowercase()
         val isHls = lower.contains(".m3u8") || lower.contains("format=hls")
         val hlsBonus = if (isHls) 4 else 0

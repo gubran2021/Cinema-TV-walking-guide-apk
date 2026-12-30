@@ -711,5 +711,28 @@ class ExampleUnitTest {
         assertEquals(1L, com.example.ui.screens.remainingAutoSwitchSeconds(34_999L))
         assertEquals(0L, com.example.ui.screens.remainingAutoSwitchSeconds(35_000L))
     }
+
+    @Test
+    fun testSubtitlePlaylistUrlsAreExcluded() {
+        val ccPlaylist = "https://cdn.example.com/main/subs/er-cc-1/index.m3u8"
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl(ccPlaylist))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("main/subs/er-cc-1/index.m3u8"))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/en-cc-1/index.m3u8"))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/subs/ar.m3u8"))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/subtitles.m3u8"))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/captions/eng.m3u8"))
+
+        assertTrue(NativeStreamSniffer.isNonVideoStreamUrl(ccPlaylist))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl(ccPlaylist))
+        assertFalse(NativeStreamSniffer.isMasterM3u8(ccPlaylist))
+        assertEquals(-100, NativeStreamSniffer.streamQualityScore(ccPlaylist))
+
+        // Real video playlists must stay allowed
+        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/master.m3u8"))
+        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/s1080p-v1-a1.m3u8"))
+        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/movies/access-granted/1080p.m3u8"))
+        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/movies/submarine/1080p.m3u8"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/hls/s1080p-v1-a1.m3u8"))
+    }
 }
 
