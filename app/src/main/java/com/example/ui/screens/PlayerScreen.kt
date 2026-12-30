@@ -232,6 +232,17 @@ private fun isVidzeeUrl(url: String): Boolean {
         url.contains("vidzee.wtf/", ignoreCase = true)
 }
 
+internal const val MIN_AUTO_SWITCH_WAIT_MS = 35_000L
+
+internal fun canAutoSwitchServer(elapsedMs: Long, minWaitMs: Long = MIN_AUTO_SWITCH_WAIT_MS): Boolean {
+    return elapsedMs >= minWaitMs
+}
+
+internal fun remainingAutoSwitchSeconds(elapsedMs: Long, minWaitMs: Long = MIN_AUTO_SWITCH_WAIT_MS): Long {
+    val remainingMs = (minWaitMs - elapsedMs).coerceAtLeast(0L)
+    return if (remainingMs == 0L) 0L else (remainingMs + 999L) / 1000L
+}
+
 internal fun isExactServerDocumentUrl(requestUrl: String, activeUrl: String): Boolean {
     if (requestUrl.isBlank() || activeUrl.isBlank()) return false
     val reqClean = requestUrl.substringBefore('#').substringBefore('?').trimEnd('/')
@@ -631,6 +642,8 @@ fun PlayerScreen(
     var streamRetryNonce by remember { mutableIntStateOf(0) }
     var mainFrameFatalErrorCode by remember { mutableIntStateOf(0) }
     var mainFrameFatalErrorUrl by remember { mutableStateOf<String?>(null) }
+    var currentServerAttemptStartedAtMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var webViewRecreateKey by remember { mutableIntStateOf(0) }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -838,28 +851,33 @@ fun PlayerScreen(
 
     fun tryAdvanceToNextServerConfirmed(bannerPrefix: String): Boolean {
         val total = orderedServers.size
-        if (autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
-            exoPlayerInstance?.stop()
-            exoPlayerInstance?.clearMediaItems()
-            resetServerVerificationState()
-            isUsingNativePlayer = false
-            nativePlaybackStarted = false
-            nativeIsBuffering = false
-            showBufferingOverlay = false
-            webFallbackRevealed = false
-            sniffedStream = null
-            hasBridgeTime = false
-            isLoading = true
-            mediaCodecDecoder.reset()
-            autoSwitchAttempts += 1
-            val nextIdx = (serverIndex + 1) % total
-            val nextServer = orderedServers[nextIdx]
-            serverIndex = nextIdx
-            resumeBackgroundWebView(webViewInstance)
-            triggerHudBanner("$bannerPrefix ${nextServer.name}")
-            return true
+        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank() || autoSwitchAttempts >= total - 1) {
+            return false
         }
-        return false
+        val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
+        if (!canAutoSwitchServer(elapsedMs)) {
+            return false
+        }
+        exoPlayerInstance?.stop()
+        exoPlayerInstance?.clearMediaItems()
+        resetServerVerificationState()
+        currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
+        isUsingNativePlayer = false
+        nativePlaybackStarted = false
+        nativeIsBuffering = false
+        showBufferingOverlay = false
+        webFallbackRevealed = false
+        sniffedStream = null
+        hasBridgeTime = false
+        isLoading = true
+        mediaCodecDecoder.reset()
+        autoSwitchAttempts += 1
+        val nextIdx = (serverIndex + 1) % total
+        val nextServer = orderedServers[nextIdx]
+        serverIndex = nextIdx
+        resumeBackgroundWebView(webViewInstance)
+        triggerHudBanner("$bannerPrefix ${nextServer.name}")
+        return true
     }
 
     // Attempts every recovery option on the current server before allowing failover to another server.
@@ -951,7 +969,24 @@ fun PlayerScreen(
             return true
         }
 
-        // 4. Only now is the current server confirmed unplayable — allow switching to the next server
+        // 4. Only now — and strictly after 35 seconds — allow switching to the next server
+        val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
+        val remainingSec = remainingAutoSwitchSeconds(elapsedMs)
+        val canEventuallySwitch = autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < orderedServers.size - 1
+        if (canEventuallySwitch && remainingSec > 0L) {
+            exoPlayerInstance?.stop()
+            isUsingNativePlayer = false
+            nativePlaybackStarted = false
+            nativeIsBuffering = false
+            showBufferingOverlay = false
+            webFallbackRevealed = false
+            isLoading = true
+            sniffedStream = null
+            resumeBackgroundWebView(webViewInstance)
+            triggerHudBanner("⏳ جاري انتظار السيرفر الحالي ($remainingSec ثانية متبقية قبل الانتقال)...")
+            return true
+        }
+
         val switched = tryAdvanceToNextServerConfirmed(confirmBannerPrefix)
         if (!switched) {
             exoPlayerInstance?.stop()
@@ -978,6 +1013,7 @@ fun PlayerScreen(
         exoPlayerInstance?.stop()
         exoPlayerInstance?.clearMediaItems()
         resetServerVerificationState()
+        currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
         isUsingNativePlayer = false
         nativePlaybackStarted = false
         nativeIsBuffering = false
@@ -1064,15 +1100,19 @@ fun PlayerScreen(
     // If 35 seconds elapse on the current server and the video has NOT appeared on screen, auto-switch to the next server.
     LaunchedEffect(activeUrl, autoServerEnabled) {
         if (!autoServerEnabled || !customStreamUrl.isNullOrBlank()) return@LaunchedEffect
-        var elapsedMs = 0L
-        while (elapsedMs < 35_000L) {
+        val startedAtMs = SystemClock.elapsedRealtime()
+        currentServerAttemptStartedAtMs = startedAtMs
+        while (true) {
             delay(1_000L)
             val isVideoVisible = (isUsingNativePlayer && nativePlaybackStarted) ||
                 (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
             if (isVideoVisible) {
                 return@LaunchedEffect
             }
-            elapsedMs += 1_000L
+            val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
+            if (canAutoSwitchServer(elapsedMs)) {
+                break
+            }
         }
         // Brief grace period (up to +10s) if the player has already buffered real media bytes
         var graceMs = 0L
@@ -1129,13 +1169,14 @@ fun PlayerScreen(
                             continue
                         }
 
+                        val totalServerElapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
                         if (serverReloadRetryDone &&
                             autoServerEnabled &&
                             customStreamUrl.isNullOrBlank() &&
-                            (stageElapsedMs >= 18_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 10_000L))
+                            canAutoSwitchServer(totalServerElapsedMs)
                         ) {
-                            // Stage 2 (total 35s): Current server failed initial load AND full reload retry
-                            val switched = tryAdvanceToNextServerConfirmed("⚠️ تم التأكد من عدم عمل السيرفر — انتقال تلقائي إلى:")
+                            // Stage 2 (strictly >= 35s): Current server failed initial load AND full reload retry
+                            val switched = tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية دون عمل السيرفر — انتقال تلقائي إلى:")
                             if (switched) {
                                 break
                             } else if (!announcedAllExhausted) {
@@ -2161,6 +2202,7 @@ fun PlayerScreen(
         serverIndex = (serverIndex + delta + total) % total
         autoSwitchAttempts = 0
         resetServerVerificationState()
+        currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
         val newServer = orderedServers[serverIndex]
         triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
         isLoading = true
@@ -3166,6 +3208,7 @@ fun PlayerScreen(
     ) {
 
         // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses full-viewport iframe wrapper like Vidly Pro with Direct/Iframe retry for all servers)
+        androidx.compose.runtime.key(webViewRecreateKey) {
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -3272,9 +3315,15 @@ fun PlayerScreen(
                                     (view?.parent as? ViewGroup)?.removeView(view)
                                     view?.destroy()
                                 }
+                                if (webViewInstance === view) {
+                                    webViewInstance = null
+                                }
                                 if (!isUsingNativePlayer) {
-                                    switchServer(1)
-                                    triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
+                                    // Recreate WebView on the SAME server without skipping before the 35-second window
+                                    lastLoadedWebUrl = null
+                                    backgroundWebViewBlanked[0] = false
+                                    webViewRecreateKey += 1
+                                    triggerHudBanner("🔄 تم استرداد مشغل الصفحة على نفس السيرفر...")
                                 }
                             }
                             return true
@@ -3628,6 +3677,7 @@ fun PlayerScreen(
                 }
             }
         )
+        }
 
         // 2. BUILT-IN NATIVE VIDEO PLAYER (Media3 ExoPlayer with TextureView + GPU HDR)
         if (isUsingNativePlayer) {
@@ -4632,6 +4682,7 @@ fun PlayerScreen(
                     serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
                     autoSwitchAttempts = 0
                     resetServerVerificationState()
+                    currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
                     isLoading = true
                     hasBridgeTime = false
                     isUsingNativePlayer = false

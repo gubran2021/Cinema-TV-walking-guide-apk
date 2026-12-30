@@ -696,5 +696,20 @@ class ExampleUnitTest {
         assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/6", tvEpisodeUrl))
         assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://player.cinezo.live/embed/tv/94605/2/5", tvEpisodeUrl))
     }
+
+    @Test
+    fun testStrict35SecondAutoSwitchGate() {
+        assertEquals(35_000L, com.example.ui.screens.MIN_AUTO_SWITCH_WAIT_MS)
+        assertFalse(com.example.ui.screens.canAutoSwitchServer(0L))
+        assertFalse(com.example.ui.screens.canAutoSwitchServer(10_000L))
+        assertFalse(com.example.ui.screens.canAutoSwitchServer(34_999L))
+        assertTrue(com.example.ui.screens.canAutoSwitchServer(35_000L))
+        assertTrue(com.example.ui.screens.canAutoSwitchServer(42_000L))
+
+        assertEquals(35L, com.example.ui.screens.remainingAutoSwitchSeconds(0L))
+        assertEquals(25L, com.example.ui.screens.remainingAutoSwitchSeconds(10_000L))
+        assertEquals(1L, com.example.ui.screens.remainingAutoSwitchSeconds(34_999L))
+        assertEquals(0L, com.example.ui.screens.remainingAutoSwitchSeconds(35_000L))
+    }
 }
 
