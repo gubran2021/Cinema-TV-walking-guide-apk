@@ -733,5 +733,177 @@ class ExampleUnitTest {
         val queryTrap = "https://cdn.example.com/hls/720p.m3u8?next=main/master.m3u8"
         assertFalse(NativeStreamSniffer.isMainMasterM3u8(queryTrap))
     }
+
+    @Test
+    fun testEmbeddedAudioAndSubtitlesFixes() {
+        // Standalone subtitle playlists must never be sniffed as video streams
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/main/subs/er-cc-1/index.m3u8"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/main/subs/er-cc-1/index.m3u8"))
+        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/main/master.m3u8"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/main/master.m3u8"))
+
+        // Embedded subtitle badge inspects codecs when Media3 reports application/x-media3-cues
+        val vttSub = com.example.ui.components.EmbeddedSubtitleTrack(
+            id = com.example.ui.components.buildEmbeddedSubtitleTrackId(
+                groupIndex = 2,
+                trackIndex = 0,
+                languageCode = "en",
+                label = "English",
+                codecs = "text/vtt",
+                mimeType = "application/x-media3-cues"
+            ),
+            groupIndex = 2,
+            trackIndex = 0,
+            label = "English",
+            languageCode = "en",
+            mimeType = "application/x-media3-cues",
+            isSelected = true,
+            isSupported = true,
+            codecs = "text/vtt"
+        )
+        assertEquals("VTT", vttSub.formatBadge)
+
+        // Stable audio track IDs stay unchanged across bitrate fluctuations
+        val aud1 = com.example.ui.components.buildEmbeddedAudioTrackId(1, 0, "ar", "Arabic", "mp4a.40.2", 2)
+        val aud2 = com.example.ui.components.buildEmbeddedAudioTrackId(1, 0, "AR", "Arabic", "mp4a.40.2", 2)
+        assertEquals(aud1, aud2)
+
+        // Selected non-Arabic embedded subtitle must display instead of being dropped or replaced by online Arabic
+        val selectedEnglishShown = com.example.ui.components.resolveSubtitleOverlayText(
+            subtitlesEnabled = true,
+            isExplicitOnlineTrack = false,
+            embeddedSubtitlesEnabled = true,
+            selectedEmbeddedSubtitleTrackId = vttSub.id,
+            isLiveAiTrackSelected = false,
+            hasEmbeddedSubtitles = true,
+            embeddedDisplayText = "Hello world!",
+            embeddedContainsArabic = false,
+            activeOnlineText = "ترجمة أونلاين",
+            aiSmartSubtitlesEnabled = true,
+            hasNoOnlineCues = false,
+            liveAiArabicText = null
+        )
+        assertEquals("Hello world!", selectedEnglishShown)
+
+        // Silent gap during an explicitly selected embedded subtitle should not flash online Arabic text
+        val selectedGapReturnsNull = com.example.ui.components.resolveSubtitleOverlayText(
+            subtitlesEnabled = true,
+            isExplicitOnlineTrack = false,
+            embeddedSubtitlesEnabled = true,
+            selectedEmbeddedSubtitleTrackId = vttSub.id,
+            isLiveAiTrackSelected = false,
+            hasEmbeddedSubtitles = true,
+            embeddedDisplayText = null,
+            embeddedContainsArabic = false,
+            activeOnlineText = "ترجمة أونلاين",
+            aiSmartSubtitlesEnabled = true,
+            hasNoOnlineCues = false,
+            liveAiArabicText = null
+        )
+        assertNull(selectedGapReturnsNull)
+
+        // Default mode still displays online Arabic SRT when no embedded track is active
+        val defaultOnlineShown = com.example.ui.components.resolveSubtitleOverlayText(
+            subtitlesEnabled = true,
+            isExplicitOnlineTrack = false,
+            embeddedSubtitlesEnabled = false,
+            selectedEmbeddedSubtitleTrackId = null,
+            isLiveAiTrackSelected = false,
+            hasEmbeddedSubtitles = false,
+            embeddedDisplayText = null,
+            embeddedContainsArabic = false,
+            activeOnlineText = "ترجمة عربية",
+            aiSmartSubtitlesEnabled = true,
+            hasNoOnlineCues = false,
+            liveAiArabicText = null
+        )
+        assertEquals("ترجمة عربية", defaultOnlineShown)
+    }
+
+    @Test
+    fun testArabicFirstAudioAndSubtitleSuppressionRules() {
+        val frenchAudio = com.example.ui.components.EmbeddedAudioTrack(
+            id = "aud_0_0_fr", groupIndex = 0, trackIndex = 0, label = "French",
+            languageCode = "fr", channelCount = 2, sampleRate = 48000, bitrateBps = 128000,
+            codecs = "mp4a.40.2", mimeType = "audio/mp4a-latm", isSelected = true, isSupported = true
+        )
+        val englishAudio = com.example.ui.components.EmbeddedAudioTrack(
+            id = "aud_0_1_en", groupIndex = 0, trackIndex = 1, label = "EN Stereo",
+            languageCode = null, channelCount = 2, sampleRate = 48000, bitrateBps = 128000,
+            codecs = "mp4a.40.2", mimeType = "audio/mp4a-latm", isSelected = false, isSupported = true
+        )
+        val arabicAudio = com.example.ui.components.EmbeddedAudioTrack(
+            id = "aud_0_2_ar", groupIndex = 0, trackIndex = 2, label = "AR Dolby",
+            languageCode = null, channelCount = 6, sampleRate = 48000, bitrateBps = 384000,
+            codecs = "ec-3", mimeType = "audio/eac3", isSelected = false, isSupported = true
+        )
+        val falsePositiveArt = com.example.ui.components.EmbeddedAudioTrack(
+            id = "aud_0_3_art", groupIndex = 0, trackIndex = 3, label = "Art Commentary",
+            languageCode = "und", channelCount = 2, sampleRate = 48000, bitrateBps = 128000,
+            codecs = "mp4a.40.2", mimeType = "audio/mp4a-latm", isSelected = false, isSupported = true
+        )
+
+        // Token detection avoids false positives
+        assertTrue(englishAudio.isEnglishTrack)
+        assertTrue(arabicAudio.isArabicTrack)
+        assertFalse(falsePositiveArt.isArabicTrack)
+        assertFalse(falsePositiveArt.isEnglishTrack)
+
+        // Fallback to English when Arabic is absent
+        val pickWithoutAr = com.example.ui.components.selectPreferredAutoAudioTrack(listOf(frenchAudio, englishAudio))
+        assertEquals(englishAudio.id, pickWithoutAr?.id)
+        assertTrue(com.example.ui.components.shouldAutoSwitchAudioTrack(frenchAudio, pickWithoutAr))
+
+        // Prefer Arabic first whenever available, even upgrading from active English
+        val activeEnglish = englishAudio.copy(isSelected = true)
+        val pickWithAr = com.example.ui.components.selectPreferredAutoAudioTrack(listOf(frenchAudio, activeEnglish, arabicAudio))
+        assertEquals(arabicAudio.id, pickWithAr?.id)
+        assertTrue(com.example.ui.components.shouldAutoSwitchAudioTrack(activeEnglish, pickWithAr))
+
+        // Do not loop when Arabic is already active
+        val activeArabic = arabicAudio.copy(isSelected = true)
+        assertFalse(com.example.ui.components.shouldAutoSwitchAudioTrack(activeArabic, activeArabic))
+
+        // ALL automatic subtitles (embedded, online, AI) must be suppressed when audio is Arabic
+        assertNull(
+            com.example.ui.components.resolveSubtitleOverlayText(
+                subtitlesEnabled = true,
+                isExplicitOnlineTrack = false,
+                embeddedSubtitlesEnabled = true,
+                selectedEmbeddedSubtitleTrackId = "sub_ar",
+                isLiveAiTrackSelected = false,
+                hasEmbeddedSubtitles = true,
+                embeddedDisplayText = "مرحبا",
+                embeddedContainsArabic = true,
+                activeOnlineText = "ترجمة أونلاين",
+                aiSmartSubtitlesEnabled = true,
+                hasNoOnlineCues = false,
+                liveAiArabicText = "ترجمة ذكية",
+                activeAudioIsArabic = true,
+                userManuallyEnabledSubs = false
+            )
+        )
+
+        // Manual subtitle override still works if the user explicitly turns it on
+        assertEquals(
+            "مرحبا",
+            com.example.ui.components.resolveSubtitleOverlayText(
+                subtitlesEnabled = true,
+                isExplicitOnlineTrack = false,
+                embeddedSubtitlesEnabled = true,
+                selectedEmbeddedSubtitleTrackId = "sub_ar",
+                isLiveAiTrackSelected = false,
+                hasEmbeddedSubtitles = true,
+                embeddedDisplayText = "مرحبا",
+                embeddedContainsArabic = true,
+                activeOnlineText = "ترجمة أونلاين",
+                aiSmartSubtitlesEnabled = true,
+                hasNoOnlineCues = false,
+                liveAiArabicText = null,
+                activeAudioIsArabic = true,
+                userManuallyEnabledSubs = true
+            )
+        )
+    }
 }
 

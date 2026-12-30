@@ -86,11 +86,33 @@ object NativeStreamSniffer {
         return false
     }
 
+    /**
+     * Detects standalone HLS/DASH subtitle playlists (e.g. `.../main/subs/er-cc-1/index.m3u8`)
+     * so they are never selected as a video stream instead of the real video/master playlist.
+     */
+    fun isSubtitlePlaylistUrl(url: String): Boolean {
+        val lower = url.lowercase()
+        val path = lower.substringBefore('?').substringBefore('#')
+        if (path.contains("master.m3u8") || path.contains("master.txt")) return false
+        return path.contains("/subs/") ||
+            path.contains("/sub/") ||
+            path.contains("/subtitles/") ||
+            path.contains("/subtitle/") ||
+            path.contains("/captions/") ||
+            path.contains("/caption/") ||
+            path.contains("er-cc-") ||
+            path.contains("/cc-") ||
+            lower.contains("type=subtitle") ||
+            lower.contains("type=subtitles") ||
+            lower.contains("mime=text")
+    }
+
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
         if (isAudioOnlyUrl(url)) return false
+        if (isSubtitlePlaylistUrl(url)) return false
 
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
