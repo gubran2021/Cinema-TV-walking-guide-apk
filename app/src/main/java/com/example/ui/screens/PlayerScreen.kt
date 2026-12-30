@@ -820,7 +820,7 @@ fun PlayerScreen(
             }
         } else {
             discoveredStreams = (discoveredStreams + captured)
-                .filter { !NativeStreamSniffer.isNonVideoStreamUrl(it.streamUrl) }
+                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
                 .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .take(20)
         }
@@ -831,10 +831,13 @@ fun PlayerScreen(
                 sniffedStream = upgradedStream
                 return
             }
+            val isMainMasterUpgrade = latest != null &&
+                NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl) &&
+                !NativeStreamSniffer.isMainMasterM3u8(latest.streamUrl)
             val isMasterUpgrade = latest != null &&
                 NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
                 !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
-            val canUpgradeToMaster = isMasterUpgrade &&
+            val canUpgradeToMaster = (isMainMasterUpgrade || isMasterUpgrade) &&
                 (!nativePlaybackStarted || playbackPosMs < 10_000L)
             if (latest == null ||
                 canUpgradeToMaster ||
@@ -892,7 +895,7 @@ fun PlayerScreen(
 
         // 1. Try any other untried captured stream on the exact same server first (strictly excluding audio-only links)
         val nextCandidate = discoveredStreams
-            .filter { it.streamUrl !in updatedFailed && !NativeStreamSniffer.isNonVideoStreamUrl(it.streamUrl) }
+            .filter { it.streamUrl !in updatedFailed && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
             .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
         if (nextCandidate != null) {
             exoPlayerInstance?.stop()
@@ -1144,7 +1147,7 @@ fun PlayerScreen(
                 if (!isUsingNativePlayer && sniffedStream == null) {
                     // Never abandon a server if an untried captured stream is already waiting (excluding audio links)
                     val pendingCandidate = discoveredStreams
-                        .filter { it.streamUrl !in failedStreamUrlsForServer && !NativeStreamSniffer.isNonVideoStreamUrl(it.streamUrl) }
+                        .filter { it.streamUrl !in failedStreamUrlsForServer && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
                         .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     if (preferBuiltInPlayer && pendingCandidate != null) {
                         sniffedStream = pendingCandidate
@@ -1811,6 +1814,17 @@ fun PlayerScreen(
                     }
                     if (playbackState == Player.STATE_READY) {
                         val currentUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl.orEmpty()
+                        if (!NativeStreamSniffer.isMainMasterM3u8(currentUrl)) {
+                            val waitingMainMaster = discoveredStreams.firstOrNull {
+                                NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) &&
+                                    it.streamUrl !in failedStreamUrlsForServer
+                            }
+                            if (waitingMainMaster != null) {
+                                nativePlaybackStarted = false
+                                sniffedStream = waitingMainMaster
+                                return
+                            }
+                        }
                         if (!NativeStreamSniffer.isMasterM3u8(currentUrl)) {
                             val waitingMaster = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isMasterM3u8(it.streamUrl) &&
@@ -2074,8 +2088,16 @@ fun PlayerScreen(
     // stop competing for network bandwidth, CPU/GPU, and hardware video decoders during 1440x1080/2K playback.
     LaunchedEffect(nativePlaybackStarted, isUsingNativePlayer, activePlayerStreamUrl) {
         if (nativePlaybackStarted && isUsingNativePlayer) {
-            val isMaster = NativeStreamSniffer.isMasterM3u8(activePlayerStreamUrl.orEmpty())
-            delay(if (isMaster) 2_000L else 6_000L)
+            val activeStream = activePlayerStreamUrl.orEmpty()
+            val isMainMaster = NativeStreamSniffer.isMainMasterM3u8(activeStream)
+            val isMaster = NativeStreamSniffer.isMasterM3u8(activeStream)
+            delay(
+                when {
+                    isMainMaster -> 2_000L
+                    isMaster -> 3_500L
+                    else -> 6_000L
+                }
+            )
             if (nativePlaybackStarted && isUsingNativePlayer) {
                 pauseBackgroundWebView(webViewInstance, blankPage = true)
             }
@@ -3259,7 +3281,7 @@ fun PlayerScreen(
                                 }
                             },
                             onStreamUrlDetected = { detectedUrl ->
-                                if (!NativeStreamSniffer.isNonVideoStreamUrl(detectedUrl) &&
+                                if (!NativeStreamSniffer.isAudioOnlyUrl(detectedUrl) &&
                                     NativeStreamSniffer.isDirectMediaUrl(detectedUrl)
                                 ) {
                                     val captured = NativeStreamSniffer.buildSniffedStream(
@@ -3411,7 +3433,7 @@ fun PlayerScreen(
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString() ?: return null
                             // Intercept real video HLS (.m3u8) / DASH (.mpd) / MP4 streams, strictly rejecting audio-only URLs
-                            if (!NativeStreamSniffer.isNonVideoStreamUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
+                            if (!NativeStreamSniffer.isAudioOnlyUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
                                 val captured = NativeStreamSniffer.buildSniffedStream(
                                     streamUrl = reqUrl,
                                     pageUrl = lastLoadedWebUrl ?: currentActiveUrl,
@@ -3480,20 +3502,6 @@ fun PlayerScreen(
                                             }
                                             if (resolved.indexOf('http://') !== 0 && resolved.indexOf('https://') !== 0) return;
                                             var lower = resolved.toLowerCase();
-                                            var lowerPath = lower.split('?')[0].split('#')[0];
-                                            if (lowerPath.indexOf('master.m3u8') === -1 && lowerPath.indexOf('master.txt') === -1) {
-                                                if (lowerPath.indexOf('/subs/') !== -1 ||
-                                                    lowerPath.indexOf('/sub/') !== -1 ||
-                                                    lowerPath.indexOf('/subtitles/') !== -1 ||
-                                                    lowerPath.indexOf('/subtitle/') !== -1 ||
-                                                    lowerPath.indexOf('/captions/') !== -1 ||
-                                                    lowerPath.indexOf('/cc/') !== -1 ||
-                                                    lowerPath.indexOf('er-cc') !== -1 ||
-                                                    lower.indexOf('main/subs/') !== -1
-                                                ) {
-                                                    return;
-                                                }
-                                            }
                                             if (lower.indexOf('.m3u8') !== -1 ||
                                                 lower.indexOf('.mpd') !== -1 ||
                                                 lower.indexOf('.mp4') !== -1 ||

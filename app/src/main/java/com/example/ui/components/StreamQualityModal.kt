@@ -237,10 +237,11 @@ fun StreamQualityModal(
             listOf(activeStream) + discoveredStreams
         }
         combined
-            .filter { !NativeStreamSniffer.isNonVideoStreamUrl(it.streamUrl) }
+            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
             .distinctBy { it.streamUrl }
             .sortedWith(
-                compareByDescending<SniffedStream> { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
+                compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+                    .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
                     .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     .thenByDescending { it.streamUrl == activeStream?.streamUrl }
             )

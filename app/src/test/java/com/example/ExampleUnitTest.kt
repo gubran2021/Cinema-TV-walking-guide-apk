@@ -713,26 +713,25 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testSubtitlePlaylistUrlsAreExcluded() {
-        val ccPlaylist = "https://cdn.example.com/main/subs/er-cc-1/index.m3u8"
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl(ccPlaylist))
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("main/subs/er-cc-1/index.m3u8"))
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/en-cc-1/index.m3u8"))
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/subs/ar.m3u8"))
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/subtitles.m3u8"))
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/captions/eng.m3u8"))
+    fun testMainMasterM3u8TopPriority() {
+        val mainMaster = "https://cdn.example.com/main/master.m3u8?token=abc"
+        val otherMaster = "https://cdn.example.com/hls/master.m3u8?token=abc"
+        val uhdStream = "https://cdn.example.com/hls/2160p.m3u8"
+        val fhdMuxed = "https://cdn.example.com/hls/s1080p-v1-a1.m3u8"
 
-        assertTrue(NativeStreamSniffer.isNonVideoStreamUrl(ccPlaylist))
-        assertFalse(NativeStreamSniffer.isDirectMediaUrl(ccPlaylist))
-        assertFalse(NativeStreamSniffer.isMasterM3u8(ccPlaylist))
-        assertEquals(-100, NativeStreamSniffer.streamQualityScore(ccPlaylist))
+        assertTrue(NativeStreamSniffer.isMainMasterM3u8(mainMaster))
+        assertTrue(NativeStreamSniffer.isMainMasterM3u8("main/master.m3u8"))
+        assertTrue(NativeStreamSniffer.isMasterM3u8(mainMaster))
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8(otherMaster))
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8(uhdStream))
 
-        // Real video playlists must stay allowed
-        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/master.m3u8"))
-        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/hls/s1080p-v1-a1.m3u8"))
-        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/movies/access-granted/1080p.m3u8"))
-        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/movies/submarine/1080p.m3u8"))
-        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/hls/s1080p-v1-a1.m3u8"))
+        val mainScore = NativeStreamSniffer.streamQualityScore(mainMaster)
+        assertTrue(mainScore > NativeStreamSniffer.streamQualityScore(otherMaster))
+        assertTrue(mainScore > NativeStreamSniffer.streamQualityScore(uhdStream))
+        assertTrue(mainScore > NativeStreamSniffer.streamQualityScore(fhdMuxed))
+
+        val queryTrap = "https://cdn.example.com/hls/720p.m3u8?next=main/master.m3u8"
+        assertFalse(NativeStreamSniffer.isMainMasterM3u8(queryTrap))
     }
 }
 

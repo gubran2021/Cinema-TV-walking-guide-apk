@@ -68,7 +68,7 @@ object StreamExtractor {
             val m3u8Matcher = m3u8Pattern.matcher(body)
             while (m3u8Matcher.find()) {
                 val candidate = m3u8Matcher.group(0)?.let { NativeStreamSniffer.normalizeStreamUrl(it) }
-                if (candidate != null && !NativeStreamSniffer.isNonVideoStreamUrl(candidate)) {
+                if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
                     return@runCatching candidate
                 }
             }
@@ -77,7 +77,7 @@ object StreamExtractor {
             val mp4Matcher = mp4Pattern.matcher(body)
             while (mp4Matcher.find()) {
                 val candidate = mp4Matcher.group(0)?.let { NativeStreamSniffer.normalizeStreamUrl(it) }
-                if (candidate != null && !NativeStreamSniffer.isNonVideoStreamUrl(candidate)) {
+                if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
                     return@runCatching candidate
                 }
             }
