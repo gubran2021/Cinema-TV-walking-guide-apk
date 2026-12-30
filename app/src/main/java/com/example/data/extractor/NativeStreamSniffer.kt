@@ -86,33 +86,11 @@ object NativeStreamSniffer {
         return false
     }
 
-    /**
-     * Detects standalone HLS/DASH subtitle playlists (e.g. `.../main/subs/er-cc-1/index.m3u8`)
-     * so they are never selected as a video stream instead of the real video/master playlist.
-     */
-    fun isSubtitlePlaylistUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
-        if (path.contains("master.m3u8") || path.contains("master.txt")) return false
-        return path.contains("/subs/") ||
-            path.contains("/sub/") ||
-            path.contains("/subtitles/") ||
-            path.contains("/subtitle/") ||
-            path.contains("/captions/") ||
-            path.contains("/caption/") ||
-            path.contains("er-cc-") ||
-            path.contains("/cc-") ||
-            lower.contains("type=subtitle") ||
-            lower.contains("type=subtitles") ||
-            lower.contains("mime=text")
-    }
-
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
         if (isAudioOnlyUrl(url)) return false
-        if (isSubtitlePlaylistUrl(url)) return false
 
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
@@ -146,22 +124,6 @@ object NativeStreamSniffer {
         if (!method.isNullOrBlank() && !method.equals("GET", ignoreCase = true)) {
             return false
         }
-        if (!isDirectMediaUrl(url)) {
-            return false
-        }
-        val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
-        val hasExplicitMediaExt = path.endsWith(".m3u8") ||
-            path.endsWith(".mpd") ||
-            path.endsWith(".mp4") ||
-            path.endsWith(".mkv") ||
-            path.endsWith(".webm") ||
-            lower.contains(".m3u8") ||
-            lower.contains(".mpd") ||
-            lower.contains("/master.txt")
-        if (hasExplicitMediaExt) {
-            return true
-        }
         val accept = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value
@@ -174,7 +136,7 @@ object NativeStreamSniffer {
         ) {
             return false
         }
-        return true
+        return isDirectMediaUrl(url)
     }
 
     fun normalizeStreamUrl(rawUrl: String): String {
@@ -221,36 +183,8 @@ object NativeStreamSniffer {
         }
     }
 
-    /**
-     * Detects highest-priority `main/master.m3u8` playlists (e.g. `.../main/master.m3u8?token=...`)
-     * so they always appear before every other link and are selected for playback first.
-     */
-    fun isMainMasterM3u8(url: String): Boolean {
-        if (isAudioOnlyUrl(url)) return false
-        val path = url.lowercase().substringBefore('?').substringBefore('#')
-        return path.contains("main/master.m3u8")
-    }
-
     fun isMasterM3u8(url: String): Boolean {
         return !isAudioOnlyUrl(url) && url.lowercase().contains("master.m3u8")
-    }
-
-    /**
-     * Filters captured stream candidates for a server.
-     * On Vidly Pro, exclusively keeps `main/master.m3u8` links and hides all other links.
-     */
-    fun filterStreamsForServer(
-        streams: List<SniffedStream>,
-        isVidlyPro: Boolean
-    ): List<SniffedStream> {
-        val validStreams = streams
-            .filter { !isAudioOnlyUrl(it.streamUrl) && !isSubtitlePlaylistUrl(it.streamUrl) }
-            .distinctBy { it.streamUrl }
-        return if (isVidlyPro) {
-            validStreams.filter { isMainMasterM3u8(it.streamUrl) }
-        } else {
-            validStreams
-        }
     }
 
     private val TOKEN_2K_REGEX = Regex("(^|[^a-z0-9])2k([^a-z0-9]|$)")
@@ -295,7 +229,6 @@ object NativeStreamSniffer {
         val hlsBonus = if (isHls) 4 else 0
         val muxedBonus = if (isMuxedVideoAudioUrl(lower)) 2 else 0
         return when {
-            isMainMasterM3u8(lower) -> 200
             lower.contains("master.m3u8") -> 150
             lower.contains("master.txt") -> 110
             lower.contains(".mpd") -> 105
