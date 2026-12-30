@@ -56,8 +56,6 @@ class ExampleUnitTest {
         val cinezo = links.find { it.serverId == "cinezo" }
         assertTrue(cinezo != null)
         assertTrue(cinezo?.embedUrl?.startsWith("https://player.cinezo.live/embed/movie/$tmdbId") == true)
-        assertTrue(cinezo?.embedUrl?.contains("autoplay=true") == true)
-        assertFalse(cinezo?.embedUrl?.contains("autoplay=false") == true)
     }
 
     @Test
@@ -183,15 +181,6 @@ class ExampleUnitTest {
         )
         assertEquals("https://vidzee.site/", vidzeeSniffed.referer)
         assertEquals("https://vidzee.site", vidzeeSniffed.origin)
-
-        val cinezoSniffed = NativeStreamSniffer.buildSniffedStream(
-            streamUrl = "https://cdn.example.com/cinezo/master.m3u8",
-            pageUrl = "https://player.cinezo.live/embed/movie/1515392?autoplay=true&poster=true&font=Roboto",
-            requestHeaders = null,
-            userAgent = "TestUA"
-        )
-        assertEquals("https://player.cinezo.live/", cinezoSniffed.referer)
-        assertEquals("https://player.cinezo.live", cinezoSniffed.origin)
 
         assertTrue(NativeStreamSniffer.isMasterM3u8("https://cdn.example.com/hls/master.m3u8?token=xyz"))
         assertFalse(NativeStreamSniffer.isMasterM3u8("https://cdn.example.com/hls/1080p.m3u8"))
@@ -521,103 +510,6 @@ class ExampleUnitTest {
         assertEquals(5_500L, assCues[0].startMs)
         assertEquals(8_250L, assCues[0].endMs)
         assertEquals("مرحباً، كيف حالك؟\nبخير والحمد لله", assCues[0].text)
-    }
-
-    @Test
-    fun testStreamHeaderMergingAndMimeDetection() {
-        val url = "https://cdn.example.com/stream/master.m3u8?token=abc"
-        val fromJsHook = NativeStreamSniffer.buildSniffedStream(
-            streamUrl = "  https:\\/\\/cdn.example.com\\/stream\\/master.m3u8?token=abc  ",
-            pageUrl = "https://embed.example.com/movie/123",
-            requestHeaders = null,
-            userAgent = "TV-UA"
-        )
-        assertEquals(url, fromJsHook.streamUrl)
-        assertFalse(fromJsHook.hasRealRequestHeaders)
-
-        val fromNetwork = NativeStreamSniffer.buildSniffedStream(
-            streamUrl = url,
-            pageUrl = "https://embed.example.com/movie/123",
-            requestHeaders = mapOf(
-                "Referer" to "https://real-iframe.example.net/",
-                "Origin" to "https://real-iframe.example.net",
-                "User-Agent" to "Chrome-UA"
-            ),
-            userAgent = "TV-UA"
-        )
-        assertTrue(fromNetwork.hasRealRequestHeaders)
-
-        val merged = NativeStreamSniffer.mergeBetterStream(fromJsHook, fromNetwork)
-        assertEquals("https://real-iframe.example.net/", merged.referer)
-        assertEquals("https://real-iframe.example.net", merged.origin)
-        assertEquals("Chrome-UA", merged.userAgent)
-        assertTrue(merged.hasRealRequestHeaders)
-
-        // Do not blindly overwrite real headers with empty JS headers
-        val unchanged = NativeStreamSniffer.mergeBetterStream(merged, fromJsHook)
-        assertEquals("https://real-iframe.example.net/", unchanged.referer)
-
-        // Generic /playlist without .m3u8 or format=hls should not force HLS MIME
-        assertNull(NativeStreamSniffer.detectMimeType("https://cdn.example.com/playlist/video123"))
-        assertEquals(
-            "https://cdn.example.com:8443",
-            NativeStreamSniffer.extractOrigin("https://cdn.example.com:8443/hls/master.m3u8")
-        )
-    }
-
-    @Test
-    fun testStrict35SecondServerSwitchGateAndDocumentMatching() {
-        assertEquals(35_000L, com.example.ui.screens.SERVER_AUTO_SWITCH_WAIT_MS)
-        assertFalse(com.example.ui.screens.canAutoSwitchServer(0L))
-        assertFalse(com.example.ui.screens.canAutoSwitchServer(10_000L))
-        assertFalse(com.example.ui.screens.canAutoSwitchServer(34_999L))
-        assertTrue(com.example.ui.screens.canAutoSwitchServer(35_000L))
-        assertTrue(com.example.ui.screens.canAutoSwitchServer(42_500L))
-
-        assertEquals(35, com.example.ui.screens.remainingServerWaitSeconds(0L))
-        assertEquals(35, com.example.ui.screens.remainingServerWaitSeconds(-100L))
-        assertEquals(25, com.example.ui.screens.remainingServerWaitSeconds(10_000L))
-        assertEquals(1, com.example.ui.screens.remainingServerWaitSeconds(34_001L))
-        assertEquals(1, com.example.ui.screens.remainingServerWaitSeconds(34_999L))
-        assertEquals(0, com.example.ui.screens.remainingServerWaitSeconds(35_000L))
-        assertEquals(0, com.example.ui.screens.remainingServerWaitSeconds(50_000L))
-
-        val activeTvUrl = "https://vidsrc.example/embed/tv/12345/1/2"
-        assertTrue(
-            com.example.ui.screens.isExactServerDocumentUrl(
-                requestUrl = "https://vidsrc.example/embed/tv/12345/1/2?autoplay=1",
-                activeServerUrl = activeTvUrl,
-                isMainFrame = false
-            )
-        )
-        assertTrue(
-            com.example.ui.screens.isExactServerDocumentUrl(
-                requestUrl = "https://vidsrc.example/embed/tv/12345/1/2/player",
-                activeServerUrl = activeTvUrl,
-                isMainFrame = true
-            )
-        )
-        assertFalse(
-            com.example.ui.screens.isExactServerDocumentUrl(
-                requestUrl = "https://ads.example.net/banner",
-                activeServerUrl = activeTvUrl,
-                isMainFrame = false
-            )
-        )
-        assertFalse(
-            com.example.ui.screens.isExactServerDocumentUrl(
-                requestUrl = "about:blank",
-                activeServerUrl = activeTvUrl,
-                isMainFrame = true
-            )
-        )
-        assertFalse(
-            com.example.ui.screens.isExactServerDocumentUrl(
-                requestUrl = "https://vidsrc.example/assets/ad.js",
-                activeServerUrl = activeTvUrl,
-                isMainFrame = false
-            )
-        )
     }
 }
 

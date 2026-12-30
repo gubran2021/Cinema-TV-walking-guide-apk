@@ -10,8 +10,7 @@ data class SniffedStream(
     val referer: String,
     val origin: String?,
     val userAgent: String,
-    val mimeType: String?,
-    val hasRealRequestHeaders: Boolean = false
+    val mimeType: String?
 )
 
 object NativeStreamSniffer {
@@ -134,39 +133,14 @@ object NativeStreamSniffer {
         return isDirectMediaUrl(url)
     }
 
-    fun normalizeStreamUrl(rawUrl: String): String {
-        val cleaned = rawUrl.trim().replace("\\/", "/")
-        return when {
-            cleaned.startsWith("//") -> "https:$cleaned"
-            else -> cleaned
-        }
-    }
-
-    fun extractOrigin(url: String): String? {
-        return runCatching {
-            val uri = java.net.URI(url)
-            val scheme = uri.scheme?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            val host = uri.host?.takeIf { it.isNotBlank() } ?: return@runCatching null
-            val portPart = if (uri.port > 0 && uri.port != 80 && uri.port != 443) ":${uri.port}" else ""
-            "$scheme://$host$portPart"
-        }.getOrNull()
-    }
-
     @OptIn(UnstableApi::class)
     fun detectMimeType(url: String): String? {
         val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
         return when {
-            path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ->
+            lower.contains(".m3u8") || lower.contains("format=hls") || lower.contains("/playlist") ->
                 MimeTypes.APPLICATION_M3U8
-            path.endsWith(".mpd") || lower.contains(".mpd") ->
+            lower.contains(".mpd") ->
                 MimeTypes.APPLICATION_MPD
-            path.endsWith(".mp4") ->
-                MimeTypes.VIDEO_MP4
-            path.endsWith(".webm") ->
-                MimeTypes.VIDEO_WEBM
-            path.endsWith(".mkv") ->
-                MimeTypes.VIDEO_MATROSKA
             lower.contains(".mp4") ->
                 MimeTypes.VIDEO_MP4
             lower.contains(".webm") ->
@@ -206,59 +180,45 @@ object NativeStreamSniffer {
         }
     }
 
-    fun mergeBetterStream(existing: SniffedStream, incoming: SniffedStream): SniffedStream {
-        return if (incoming.hasRealRequestHeaders && !existing.hasRealRequestHeaders) {
-            existing.copy(
-                referer = incoming.referer,
-                origin = incoming.origin,
-                userAgent = incoming.userAgent,
-                hasRealRequestHeaders = true
-            )
-        } else {
-            existing
-        }
-    }
-
     fun buildSniffedStream(
         streamUrl: String,
         pageUrl: String,
         requestHeaders: Map<String, String>?,
         userAgent: String
     ): SniffedStream {
-        val normalizedStreamUrl = normalizeStreamUrl(streamUrl)
-        val normalizedFallbackReferer = extractOrigin(pageUrl)?.let { "$it/" } ?: when {
+        val normalizedFallbackReferer = when {
             pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
             pageUrl.contains("vidzee.wtf", ignoreCase = true) -> "https://vidzee.wtf/"
             else -> pageUrl
         }
 
-        val headerReferer = requestHeaders?.entries
+        val referer = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
             ?.value
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        val referer = headerReferer ?: normalizedFallbackReferer
+            ?: normalizedFallbackReferer
 
-        val headerOrigin = requestHeaders?.entries
+        val origin = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Origin", ignoreCase = true) }
             ?.value
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        val origin = headerOrigin ?: extractOrigin(referer)
+            ?: runCatching {
+                val uri = java.net.URI(referer)
+                if (!uri.scheme.isNullOrBlank() && !uri.host.isNullOrBlank()) "${uri.scheme}://${uri.host}" else null
+            }.getOrNull()
 
-        val headerUa = requestHeaders?.entries
+        val effectiveUa = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
             ?.value
             ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
-        val effectiveUa = headerUa ?: userAgent
-
-        val hasRealHeaders = headerReferer != null || headerOrigin != null
+            ?: userAgent
 
         return SniffedStream(
-            streamUrl = normalizedStreamUrl,
+            streamUrl = streamUrl,
             referer = referer,
             origin = origin,
             userAgent = effectiveUa,
-            mimeType = detectMimeType(normalizedStreamUrl),
-            hasRealRequestHeaders = hasRealHeaders
+            mimeType = detectMimeType(streamUrl)
         )
     }
 }

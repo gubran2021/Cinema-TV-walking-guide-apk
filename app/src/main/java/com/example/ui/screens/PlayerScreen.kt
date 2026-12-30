@@ -145,7 +145,6 @@ import androidx.media3.common.VideoSize
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DecoderReuseEvaluation
-import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -232,24 +231,19 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
         <html>
         <head>
           <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-          <meta name="referrer" content="origin">
           <style>
             html, body {
-              position: fixed;
-              inset: 0;
               margin: 0;
               padding: 0;
-              width: 100vw;
-              height: 100vh;
+              width: 100%;
+              height: 100%;
               overflow: hidden;
               background: #000000;
             }
             iframe {
-              position: fixed;
-              inset: 0;
               border: 0;
-              width: 100vw;
-              height: 100vh;
+              width: 100%;
+              height: 100%;
               display: block;
             }
           </style>
@@ -263,9 +257,7 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
             loading="eager"
             referrerpolicy="origin"
             allowfullscreen
-            webkitallowfullscreen
-            mozallowfullscreen
-            allow="autoplay *; fullscreen *; encrypted-media *; picture-in-picture *; accelerometer *; gyroscope *; clipboard-write *"
+            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
           ></iframe>
         </body>
         </html>
@@ -500,7 +492,6 @@ fun PlayerScreen(
             .writeTimeout(25, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .followRedirects(true)
-            .followSslRedirects(true)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .build()
     }
@@ -547,17 +538,11 @@ fun PlayerScreen(
     var autoSwitchAttempts by remember(tmdbId, season, episode, customStreamUrl) { mutableIntStateOf(0) }
     var hasTriggeredAutoNext by remember(tmdbId, season, episode) { mutableStateOf(false) }
     var failedStreamUrlsForServer by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var streamHeaderFallbackLevel by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var streamDisableForcedMime by remember { mutableStateOf<Set<String>>(emptySet()) }
-    var streamForceSoftwareDecoder by remember { mutableStateOf<Set<String>>(emptySet()) }
     var serverReloadRetryDone by remember { mutableStateOf(false) }
-    var serverDirectWebAttempt by remember { mutableStateOf(false) }
     var directStreamRetryDone by remember { mutableStateOf(false) }
     var streamRetryNonce by remember { mutableIntStateOf(0) }
     var mainFrameFatalErrorCode by remember { mutableIntStateOf(0) }
     var mainFrameFatalErrorUrl by remember { mutableStateOf<String?>(null) }
-    var currentServerAttemptStartedAtMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    var serverWaitRemainingSeconds by remember { mutableIntStateOf((SERVER_AUTO_SWITCH_WAIT_MS / 1000L).toInt()) }
 
     // Mandatory Arabic Subtitles State
     var subtitleState by remember { mutableStateOf<SubtitleLoadState>(SubtitleLoadState.Loading) }
@@ -629,19 +614,18 @@ fun PlayerScreen(
             currentServer.getStreamUrl(tmdbId, season, episode, isTv)
         }
     }
-    val latestActiveUrl by rememberUpdatedState(activeUrl)
-    val latestWebModeTv by rememberUpdatedState(webModeTv)
 
-    fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
+    fun loadUrlInWebView(wv: WebView, url: String, forceIframe: Boolean = false) {
         lastLoadedWebUrl = url
-        val baseDomain = NativeStreamSniffer.extractOrigin(url)?.let { "$it/" }
-        val effectiveDirect = useDirectMode ?: isVidzeeUrl(url)
-        serverDirectWebAttempt = effectiveDirect
+        val baseDomain = runCatching {
+            val uri = Uri.parse(url)
+            if (uri.scheme != null && uri.host != null) "${uri.scheme}://${uri.host}/" else null
+        }.getOrNull()
 
-        // Default to the proven full-viewport iframe wrapper (like Vidly Pro) for all servers except VidZee SPA,
-        // and alternate Direct <-> Iframe automatically on retry for every server.
-        if (effectiveDirect) {
-            val referer = baseDomain ?: url
+        // Load VidZee SPA directly on first attempt so Origin, cookies, pushState, and workers work cleanly;
+        // fallback to the iframe wrapper on retry if a specific title expects an iframe host.
+        if (isVidzeeUrl(url) && !forceIframe) {
+            val referer = baseDomain ?: "https://vidzee.site/"
             wv.loadUrl(url, mapOf("Referer" to referer))
         } else if (baseDomain != null) {
             wv.loadDataWithBaseURL(
@@ -710,86 +694,36 @@ fun PlayerScreen(
 
     fun resetServerVerificationState() {
         failedStreamUrlsForServer = emptySet()
-        streamHeaderFallbackLevel = emptyMap()
-        streamDisableForcedMime = emptySet()
-        streamForceSoftwareDecoder = emptySet()
         serverReloadRetryDone = false
         directStreamRetryDone = false
         mainFrameFatalErrorCode = 0
         mainFrameFatalErrorUrl = null
     }
 
-    fun registerCapturedStream(captured: SniffedStream) {
-        val existingIdx = discoveredStreams.indexOfFirst { it.streamUrl == captured.streamUrl }
-        var upgradedStream: SniffedStream? = null
-        if (existingIdx >= 0) {
-            val existing = discoveredStreams[existingIdx]
-            val merged = NativeStreamSniffer.mergeBetterStream(existing, captured)
-            if (merged !== existing) {
-                discoveredStreams = discoveredStreams.toMutableList().apply { set(existingIdx, merged) }
-                upgradedStream = merged
-            }
-        } else {
-            discoveredStreams = (discoveredStreams + captured)
-                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
-                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
-                .take(20)
-        }
-        if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
-            val latest = sniffedStream
-            // Upgrade the active sniffed URL in place if real request headers arrived before playback started
-            if (upgradedStream != null && latest?.streamUrl == upgradedStream.streamUrl && !nativePlaybackStarted) {
-                sniffedStream = upgradedStream
-                return
-            }
-            val isMasterUpgrade = latest != null &&
-                NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
-                !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
-            val canUpgradeToMaster = isMasterUpgrade &&
-                (!nativePlaybackStarted || playbackPosMs < 10_000L)
-            if (latest == null ||
-                canUpgradeToMaster ||
-                (!nativePlaybackStarted && !isUsingNativePlayer &&
-                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
-            ) {
-                if (canUpgradeToMaster && nativePlaybackStarted) {
-                    nativePlaybackStarted = false
-                }
-                sniffedStream = upgradedStream ?: captured
-            }
-        }
-    }
-
     fun tryAdvanceToNextServerConfirmed(bannerPrefix: String): Boolean {
         val total = orderedServers.size
-        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank() || autoSwitchAttempts >= total - 1) {
-            return false
+        if (autoServerEnabled && customStreamUrl.isNullOrBlank() && autoSwitchAttempts < total - 1) {
+            exoPlayerInstance?.stop()
+            exoPlayerInstance?.clearMediaItems()
+            resetServerVerificationState()
+            isUsingNativePlayer = false
+            nativePlaybackStarted = false
+            nativeIsBuffering = false
+            showBufferingOverlay = false
+            webFallbackRevealed = false
+            sniffedStream = null
+            hasBridgeTime = false
+            isLoading = true
+            mediaCodecDecoder.reset()
+            autoSwitchAttempts += 1
+            val nextIdx = (serverIndex + 1) % total
+            val nextServer = orderedServers[nextIdx]
+            serverIndex = nextIdx
+            resumeBackgroundWebView(webViewInstance)
+            triggerHudBanner("$bannerPrefix ${nextServer.name}")
+            return true
         }
-        val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
-        if (!canAutoSwitchServer(elapsedMs)) {
-            return false
-        }
-        exoPlayerInstance?.stop()
-        exoPlayerInstance?.clearMediaItems()
-        resetServerVerificationState()
-        isUsingNativePlayer = false
-        nativePlaybackStarted = false
-        nativeIsBuffering = false
-        showBufferingOverlay = false
-        webFallbackRevealed = false
-        sniffedStream = null
-        hasBridgeTime = false
-        isLoading = true
-        mediaCodecDecoder.reset()
-        autoSwitchAttempts += 1
-        val nextIdx = (serverIndex + 1) % total
-        val nextServer = orderedServers[nextIdx]
-        currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
-        serverWaitRemainingSeconds = (SERVER_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
-        serverIndex = nextIdx
-        resumeBackgroundWebView(webViewInstance)
-        triggerHudBanner("$bannerPrefix ${nextServer.name}")
-        return true
+        return false
     }
 
     // Attempts every recovery option on the current server before allowing failover to another server.
@@ -867,33 +801,13 @@ fun PlayerScreen(
             sniffedStream = null
             webViewInstance?.let { wv ->
                 resumeBackgroundWebView(wv)
-                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
+                loadUrlInWebView(wv, activeUrl)
             }
             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
             return true
         }
 
-        // 4. Never auto-switch before the full 35-second per-server timer expires.
-        val elapsedOnServerMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
-        val remainingSec = remainingServerWaitSeconds(elapsedOnServerMs)
-        if (autoServerEnabled && customStreamUrl.isNullOrBlank() && remainingSec > 0) {
-            exoPlayerInstance?.stop()
-            exoPlayerInstance?.clearMediaItems()
-            isUsingNativePlayer = false
-            nativePlaybackStarted = false
-            nativeIsBuffering = false
-            showBufferingOverlay = false
-            webFallbackRevealed = false
-            hasBridgeTime = false
-            isLoading = true
-            sniffedStream = null
-            serverWaitRemainingSeconds = remainingSec
-            resumeBackgroundWebView(webViewInstance)
-            triggerHudBanner("⏱️ انتظار ${remainingSec}ث قبل الانتقال إلى السيرفر التالي...")
-            return true
-        }
-
-        // 5. Only after 35 seconds AND exhausting all checks may we switch to the next server.
+        // 4. Only now is the current server confirmed unplayable — allow switching to the next server
         val switched = tryAdvanceToNextServerConfirmed(confirmBannerPrefix)
         if (!switched) {
             exoPlayerInstance?.stop()
@@ -917,8 +831,6 @@ fun PlayerScreen(
 
     // Check immediately if the passed URL is already a direct video stream (.m3u8 / .mp4 / .mpd)
     LaunchedEffect(activeUrl) {
-        currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
-        serverWaitRemainingSeconds = (SERVER_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
         exoPlayerInstance?.stop()
         exoPlayerInstance?.clearMediaItems()
         resetServerVerificationState()
@@ -1002,34 +914,23 @@ fun PlayerScreen(
         }
     }
 
-    // Authoritative 35-second monotonic wall-clock per-server timer:
-    // Never switch before 35 full seconds have elapsed, and auto-switch as soon as 35s expire without video.
+    // Authoritative 35-second wall-clock per-server timer:
+    // If 35 seconds elapse on the current server and the video has NOT appeared on screen, auto-switch to the next server.
     LaunchedEffect(activeUrl, autoServerEnabled) {
-        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank()) {
-            serverWaitRemainingSeconds = 0
-            return@LaunchedEffect
-        }
-        while (true) {
+        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank()) return@LaunchedEffect
+        var elapsedMs = 0L
+        while (elapsedMs < 35_000L) {
+            delay(1_000L)
             val isVideoVisible = (isUsingNativePlayer && nativePlaybackStarted) ||
                 (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
             if (isVideoVisible) {
-                serverWaitRemainingSeconds = 0
                 return@LaunchedEffect
             }
-            val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
-            val remainingSec = remainingServerWaitSeconds(elapsedMs)
-            if (remainingSec != serverWaitRemainingSeconds) {
-                serverWaitRemainingSeconds = remainingSec
-            }
-            if (canAutoSwitchServer(elapsedMs)) {
-                break
-            }
-            delay(500L)
+            elapsedMs += 1_000L
         }
         val isVideoVisibleAfterWait = (isUsingNativePlayer && nativePlaybackStarted) ||
             (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
         if (!isVideoVisibleAfterWait) {
-            serverWaitRemainingSeconds = 0
             val switched = tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية دون ظهور الفيديو — انتقال تلقائي إلى:")
             if (!switched) {
                 triggerHudBanner("⚠️ تم التحقق من جميع السيرفرات دون ظهور الفيديو، جرّب التبديل يدوياً")
@@ -1038,8 +939,7 @@ fun PlayerScreen(
     }
 
     // Keep background web player hidden behind a solid black screen, retry autoplay (including same-origin iframes),
-    // and only switch servers after verifying that the current server yields no playback, fails a reload retry,
-    // AND the full 35-second per-server timer has elapsed.
+    // and only switch servers after verifying that the current server yields no playback and fails a full reload retry.
     LaunchedEffect(activeUrl, preferBuiltInPlayer, isUsingNativePlayer, autoServerEnabled) {
         if (!isUsingNativePlayer) {
             var stageElapsedMs = 0L
@@ -1060,17 +960,16 @@ fun PlayerScreen(
                     // Never switch away while the embedded server is actively reporting real playback
                     val hasRealWebPlayback = hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
                     if (!hasRealWebPlayback) {
-                        val serverElapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
                         val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
                         if (!serverReloadRetryDone && (stageElapsedMs >= 17_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))) {
-                            // Stage 1 (within the 35s window): Reload and re-verify the current server once
+                            // Stage 1 (17s): Reload and re-verify the current server once inside the 35s window
                             serverReloadRetryDone = true
                             mainFrameFatalErrorCode = 0
                             mainFrameFatalErrorUrl = null
                             stageElapsedMs = 0L
                             webViewInstance?.let { wv ->
                                 resumeBackgroundWebView(wv)
-                                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
+                                loadUrlInWebView(wv, activeUrl, forceIframe = isVidzeeUrl(activeUrl))
                             }
                             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
                             continue
@@ -1079,10 +978,10 @@ fun PlayerScreen(
                         if (serverReloadRetryDone &&
                             autoServerEnabled &&
                             customStreamUrl.isNullOrBlank() &&
-                            canAutoSwitchServer(serverElapsedMs)
+                            (stageElapsedMs >= 18_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 5_000L))
                         ) {
-                            // Stage 2: Current server failed initial load, reload retry, AND full 35s wait
-                            val switched = tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية وتعذر عمل السيرفر — انتقال تلقائي إلى:")
+                            // Stage 2 (total 35s): Current server failed initial load AND full reload retry
+                            val switched = tryAdvanceToNextServerConfirmed("⚠️ تم التأكد من عدم عمل السيرفر — انتقال تلقائي إلى:")
                             if (switched) {
                                 break
                             } else if (!announcedAllExhausted) {
@@ -1184,56 +1083,29 @@ fun PlayerScreen(
             // Release previous player and build fresh ExoPlayer reusing shared OkHttp connection pool
             exoPlayerInstance?.release()
 
-            val headerFallbackLevel = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
-            val streamOrigin = NativeStreamSniffer.extractOrigin(stream.streamUrl)
-            val cookieHeader = if (headerFallbackLevel == 0) {
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    val refererHost = runCatching { Uri.parse(stream.referer).host?.lowercase() }.getOrNull()
-                    val streamHost = runCatching { Uri.parse(stream.streamUrl).host?.lowercase() }.getOrNull()
-                    val cookieSources = if (!streamHost.isNullOrBlank() && streamHost == refererHost) {
-                        listOf(stream.streamUrl, stream.referer)
-                    } else {
-                        listOf(stream.streamUrl)
-                    }
-                    cookieSources
-                        .distinct()
-                        .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
-                        .flatMap { it.split(';').map(String::trim) }
-                        .filter { it.contains('=') }
-                        .distinctBy { it.substringBefore('=').trim().lowercase() }
-                        .joinToString("; ")
-                        .takeIf { it.isNotBlank() }
-                }.getOrNull()
-            } else {
-                null
-            }
+            val cookieHeader = runCatching {
+                val cm = CookieManager.getInstance()
+                listOf(stream.streamUrl, stream.referer, activeUrl)
+                    .distinct()
+                    .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
+                    .flatMap { it.split(';').map(String::trim) }
+                    .filter { it.contains('=') }
+                    .distinctBy { it.substringBefore('=').trim().lowercase() }
+                    .joinToString("; ")
+                    .takeIf { it.isNotBlank() }
+            }.getOrNull()
 
             val headers = buildMap {
+                put("Referer", stream.referer)
+                put("User-Agent", stream.userAgent)
                 put("Accept", "*/*")
                 // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
                 put("Accept-Encoding", "identity")
-                when (headerFallbackLevel) {
-                    0 -> {
-                        put("Referer", stream.referer)
-                        put("User-Agent", stream.userAgent)
-                        if (!stream.origin.isNullOrBlank()) {
-                            put("Origin", stream.origin)
-                        }
-                        if (!cookieHeader.isNullOrBlank()) {
-                            put("Cookie", cookieHeader)
-                        }
-                    }
-                    1 -> {
-                        put("User-Agent", STANDARD_CHROME_UA)
-                        if (!streamOrigin.isNullOrBlank()) {
-                            put("Referer", "$streamOrigin/")
-                            put("Origin", streamOrigin)
-                        }
-                    }
-                    else -> {
-                        put("User-Agent", STANDARD_CHROME_UA)
-                    }
+                if (!stream.origin.isNullOrBlank()) {
+                    put("Origin", stream.origin)
+                }
+                if (!cookieHeader.isNullOrBlank()) {
+                    put("Cookie", cookieHeader)
                 }
             }
             val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
@@ -1245,12 +1117,11 @@ fun PlayerScreen(
 
             // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
             // Media3's built-in fallback seamlessly selects the next supported codec when needed.
-            val forceSoftware = hwAccelMode.preferSoftwareCodec || stream.streamUrl in streamForceSoftwareDecoder
             val renderersFactory = mediaCodecDecoder.createRenderersFactory(
                 context = context,
                 extensionMode = hwAccelMode.extensionMode,
-                preferSoftware = forceSoftware,
-                preferAdaptiveHardware = !forceSoftware,
+                preferSoftware = hwAccelMode.preferSoftwareCodec,
+                preferAdaptiveHardware = !hwAccelMode.preferSoftwareCodec,
                 audioProcessor = audioCaptureProcessor
             )
 
@@ -1364,7 +1235,7 @@ fun PlayerScreen(
             })
 
             val mediaItemBuilder = MediaItem.Builder().setUri(stream.streamUrl)
-            if (stream.streamUrl !in streamDisableForcedMime && !stream.mimeType.isNullOrBlank()) {
+            if (!stream.mimeType.isNullOrBlank()) {
                 mediaItemBuilder.setMimeType(stream.mimeType)
             }
 
@@ -1589,7 +1460,7 @@ fun PlayerScreen(
 
                     // Guard against audio-only streams: only reject when there is NO video track group at all
                     // (HLS/DASH streams can briefly report a video group before width/height/bitrate metadata parses)
-                    if (player.playbackState == Player.STATE_READY && !hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
+                    if (!hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
                         val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
                         if (!failedUrl.isNullOrBlank()) {
                             failedStreamUrlsForServer = failedStreamUrlsForServer + failedUrl
@@ -1784,72 +1655,9 @@ fun PlayerScreen(
                     pendingSeekTargetMs = null
                     pendingSeekRetried = false
 
-                    val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
-                    if (!failedUrl.isNullOrBlank()) {
-                        // Find underlying HTTP status code if present
-                        var cause: Throwable? = error.cause
-                        var httpStatusCode: Int? = null
-                        var depth = 0
-                        while (cause != null && depth < 6) {
-                            if (cause is HttpDataSource.InvalidResponseCodeException) {
-                                httpStatusCode = cause.responseCode
-                                break
-                            }
-                            cause = cause.cause
-                            depth++
-                        }
-
-                        // 1. Retry with relaxed/minimal headers when CDN rejects Referer/Origin/UA/Cookie
-                        val currentHeaderLevel = streamHeaderFallbackLevel[failedUrl] ?: 0
-                        val isHeaderSensitiveError = httpStatusCode in setOf(400, 401, 403, 406, 412, 415) ||
-                            code == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
-                        if (isHeaderSensitiveError && currentHeaderLevel < 2) {
-                            streamHeaderFallbackLevel = streamHeaderFallbackLevel + (failedUrl to (currentHeaderLevel + 1))
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة تشغيل الرابط بترويسة بديلة...")
-                            return
-                        }
-
-                        // 2. Retry without forced MIME type when container/manifest doesn't match URL extension
-                        val isParsingError = code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED ||
-                            code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
-                            code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED ||
-                            code == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED
-                        if (isParsingError &&
-                            failedUrl !in streamDisableForcedMime &&
-                            !sniffedStream?.mimeType.isNullOrBlank()
-                        ) {
-                            streamDisableForcedMime = streamDisableForcedMime + failedUrl
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة فحص صيغة رابط البث...")
-                            return
-                        }
-
-                        // 3. Retry with software decoder when HW codec rejects stream profile/level
-                        val isDecoderError = code == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
-                            code == PlaybackException.ERROR_CODE_DECODING_FAILED ||
-                            code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
-                            code == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
-                        if (isDecoderError &&
-                            !hwAccelMode.preferSoftwareCodec &&
-                            failedUrl !in streamForceSoftwareDecoder
-                        ) {
-                            streamForceSoftwareDecoder = streamForceSoftwareDecoder + failedUrl
-                            nativePlaybackStarted = false
-                            nativeIsBuffering = true
-                            streamRetryNonce += 1
-                            triggerHudBanner("🔄 إعادة تشغيل الرابط بترميز متوافق...")
-                            return
-                        }
-                    }
-
                     // Before abandoning the server, exhaust all untried captured streams and retry/reload once.
                     tryNextCandidateOrFailover(
-                        failedUrl = failedUrl,
+                        failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl,
                         confirmBannerPrefix = "⚠️ تم التأكد من عدم عمل رابط السيرفر — انتقال تلقائي إلى:"
                     )
                 }
@@ -1981,8 +1789,6 @@ fun PlayerScreen(
         if (tmdbId > 0 && currentPos >= 3_000L) {
             onSaveProgress(season, episode, currentPos, nativeDurationMs, currentServer.id)
         }
-        currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
-        serverWaitRemainingSeconds = (SERVER_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
         serverIndex = (serverIndex + delta + total) % total
         autoSwitchAttempts = 0
         resetServerVerificationState()
@@ -2982,7 +2788,7 @@ fun PlayerScreen(
             .testTag("player_screen_container")
     ) {
 
-        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses full-viewport iframe wrapper like Vidly Pro with Direct/Iframe retry for all servers)
+        // 1. INTEGRATED WEB VIEW ENGINE (hidden behind solid black screen; uses iframe wrapper for Vidly Pro while sniffing stream into ExoPlayer)
         AndroidView(
             modifier = Modifier
                 .fillMaxSize()
@@ -3038,12 +2844,35 @@ fun PlayerScreen(
                                 ) {
                                     val captured = NativeStreamSniffer.buildSniffedStream(
                                         streamUrl = detectedUrl,
-                                        pageUrl = lastLoadedWebUrl ?: latestActiveUrl,
+                                        pageUrl = lastLoadedWebUrl ?: activeUrl,
                                         requestHeaders = null,
-                                        userAgent = if (latestWebModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                        userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                     )
                                     mainHandler.post {
-                                        registerCapturedStream(captured)
+                                        if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                            discoveredStreams = (discoveredStreams + captured)
+                                                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                                                .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                                .take(20)
+                                        }
+                                        if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
+                                            val latest = sniffedStream
+                                            val isMasterUpgrade = latest != null &&
+                                                NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
+                                                !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
+                                            val canUpgradeToMaster = isMasterUpgrade &&
+                                                (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                                            if (latest == null ||
+                                                canUpgradeToMaster ||
+                                                (!nativePlaybackStarted && !isUsingNativePlayer &&
+                                                    NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
+                                            ) {
+                                                if (canUpgradeToMaster && nativePlaybackStarted) {
+                                                    nativePlaybackStarted = false
+                                                }
+                                                sniffedStream = captured
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -3090,13 +2919,8 @@ fun PlayerScreen(
                                     view?.destroy()
                                 }
                                 if (!isUsingNativePlayer) {
-                                    val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
-                                    if (canAutoSwitchServer(elapsedMs)) {
-                                        tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية وتعطل عارض السيرفر — انتقال تلقائي إلى:")
-                                    } else {
-                                        val remainingSec = remainingServerWaitSeconds(elapsedMs)
-                                        triggerHudBanner("🔄 إعادة محاولة السيرفر الحالي (متبقي ${remainingSec}ث)")
-                                    }
+                                    switchServer(1)
+                                    triggerHudBanner("🔄 تم استرداد المشغل وتحديث السيرفر")
                                 }
                             }
                             return true
@@ -3116,7 +2940,11 @@ fun PlayerScreen(
                             super.onReceivedError(view, request, error)
                             if (isUsingNativePlayer || hasBridgeTime || request == null || error == null) return
                             val reqUrl = request.url?.toString().orEmpty()
-                            if (!isExactServerDocumentUrl(reqUrl, latestActiveUrl, request.isForMainFrame)) return
+                            val activeHost = runCatching { Uri.parse(activeUrl).host?.lowercase() }.getOrNull()
+                            val reqHost = request.url?.host?.lowercase()
+                            val matchesServerDocument = request.isForMainFrame ||
+                                (!activeHost.isNullOrBlank() && reqHost == activeHost && reqUrl.startsWith(activeUrl.substringBefore('?'), ignoreCase = true))
+                            if (!matchesServerDocument) return
                             val code = error.errorCode
                             val isFatalLinkError = code == WebViewClient.ERROR_HOST_LOOKUP ||
                                 code == WebViewClient.ERROR_CONNECT ||
@@ -3139,7 +2967,11 @@ fun PlayerScreen(
                             super.onReceivedHttpError(view, request, errorResponse)
                             if (isUsingNativePlayer || hasBridgeTime || request == null || errorResponse == null) return
                             val reqUrl = request.url?.toString().orEmpty()
-                            if (!isExactServerDocumentUrl(reqUrl, latestActiveUrl, request.isForMainFrame)) return
+                            val activeHost = runCatching { Uri.parse(activeUrl).host?.lowercase() }.getOrNull()
+                            val reqHost = request.url?.host?.lowercase()
+                            val matchesServerDocument = request.isForMainFrame ||
+                                (!activeHost.isNullOrBlank() && reqHost == activeHost && reqUrl.startsWith(activeUrl.substringBefore('?'), ignoreCase = true))
+                            if (!matchesServerDocument) return
                             // Only treat definitive dead-link HTTP codes as fatal; exclude 403/503 (often Cloudflare challenges)
                             val status = errorResponse.statusCode
                             if (status == 404 || status == 410 || status == 502 || status == 504) {
@@ -3159,12 +2991,35 @@ fun PlayerScreen(
                             if (!NativeStreamSniffer.isAudioOnlyUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
                                 val captured = NativeStreamSniffer.buildSniffedStream(
                                     streamUrl = reqUrl,
-                                    pageUrl = lastLoadedWebUrl ?: latestActiveUrl,
+                                    pageUrl = lastLoadedWebUrl ?: activeUrl,
                                     requestHeaders = request.requestHeaders,
-                                    userAgent = if (latestWebModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    userAgent = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
                                 )
                                 mainHandler.post {
-                                    registerCapturedStream(captured)
+                                    if (discoveredStreams.none { it.streamUrl == captured.streamUrl }) {
+                                        discoveredStreams = (discoveredStreams + captured)
+                                            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                                            .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                                            .take(20)
+                                    }
+                                    if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
+                                        val latest = sniffedStream
+                                        val isMasterUpgrade = latest != null &&
+                                            NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
+                                            !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
+                                        val canUpgradeToMaster = isMasterUpgrade &&
+                                            (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                                        if (latest == null ||
+                                            canUpgradeToMaster ||
+                                            (!nativePlaybackStarted && !isUsingNativePlayer &&
+                                                NativeStreamSniffer.streamQualityScore(captured.streamUrl) > NativeStreamSniffer.streamQualityScore(latest.streamUrl))
+                                        ) {
+                                            if (canUpgradeToMaster && nativePlaybackStarted) {
+                                                nativePlaybackStarted = false
+                                            }
+                                            sniffedStream = captured
+                                        }
+                                    }
                                 }
                             }
                             return super.shouldInterceptRequest(view, request)
@@ -3212,30 +3067,19 @@ fun PlayerScreen(
                                         });
                                     }
 
-                                    function reportIfMediaUrl(raw, baseWin) {
+                                    function reportIfMediaUrl(raw) {
                                         try {
                                             if (!raw || typeof raw !== 'string') return;
-                                            var trimmed = raw.trim();
-                                            if (!trimmed) return;
-                                            var resolved = trimmed;
-                                            if (trimmed.indexOf('http://') !== 0 && trimmed.indexOf('https://') !== 0) {
-                                                var baseHref = (baseWin && baseWin.location && baseWin.location.href) ? baseWin.location.href : window.location.href;
-                                                if (!baseHref || baseHref.indexOf('http') !== 0) return;
-                                                resolved = new URL(trimmed, baseHref).href;
-                                            }
-                                            if (resolved.indexOf('http://') !== 0 && resolved.indexOf('https://') !== 0) return;
-                                            var lower = resolved.toLowerCase();
+                                            if (raw.indexOf('http://') !== 0 && raw.indexOf('https://') !== 0) return;
+                                            var lower = raw.toLowerCase();
                                             if (lower.indexOf('.m3u8') !== -1 ||
                                                 lower.indexOf('.mpd') !== -1 ||
                                                 lower.indexOf('.mp4') !== -1 ||
-                                                lower.indexOf('.mkv') !== -1 ||
-                                                lower.indexOf('.webm') !== -1 ||
                                                 lower.indexOf('/master.txt') !== -1 ||
                                                 lower.indexOf('format=hls') !== -1 ||
-                                                lower.indexOf('mime=video') !== -1 ||
                                                 lower.indexOf('/playlist') !== -1
                                             ) {
-                                                AndroidPlayerBridge.reportStreamUrl(resolved);
+                                                AndroidPlayerBridge.reportStreamUrl(raw);
                                             }
                                         } catch (_) {}
                                     }
@@ -3249,7 +3093,7 @@ fun PlayerScreen(
                                                 win.fetch = function(input) {
                                                     try {
                                                         var u = typeof input === 'string' ? input : (input && input.url ? input.url : '');
-                                                        reportIfMediaUrl(u, win);
+                                                        reportIfMediaUrl(u);
                                                     } catch (_) {}
                                                     return origFetch.apply(this, arguments);
                                                 };
@@ -3258,7 +3102,7 @@ fun PlayerScreen(
                                                 var origOpen = win.XMLHttpRequest.prototype.open;
                                                 win.XMLHttpRequest.prototype.open = function(method, url) {
                                                     try {
-                                                        reportIfMediaUrl(typeof url === 'string' ? url : String(url || ''), win);
+                                                        reportIfMediaUrl(typeof url === 'string' ? url : String(url || ''));
                                                     } catch (_) {}
                                                     return origOpen.apply(this, arguments);
                                                 };
@@ -3266,18 +3110,7 @@ fun PlayerScreen(
                                         } catch (_) {}
                                     }
 
-                                    function ensureFullSizeVideoCss(doc) {
-                                        try {
-                                            if (!doc || !doc.head || doc.getElementById('__cinema_fullsize_css')) return;
-                                            var st = doc.createElement('style');
-                                            st.id = '__cinema_fullsize_css';
-                                            st.textContent = 'video{width:100%!important;height:100%!important;max-width:100vw!important;max-height:100vh!important;object-fit:contain!important;}';
-                                            doc.head.appendChild(st);
-                                        } catch (_) {}
-                                    }
-
                                     hookNetworkInDoc(window);
-                                    ensureFullSizeVideoCss(document);
 
                                     function findAnyVideo(doc) {
                                         if (!doc) return null;
@@ -3300,23 +3133,20 @@ fun PlayerScreen(
                                             if (window.__cinemaNativeActive) return;
                                             var v = findAnyVideo(document);
                                             if (v && !isNaN(v.currentTime)) {
-                                                var vWin = (v.ownerDocument && v.ownerDocument.defaultView) ? v.ownerDocument.defaultView : window;
                                                 AndroidPlayerBridge.reportPlayback(v.currentTime, !v.paused);
-                                                reportIfMediaUrl(v.currentSrc || v.src || '', vWin);
+                                                reportIfMediaUrl(v.currentSrc || v.src || '');
                                             }
                                         }, 450);
                                     }
 
                                     function nudgeDoc(doc) {
                                         if (!doc || window.__cinemaNativeActive) return;
-                                        ensureFullSizeVideoCss(doc);
-                                        var dWin = doc.defaultView || window;
                                         var hasPlayingVideo = false;
                                         doc.querySelectorAll('video').forEach(function(v) {
                                             try {
-                                                reportIfMediaUrl(v.currentSrc || v.src || '', dWin);
+                                                reportIfMediaUrl(v.currentSrc || v.src || '');
                                                 v.querySelectorAll('source').forEach(function(s) {
-                                                    reportIfMediaUrl(s.src || '', dWin);
+                                                    reportIfMediaUrl(s.src || '');
                                                 });
                                                 v.setAttribute('autoplay', 'autoplay');
                                                 v.setAttribute('playsinline', '');
@@ -3334,10 +3164,8 @@ fun PlayerScreen(
                                         });
                                         if (hasPlayingVideo) return;
                                         var playSelectors = [
-                                            '.play-btn', '.jw-display-icon-container', '.jw-icon-playback',
-                                            '[aria-label*="Play" i]', '[aria-label*="تشغيل"]',
-                                            'div[role="button"][aria-label*="play" i]',
-                                            'button[class*="play" i]', '[data-testid*="play" i]',
+                                            '.play-btn', '.jw-display-icon-container',
+                                            '[aria-label*="Play"]', '[aria-label*="تشغيل"]',
                                             'button.vjs-big-play-button', '#play-button',
                                             '.plyr__control--overlaid', '[data-plyr="play"]',
                                             '.center-play', '.vjs-play-control'
@@ -3382,25 +3210,36 @@ fun PlayerScreen(
 
                             if (lowerUrl.startsWith("intent:") || lowerUrl.startsWith("market:") ||
                                 lowerUrl.startsWith("play.google.com") || lowerUrl.startsWith("tg:") ||
-                                lowerUrl.startsWith("whatsapp:") || lowerUrl.startsWith("javascript:") ||
-                                lowerUrl.startsWith("file:")
+                                lowerUrl.startsWith("whatsapp:")
                             ) {
                                 return true
                             }
 
                             val blockedAdPatterns = listOf(
                                 "doubleclick", "googlesyndication", "googleadservices", "adservice",
-                                "popads", "popcash", "popunder", "propellerads", "propeller",
-                                "adserver", "histats", "yandex", "mc.yandex", "adsterra", "monetag",
-                                "exoclick", "juicyads", "adnxs", "taboola", "outbrain", "mgid",
-                                "bidvertiser", "clickadu"
+                                "popads", "popcash", "propellerads", "adserver", "histats",
+                                "yandex", "mc.yandex", "adsterra", "monetag", "exoclick", "juicyads"
                             )
                             if (blockedAdPatterns.any { host.contains(it) || lowerUrl.contains(it) }) {
                                 return true
                             }
 
-                            // Allow legitimate http/https main-frame and mirror/player redirects; popups are blocked by setSupportMultipleWindows(false)
-                            return !(lowerUrl.startsWith("http://") || lowerUrl.startsWith("https://"))
+                            if (!request.isForMainFrame) {
+                                return false
+                            }
+
+                            val allowedPatterns = listOf(
+                                "vidlink", "vidfast", "vidrock",
+                                "vidzee", "vidy", "vidup",
+                                "vidqueen", "vidly", "movenerds", "cineruv", "cinezo",
+                                "cloudflare", "challenges", "turnstile", "hcaptcha", "recaptcha", "gstatic",
+                                "hls", "m3u8", "mp4",
+                                "stream", "cdn", "themoviedb", "tmdb", "embed", "google"
+                            )
+                            val isAllowed = allowedPatterns.any { host.contains(it) } ||
+                                lowerUrl.contains(".m3u8") || lowerUrl.contains(".mp4")
+
+                            return !isAllowed
                         }
                     }
 
@@ -3592,13 +3431,9 @@ fun PlayerScreen(
                 ) {
                     CircularProgressIndicator(color = CinemaGold, strokeWidth = 3.5.dp)
                     Spacer(modifier = Modifier.height(14.dp))
-                    val showServerTimer = autoServerEnabled && customStreamUrl.isNullOrBlank() &&
-                        !nativePlaybackStarted && serverWaitRemainingSeconds > 0
                     Text(
                         text = when {
-                            isUsingNativePlayer && showServerTimer -> "جاري تشغيل البث في المشغل (${serverWaitRemainingSeconds}ث)"
                             isUsingNativePlayer -> "جاري تشغيل البث في المشغل"
-                            autoServerEnabled && showServerTimer -> "جاري استقبال البث تلقائياً من السيرفر (${serverWaitRemainingSeconds}ث)"
                             autoServerEnabled -> "جاري استقبال البث تلقائيآ من السيرفر"
                             else -> "جاري استقبال البث من السيرفر"
                         },
@@ -3606,14 +3441,6 @@ fun PlayerScreen(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    if (showServerTimer) {
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = "السيرفر: ${currentServer.name} • لن يتم الانتقال قبل 35 ثانية",
-                            color = TextGray,
-                            fontSize = 12.sp
-                        )
-                    }
                 }
             }
         }
@@ -4437,8 +4264,6 @@ fun PlayerScreen(
                 servers = orderedServers,
                 favoriteServerId = favoriteServerId,
                 onSelectServer = { server ->
-                    currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
-                    serverWaitRemainingSeconds = (SERVER_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
                     serverIndex = orderedServers.indexOfFirst { it.id == server.id }.coerceAtLeast(0)
                     autoSwitchAttempts = 0
                     resetServerVerificationState()
@@ -4893,36 +4718,4 @@ private fun formatOffsetSec(offsetMs: Long): String {
     val sec = offsetMs / 1000.0
     val sign = if (sec > 0) "+" else ""
     return String.format(Locale.US, "%s%.1fث", sign, sec)
-}
-
-internal const val SERVER_AUTO_SWITCH_WAIT_MS = 35_000L
-
-internal fun remainingServerWaitSeconds(
-    elapsedMs: Long,
-    minWaitMs: Long = SERVER_AUTO_SWITCH_WAIT_MS
-): Int {
-    val remainingMs = (minWaitMs - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
-    if (remainingMs == 0L) return 0
-    return ((remainingMs + 999L) / 1000L).toInt()
-}
-
-internal fun canAutoSwitchServer(
-    elapsedMs: Long,
-    minWaitMs: Long = SERVER_AUTO_SWITCH_WAIT_MS
-): Boolean = elapsedMs.coerceAtLeast(0L) >= minWaitMs
-
-internal fun isExactServerDocumentUrl(
-    requestUrl: String,
-    activeServerUrl: String,
-    isMainFrame: Boolean
-): Boolean {
-    if (requestUrl.isBlank() || activeServerUrl.isBlank()) return false
-    val cleanReq = requestUrl.substringBefore('#').substringBefore('?').trimEnd('/')
-    val cleanActive = activeServerUrl.substringBefore('#').substringBefore('?').trimEnd('/')
-    if (cleanReq.equals(cleanActive, ignoreCase = true)) return true
-    if (!isMainFrame) return false
-    if (cleanReq.equals("about:blank", ignoreCase = true)) return false
-    val activeOrigin = NativeStreamSniffer.extractOrigin(activeServerUrl)?.lowercase(Locale.US)
-    val reqOrigin = NativeStreamSniffer.extractOrigin(requestUrl)?.lowercase(Locale.US)
-    return !activeOrigin.isNullOrBlank() && reqOrigin == activeOrigin && cleanReq.startsWith(cleanActive, ignoreCase = true)
 }
