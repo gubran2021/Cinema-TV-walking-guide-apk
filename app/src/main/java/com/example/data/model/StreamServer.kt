@@ -30,9 +30,6 @@ data class StreamServer(
     }
 
     companion object {
-        private const val CINEZO_PARAMS =
-            "autoplay=true&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff"
-
         val ALL_SERVERS = listOf(
             StreamServer(
                 id = "vidly",
@@ -45,9 +42,9 @@ data class StreamServer(
                 id = "cinezo",
                 name = "Cinezo Server (سيرفر 2)",
                 description = "مشغل حديث يدعم الأفلام والمسلسلات والأنمي بدقة ممتازة",
-                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}?$CINEZO_PARAMS",
-                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}?$CINEZO_PARAMS",
-                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}?$CINEZO_PARAMS"
+                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}",
+                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}",
+                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}"
             ),
             StreamServer(
                 id = "vidup",
@@ -81,8 +78,8 @@ data class StreamServer(
                 id = "vidzee",
                 name = "VidZee (سيرفر 7)",
                 description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
-                movieUrlPattern = "https://vidzee.site/embed/movie/{id}?autoplay=true",
-                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}?autoplay=true"
+                movieUrlPattern = "https://vidzee.site/embed/movie/{id}",
+                tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_net",

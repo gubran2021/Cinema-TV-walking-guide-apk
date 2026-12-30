@@ -724,11 +724,11 @@ fun PlayerScreen(
     fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
         lastLoadedWebUrl = url
         val baseDomain = NativeStreamSniffer.extractOrigin(url)?.let { "$it/" }
-        val effectiveDirect = useDirectMode ?: isVidzeeUrl(url)
+        val effectiveDirect = useDirectMode ?: false
         serverDirectWebAttempt = effectiveDirect
 
-        // Default to the proven full-viewport iframe wrapper (like Vidly Pro) for all servers except VidZee SPA,
-        // and alternate Direct <-> Iframe automatically on retry for every server.
+        // Default to the proven full-viewport iframe wrapper (width/height 100%, frameborder=0, allowfullscreen)
+        // for all servers including VidZee, and alternate Iframe <-> Direct automatically on retry.
         if (effectiveDirect) {
             val referer = baseDomain ?: url
             wv.loadUrl(url, mapOf("Referer" to referer))
