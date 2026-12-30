@@ -247,6 +247,40 @@ internal fun shouldAutoSwitchAudioTrack(
     }
 }
 
+internal fun buildEmbeddedTracksSignature(
+    audioTracks: List<EmbeddedAudioTrack>,
+    subtitleTracks: List<EmbeddedSubtitleTrack>
+): String {
+    val audioPart = audioTracks.joinToString(",") {
+        "${it.id}:${if (it.isSelected) 1 else 0}:${if (it.isSupported) 1 else 0}:${it.bitrateBps}"
+    }
+    val subPart = subtitleTracks.joinToString(",") {
+        "${it.id}:${if (it.isSelected) 1 else 0}:${if (it.isSupported) 1 else 0}"
+    }
+    return "$audioPart|$subPart"
+}
+
+internal fun shouldReplaceEmbeddedTrackList(
+    extractedCount: Int,
+    existingCount: Int,
+    isPlayerReady: Boolean
+): Boolean {
+    if (extractedCount > 0) return true
+    if (existingCount == 0) return false
+    return isPlayerReady
+}
+
+internal fun initialStreamStartDelayMs(
+    hasRealRequestHeaders: Boolean,
+    isDirectMediaUrl: Boolean,
+    isMasterM3u8: Boolean
+): Long {
+    if (isDirectMediaUrl) return 0L
+    if (!isMasterM3u8) return 600L
+    if (!hasRealRequestHeaders) return 350L
+    return 0L
+}
+
 internal fun resolveSubtitleOverlayText(
     subtitlesEnabled: Boolean,
     isExplicitOnlineTrack: Boolean,

@@ -905,5 +905,81 @@ class ExampleUnitTest {
             )
         )
     }
+
+    @Test
+    fun testEmbeddedTrackStabilityAndRacePreventionHelpers() {
+        // Non-master HLS variants wait briefly so main/master.m3u8 with embedded tracks wins
+        assertEquals(
+            600L,
+            com.example.ui.components.initialStreamStartDelayMs(
+                hasRealRequestHeaders = true,
+                isDirectMediaUrl = false,
+                isMasterM3u8 = false
+            )
+        )
+        // Headerless master captures still wait 350ms for real headers
+        assertEquals(
+            350L,
+            com.example.ui.components.initialStreamStartDelayMs(
+                hasRealRequestHeaders = false,
+                isDirectMediaUrl = false,
+                isMasterM3u8 = true
+            )
+        )
+        // Master with headers or direct URL starts immediately
+        assertEquals(
+            0L,
+            com.example.ui.components.initialStreamStartDelayMs(
+                hasRealRequestHeaders = true,
+                isDirectMediaUrl = false,
+                isMasterM3u8 = true
+            )
+        )
+        assertEquals(
+            0L,
+            com.example.ui.components.initialStreamStartDelayMs(
+                hasRealRequestHeaders = false,
+                isDirectMediaUrl = true,
+                isMasterM3u8 = false
+            )
+        )
+
+        // Never wipe existing tracks on transient empty emissions before STATE_READY
+        assertFalse(com.example.ui.components.shouldReplaceEmbeddedTrackList(0, 2, isPlayerReady = false))
+        assertTrue(com.example.ui.components.shouldReplaceEmbeddedTrackList(0, 2, isPlayerReady = true))
+        assertTrue(com.example.ui.components.shouldReplaceEmbeddedTrackList(1, 0, isPlayerReady = false))
+        assertFalse(com.example.ui.components.shouldReplaceEmbeddedTrackList(0, 0, isPlayerReady = true))
+
+        val audioA = com.example.ui.components.EmbeddedAudioTrack(
+            id = "aud_0_0_ar",
+            groupIndex = 0,
+            trackIndex = 0,
+            label = "Arabic",
+            languageCode = "ar",
+            channelCount = 2,
+            sampleRate = 48000,
+            bitrateBps = 128000,
+            codecs = "mp4a.40.2",
+            mimeType = "audio/mp4a-latm",
+            isSelected = false,
+            isSupported = true
+        )
+        val subA = com.example.ui.components.EmbeddedSubtitleTrack(
+            id = "sub_1_0_ar",
+            groupIndex = 1,
+            trackIndex = 0,
+            label = "Arabic",
+            languageCode = "ar",
+            mimeType = "text/vtt",
+            isSelected = false,
+            isSupported = true,
+            codecs = "wvtt"
+        )
+        val sig1 = com.example.ui.components.buildEmbeddedTracksSignature(listOf(audioA), listOf(subA))
+        val sig2 = com.example.ui.components.buildEmbeddedTracksSignature(listOf(audioA), listOf(subA))
+        val sig3 = com.example.ui.components.buildEmbeddedTracksSignature(listOf(audioA.copy(isSelected = true)), listOf(subA))
+        assertEquals(sig1, sig2)
+        assertTrue(sig1 != sig3)
+    }
 }
 

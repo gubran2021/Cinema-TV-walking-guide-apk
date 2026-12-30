@@ -189,11 +189,14 @@ import com.example.ui.components.SubtitlePickerModal
 import com.example.ui.components.VideoQualityTrack
 import com.example.ui.components.buildEmbeddedAudioTrackId
 import com.example.ui.components.buildEmbeddedSubtitleTrackId
+import com.example.ui.components.buildEmbeddedTracksSignature
 import com.example.ui.components.formatBitrateMbps
 import com.example.ui.components.formatStreamProtocolBadge
+import com.example.ui.components.initialStreamStartDelayMs
 import com.example.ui.components.resolveSubtitleOverlayText
 import com.example.ui.components.selectPreferredAutoAudioTrack
 import com.example.ui.components.shouldAutoSwitchAudioTrack
+import com.example.ui.components.shouldReplaceEmbeddedTrackList
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaCyan
 import com.example.ui.theme.CinemaDark
@@ -848,7 +851,7 @@ fun PlayerScreen(
                 NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
                 !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
             val canUpgradeToMaster = (isMainMasterUpgrade || isMasterUpgrade) &&
-                (!nativePlaybackStarted || playbackPosMs < 10_000L)
+                (!nativePlaybackStarted || playbackPosMs < 20_000L)
             if (latest == null ||
                 canUpgradeToMaster ||
                 (!nativePlaybackStarted && !isUsingNativePlayer &&
@@ -1274,17 +1277,22 @@ fun PlayerScreen(
     LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode, streamRetryNonce) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
-            // Brief 350ms window for headerless JS-hook captures so shouldInterceptRequest can supply real
-            // Referer/Origin/User-Agent headers before ExoPlayer launches its first request.
+            // Briefly wait for main/master.m3u8 before launching a non-master variant playlist (which lacks
+            // #EXT-X-MEDIA audio/subtitle tracks), or for real headers on headerless JS-hook captures.
             val currentHeaderLevelForStream = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
-            if (!stream.hasRealRequestHeaders &&
-                !NativeStreamSniffer.isDirectMediaUrl(activeUrl) &&
-                !nativePlaybackStarted &&
+            if (!nativePlaybackStarted &&
                 activePlayerStreamUrl != stream.streamUrl &&
                 streamRetryNonce == 0 &&
                 currentHeaderLevelForStream == 0
             ) {
-                delay(350L)
+                val startDelayMs = initialStreamStartDelayMs(
+                    hasRealRequestHeaders = stream.hasRealRequestHeaders,
+                    isDirectMediaUrl = NativeStreamSniffer.isDirectMediaUrl(activeUrl),
+                    isMasterM3u8 = NativeStreamSniffer.isMasterM3u8(stream.streamUrl)
+                )
+                if (startDelayMs > 0L) {
+                    delay(startDelayMs)
+                }
             }
 
             // Preserve exact playback position when seamlessly switching Hardware Acceleration mode on the same stream
@@ -1294,6 +1302,19 @@ fun PlayerScreen(
             } else if (activePlayerStreamUrl != stream.streamUrl) {
                 pendingModeSwitchPosMs = 0L
                 mediaCodecDecoder.reset()
+                availableEmbeddedAudioTracks = emptyList()
+                availableEmbeddedSubtitleTracks = emptyList()
+                selectedEmbeddedAudioTrackId = null
+                selectedEmbeddedSubtitleTrackId = null
+                hasEmbeddedSubtitles = false
+                embeddedSubtitleLang = null
+                embeddedCueRawText = null
+                embeddedCueDisplayText = null
+                hasBitmapEmbeddedCues = false
+                appliedAutoAudioLanguage = false
+                appliedAutoEmbeddedSubtitle = false
+                userManuallySelectedAudioThisStream = false
+                subtitlesAutoDisabledForArabicAudio = false
             }
             activePlayerStreamUrl = stream.streamUrl
 
@@ -1454,6 +1475,7 @@ fun PlayerScreen(
                     initializedTimestampMs: Long,
                     initializationDurationMs: Long
                 ) {
+                    if (exoPlayerInstance !== player) return
                     val isHw = !isLikelySoftwareDecoder(decoderName)
                     val isAdaptive = if (isHw) MediaCodecHardwareHelper.isDecoderAdaptive(decoderName) else false
                     activeVideoDecoderName = decoderName
@@ -1472,6 +1494,7 @@ fun PlayerScreen(
                     droppedFrames: Int,
                     elapsedMs: Long
                 ) {
+                    if (exoPlayerInstance !== player) return
                     // Store in a non-Compose counter so dropping 1 frame never triggers a full-screen recomposition snowball
                     droppedVideoFramesCounter[0] += droppedFrames
                 }
@@ -1481,6 +1504,7 @@ fun PlayerScreen(
                     format: Format,
                     decoderReuseEvaluation: DecoderReuseEvaluation?
                 ) {
+                    if (exoPlayerInstance !== player) return
                     if (format.width > 0 && format.height > 0) {
                         val newRes = "${format.width}×${format.height}"
                         if (newRes != activeVideoResolution) {
@@ -1513,6 +1537,7 @@ fun PlayerScreen(
             var appliedSavedTrackQuality = false
             player.addListener(object : Player.Listener {
                 override fun onVideoSizeChanged(videoSize: VideoSize) {
+                    if (exoPlayerInstance !== player) return
                     if (videoSize.width > 0 && videoSize.height > 0) {
                         val newRes = "${videoSize.width}×${videoSize.height}"
                         if (newRes != activeVideoResolution) {
@@ -1525,13 +1550,11 @@ fun PlayerScreen(
                 }
 
                 override fun onTracksChanged(tracks: Tracks) {
-                    var foundText = false
-                    var bestLang: String? = null
+                    if (exoPlayerInstance !== player) return
+                    val isPlayerReady = player.playbackState == Player.STATE_READY
                     var selectedBitrate = 0
                     var hasAnyVideoTrackGroup = false
                     val extractedVideoTracks = mutableListOf<VideoQualityTrack>()
-                    val extractedAudioTracks = mutableListOf<EmbeddedAudioTrack>()
-                    val extractedSubtitleTracks = mutableListOf<EmbeddedSubtitleTrack>()
 
                     tracks.groups.forEachIndexed { groupIndex, group ->
                         if (group.type == C.TRACK_TYPE_VIDEO) {
@@ -1562,116 +1585,67 @@ fun PlayerScreen(
                                     )
                                 }
                             }
-                        } else if (group.type == C.TRACK_TYPE_AUDIO) {
-                            for (i in 0 until group.length) {
-                                val fmt = group.getTrackFormat(i)
-                                val isSupported = group.isTrackSupported(i, /* allowExceedsCapabilities = */ true)
-                                val isSelected = group.isTrackSelected(i)
-                                extractedAudioTracks.add(
-                                    EmbeddedAudioTrack(
-                                        id = buildEmbeddedAudioTrackId(
-                                            groupIndex = groupIndex,
-                                            trackIndex = i,
-                                            languageCode = fmt.language,
-                                            label = fmt.label,
-                                            codecs = fmt.codecs,
-                                            channelCount = fmt.channelCount
-                                        ),
-                                        groupIndex = groupIndex,
-                                        trackIndex = i,
-                                        label = fmt.label,
-                                        languageCode = fmt.language,
-                                        channelCount = fmt.channelCount,
-                                        sampleRate = fmt.sampleRate,
-                                        bitrateBps = fmt.bitrate,
-                                        codecs = fmt.codecs,
-                                        mimeType = fmt.sampleMimeType,
-                                        isSelected = isSelected,
-                                        isSupported = isSupported
-                                    )
-                                )
-                            }
-                        } else if (group.type == C.TRACK_TYPE_TEXT) {
-                            for (i in 0 until group.length) {
-                                val fmt = group.getTrackFormat(i)
-                                val isSupported = group.isTrackSupported(i, /* allowExceedsCapabilities = */ true)
-                                val isSelected = group.isTrackSelected(i)
-                                val embeddedSubTrack = EmbeddedSubtitleTrack(
-                                    id = buildEmbeddedSubtitleTrackId(
-                                        groupIndex = groupIndex,
-                                        trackIndex = i,
-                                        languageCode = fmt.language,
-                                        label = fmt.label,
-                                        codecs = fmt.codecs,
-                                        mimeType = fmt.sampleMimeType
-                                    ),
-                                    groupIndex = groupIndex,
-                                    trackIndex = i,
-                                    label = fmt.label,
-                                    languageCode = fmt.language,
-                                    mimeType = fmt.sampleMimeType,
-                                    isSelected = isSelected,
-                                    isSupported = isSupported,
-                                    codecs = fmt.codecs
-                                )
-                                extractedSubtitleTracks.add(embeddedSubTrack)
-                                if (isSupported) {
-                                    foundText = true
-                                    val lang = when {
-                                        embeddedSubTrack.isArabicTrack -> "ar"
-                                        embeddedSubTrack.isEnglishTrack -> "en"
-                                        else -> fmt.language
-                                    }
-                                    if (!lang.isNullOrBlank()) {
-                                        if (bestLang == null || lang.startsWith("ar", ignoreCase = true) ||
-                                            (lang.startsWith("en", ignoreCase = true) && !bestLang.startsWith("ar", ignoreCase = true))
-                                        ) {
-                                            bestLang = lang
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
+
+                    val extractedEmbedded = extractEmbeddedTracksFrom(tracks)
+                    val extractedAudioTracks = extractedEmbedded.audioTracks
+                    val extractedSubtitleTracks = extractedEmbedded.subtitleTracks
+                    val foundText = extractedEmbedded.hasSupportedSubtitle
+                    val bestLang = extractedEmbedded.bestSubtitleLang
 
                     val prevSelectedAudio = availableEmbeddedAudioTracks.firstOrNull { it.id == selectedEmbeddedAudioTrackId }
                     val prevSelectedSub = availableEmbeddedSubtitleTracks.firstOrNull { it.id == selectedEmbeddedSubtitleTrackId }
 
-                    availableEmbeddedAudioTracks = extractedAudioTracks
-                    availableEmbeddedSubtitleTracks = extractedSubtitleTracks
+                    val shouldUpdateAudio = shouldReplaceEmbeddedTrackList(
+                        extractedCount = extractedAudioTracks.size,
+                        existingCount = availableEmbeddedAudioTracks.size,
+                        isPlayerReady = isPlayerReady
+                    )
+                    val shouldUpdateSubs = shouldReplaceEmbeddedTrackList(
+                        extractedCount = extractedSubtitleTracks.size,
+                        existingCount = availableEmbeddedSubtitleTracks.size,
+                        isPlayerReady = isPlayerReady
+                    )
 
-                    if (selectedEmbeddedAudioTrackId != null &&
-                        extractedAudioTracks.none { it.id == selectedEmbeddedAudioTrackId }
-                    ) {
-                        val remappedAudio = prevSelectedAudio?.let { prev ->
-                            extractedAudioTracks.firstOrNull {
-                                it.groupIndex == prev.groupIndex && it.trackIndex == prev.trackIndex
-                            } ?: extractedAudioTracks.firstOrNull {
-                                !prev.languageCode.isNullOrBlank() &&
-                                    it.languageCode.equals(prev.languageCode, ignoreCase = true) &&
-                                    it.label.orEmpty().equals(prev.label.orEmpty(), ignoreCase = true)
+                    if (shouldUpdateAudio) {
+                        availableEmbeddedAudioTracks = extractedAudioTracks
+                        if (selectedEmbeddedAudioTrackId != null &&
+                            extractedAudioTracks.none { it.id == selectedEmbeddedAudioTrackId }
+                        ) {
+                            val remappedAudio = prevSelectedAudio?.let { prev ->
+                                extractedAudioTracks.firstOrNull {
+                                    it.groupIndex == prev.groupIndex && it.trackIndex == prev.trackIndex
+                                } ?: extractedAudioTracks.firstOrNull {
+                                    !prev.languageCode.isNullOrBlank() &&
+                                        it.languageCode.equals(prev.languageCode, ignoreCase = true) &&
+                                        it.label.orEmpty().equals(prev.label.orEmpty(), ignoreCase = true)
+                                }
                             }
+                            selectedEmbeddedAudioTrackId = remappedAudio?.id
                         }
-                        selectedEmbeddedAudioTrackId = remappedAudio?.id
                     }
-                    if (selectedEmbeddedSubtitleTrackId != null &&
-                        extractedSubtitleTracks.none { it.id == selectedEmbeddedSubtitleTrackId }
-                    ) {
-                        val remappedSub = prevSelectedSub?.let { prev ->
-                            extractedSubtitleTracks.firstOrNull {
-                                it.groupIndex == prev.groupIndex && it.trackIndex == prev.trackIndex
-                            } ?: extractedSubtitleTracks.firstOrNull {
-                                !prev.languageCode.isNullOrBlank() &&
-                                    it.languageCode.equals(prev.languageCode, ignoreCase = true) &&
-                                    it.label.orEmpty().equals(prev.label.orEmpty(), ignoreCase = true)
+                    if (shouldUpdateSubs) {
+                        availableEmbeddedSubtitleTracks = extractedSubtitleTracks
+                        if (selectedEmbeddedSubtitleTrackId != null &&
+                            extractedSubtitleTracks.none { it.id == selectedEmbeddedSubtitleTrackId }
+                        ) {
+                            val remappedSub = prevSelectedSub?.let { prev ->
+                                extractedSubtitleTracks.firstOrNull {
+                                    it.groupIndex == prev.groupIndex && it.trackIndex == prev.trackIndex
+                                } ?: extractedSubtitleTracks.firstOrNull {
+                                    !prev.languageCode.isNullOrBlank() &&
+                                        it.languageCode.equals(prev.languageCode, ignoreCase = true) &&
+                                        it.label.orEmpty().equals(prev.label.orEmpty(), ignoreCase = true)
+                                }
                             }
-                        }
-                        if (remappedSub != null) {
-                            selectedEmbeddedSubtitleTrackId = remappedSub.id
-                        } else {
-                            selectedEmbeddedSubtitleTrackId = null
-                            embeddedSubtitlesEnabled = false
-                            appliedAutoEmbeddedSubtitle = false
+                            if (remappedSub != null) {
+                                selectedEmbeddedSubtitleTrackId = remappedSub.id
+                            } else {
+                                selectedEmbeddedSubtitleTrackId = null
+                                embeddedSubtitlesEnabled = false
+                                appliedAutoEmbeddedSubtitle = false
+                            }
                         }
                     }
 
@@ -1777,19 +1751,6 @@ fun PlayerScreen(
                                 )
                                 triggerHudBanner("💬 تم تفعيل الترجمة العربية المدمجة تلقائياً")
                             }
-                        } else if (embeddedArabicSub == null &&
-                            !userManuallyEnabledSubsThisStream &&
-                            selectedEmbeddedSubtitleTrackId == null &&
-                            selectedSubtitleTrack?.isEmbeddedStream != true &&
-                            !pendingSmartSync &&
-                            subtitleCues.isNotEmpty()
-                        ) {
-                            // Prevent ExoPlayer from auto-activating a DEFAULT=YES foreign embedded subtitle track
-                            trackSelector.setParameters(
-                                trackSelector.buildUponParameters()
-                                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-                            )
                         }
                     }
 
@@ -1843,15 +1804,18 @@ fun PlayerScreen(
                         }
                     }
 
-                    if (foundText != hasEmbeddedSubtitles) {
-                        hasEmbeddedSubtitles = foundText
-                    }
-                    if (bestLang != embeddedSubtitleLang) {
-                        embeddedSubtitleLang = bestLang
+                    if (shouldUpdateSubs) {
+                        if (foundText != hasEmbeddedSubtitles) {
+                            hasEmbeddedSubtitles = foundText
+                        }
+                        if (bestLang != embeddedSubtitleLang) {
+                            embeddedSubtitleLang = bestLang
+                        }
                     }
                 }
 
                 override fun onCues(cueGroup: CueGroup) {
+                    if (exoPlayerInstance !== player) return
                     val hasBitmap = cueGroup.cues.any { it.bitmap != null }
                     if (hasBitmap != hasBitmapEmbeddedCues) {
                         hasBitmapEmbeddedCues = hasBitmap
@@ -1899,6 +1863,7 @@ fun PlayerScreen(
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
+                    if (exoPlayerInstance !== player) return
                     val buffering = playbackState == Player.STATE_BUFFERING
                     if (buffering != nativeIsBuffering) {
                         nativeIsBuffering = buffering
@@ -1978,6 +1943,7 @@ fun PlayerScreen(
                 }
 
                 override fun onIsPlayingChanged(isPlaying: Boolean) {
+                    if (exoPlayerInstance !== player) return
                     isVideoPlaying = isPlaying
                     if (isPlaying) {
                         nativePlaybackStarted = true
@@ -1991,6 +1957,7 @@ fun PlayerScreen(
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    if (exoPlayerInstance !== player) return
                     val code = error.errorCode
                     val intendedPos = (pendingSeekTargetMs ?: player.currentPosition.coerceAtLeast(0L))
                         .coerceAtLeast(playbackPosMs)
@@ -2173,9 +2140,9 @@ fun PlayerScreen(
 
             player.setMediaSource(mediaSource)
             player.playWhenReady = true
-            player.prepare()
             exoPlayerInstance = player
             nativePlayerView?.player = player
+            player.prepare()
         } else if (!preferBuiltInPlayer) {
             preferBuiltInPlayer = true
             webFallbackRevealed = false
@@ -2193,7 +2160,7 @@ fun PlayerScreen(
                 when {
                     isMainMaster -> 2_000L
                     isMaster -> 3_500L
-                    else -> 6_000L
+                    else -> 10_000L
                 }
             )
             if (nativePlaybackStarted && isUsingNativePlayer) {
@@ -2215,9 +2182,41 @@ fun PlayerScreen(
     // Poll ExoPlayer with zero unnecessary full-screen recompositions while controls are hidden
     LaunchedEffect(isUsingNativePlayer, exoPlayerInstance, season, episode, currentServer.id) {
         var lastEmittedPosMs = -1L
+        var lastSyncedTracksSignature = ""
         while (isUsingNativePlayer && exoPlayerInstance != null) {
             val player = exoPlayerInstance
             if (player != null) {
+                val polledEmbedded = extractEmbeddedTracksFrom(player.currentTracks)
+                val polledSignature = buildEmbeddedTracksSignature(
+                    polledEmbedded.audioTracks,
+                    polledEmbedded.subtitleTracks
+                )
+                if (polledSignature != lastSyncedTracksSignature) {
+                    lastSyncedTracksSignature = polledSignature
+                    val isPlayerReady = player.playbackState == Player.STATE_READY
+                    if (shouldReplaceEmbeddedTrackList(
+                            extractedCount = polledEmbedded.audioTracks.size,
+                            existingCount = availableEmbeddedAudioTracks.size,
+                            isPlayerReady = isPlayerReady
+                        )
+                    ) {
+                        availableEmbeddedAudioTracks = polledEmbedded.audioTracks
+                    }
+                    if (shouldReplaceEmbeddedTrackList(
+                            extractedCount = polledEmbedded.subtitleTracks.size,
+                            existingCount = availableEmbeddedSubtitleTracks.size,
+                            isPlayerReady = isPlayerReady
+                        )
+                    ) {
+                        availableEmbeddedSubtitleTracks = polledEmbedded.subtitleTracks
+                        if (polledEmbedded.hasSupportedSubtitle != hasEmbeddedSubtitles) {
+                            hasEmbeddedSubtitles = polledEmbedded.hasSupportedSubtitle
+                        }
+                        if (polledEmbedded.bestSubtitleLang != embeddedSubtitleLang) {
+                            embeddedSubtitleLang = polledEmbedded.bestSubtitleLang
+                        }
+                    }
+                }
                 val pos = player.currentPosition.coerceAtLeast(0L)
                 if (audioCaptureProcessor.captureEnabled) {
                     audioCaptureProcessor.updatePlaybackAnchor(pos, player.isPlaying)
@@ -5096,68 +5095,29 @@ fun PlayerScreen(
         LaunchedEffect(showAudioSubtitlesModal, exoPlayerInstance) {
             val activePlayer = exoPlayerInstance
             if (showAudioSubtitlesModal && activePlayer != null) {
-                val tracks = activePlayer.currentTracks
-                val freshAudio = mutableListOf<EmbeddedAudioTrack>()
-                val freshSubs = mutableListOf<EmbeddedSubtitleTrack>()
-                tracks.groups.forEachIndexed { groupIndex, group ->
-                    if (group.type == C.TRACK_TYPE_AUDIO) {
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            freshAudio.add(
-                                EmbeddedAudioTrack(
-                                    id = buildEmbeddedAudioTrackId(
-                                        groupIndex = groupIndex,
-                                        trackIndex = i,
-                                        languageCode = fmt.language,
-                                        label = fmt.label,
-                                        codecs = fmt.codecs,
-                                        channelCount = fmt.channelCount
-                                    ),
-                                    groupIndex = groupIndex,
-                                    trackIndex = i,
-                                    label = fmt.label,
-                                    languageCode = fmt.language,
-                                    channelCount = fmt.channelCount,
-                                    sampleRate = fmt.sampleRate,
-                                    bitrateBps = fmt.bitrate,
-                                    codecs = fmt.codecs,
-                                    mimeType = fmt.sampleMimeType,
-                                    isSelected = group.isTrackSelected(i),
-                                    isSupported = group.isTrackSupported(i, /* allowExceedsCapabilities = */ true)
-                                )
-                            )
-                        }
-                    } else if (group.type == C.TRACK_TYPE_TEXT) {
-                        for (i in 0 until group.length) {
-                            val fmt = group.getTrackFormat(i)
-                            freshSubs.add(
-                                EmbeddedSubtitleTrack(
-                                    id = buildEmbeddedSubtitleTrackId(
-                                        groupIndex = groupIndex,
-                                        trackIndex = i,
-                                        languageCode = fmt.language,
-                                        label = fmt.label,
-                                        codecs = fmt.codecs,
-                                        mimeType = fmt.sampleMimeType
-                                    ),
-                                    groupIndex = groupIndex,
-                                    trackIndex = i,
-                                    label = fmt.label,
-                                    languageCode = fmt.language,
-                                    mimeType = fmt.sampleMimeType,
-                                    isSelected = group.isTrackSelected(i),
-                                    isSupported = group.isTrackSupported(i, /* allowExceedsCapabilities = */ true),
-                                    codecs = fmt.codecs
-                                )
-                            )
-                        }
+                val extracted = extractEmbeddedTracksFrom(activePlayer.currentTracks)
+                val isPlayerReady = activePlayer.playbackState == Player.STATE_READY
+                if (shouldReplaceEmbeddedTrackList(
+                        extractedCount = extracted.audioTracks.size,
+                        existingCount = availableEmbeddedAudioTracks.size,
+                        isPlayerReady = isPlayerReady
+                    )
+                ) {
+                    availableEmbeddedAudioTracks = extracted.audioTracks
+                }
+                if (shouldReplaceEmbeddedTrackList(
+                        extractedCount = extracted.subtitleTracks.size,
+                        existingCount = availableEmbeddedSubtitleTracks.size,
+                        isPlayerReady = isPlayerReady
+                    )
+                ) {
+                    availableEmbeddedSubtitleTracks = extracted.subtitleTracks
+                    if (extracted.hasSupportedSubtitle != hasEmbeddedSubtitles) {
+                        hasEmbeddedSubtitles = extracted.hasSupportedSubtitle
                     }
-                }
-                if (freshAudio.isNotEmpty() || availableEmbeddedAudioTracks.isNotEmpty()) {
-                    availableEmbeddedAudioTracks = freshAudio
-                }
-                if (freshSubs.isNotEmpty() || availableEmbeddedSubtitleTracks.isNotEmpty()) {
-                    availableEmbeddedSubtitleTracks = freshSubs
+                    if (extracted.bestSubtitleLang != embeddedSubtitleLang) {
+                        embeddedSubtitleLang = extracted.bestSubtitleLang
+                    }
                 }
             }
         }
@@ -5441,4 +5401,95 @@ private fun formatOffsetSec(offsetMs: Long): String {
     val sec = offsetMs / 1000.0
     val sign = if (sec > 0) "+" else ""
     return String.format(Locale.US, "%s%.1fث", sign, sec)
+}
+
+private data class ExtractedEmbeddedTracks(
+    val audioTracks: List<EmbeddedAudioTrack>,
+    val subtitleTracks: List<EmbeddedSubtitleTrack>,
+    val hasSupportedSubtitle: Boolean,
+    val bestSubtitleLang: String?
+)
+
+private fun extractEmbeddedTracksFrom(tracks: Tracks): ExtractedEmbeddedTracks {
+    val audioTracks = mutableListOf<EmbeddedAudioTrack>()
+    val subtitleTracks = mutableListOf<EmbeddedSubtitleTrack>()
+    var foundText = false
+    var bestLang: String? = null
+
+    tracks.groups.forEachIndexed { groupIndex, group ->
+        if (group.type == C.TRACK_TYPE_AUDIO) {
+            for (i in 0 until group.length) {
+                val fmt = group.getTrackFormat(i)
+                audioTracks.add(
+                    EmbeddedAudioTrack(
+                        id = buildEmbeddedAudioTrackId(
+                            groupIndex = groupIndex,
+                            trackIndex = i,
+                            languageCode = fmt.language,
+                            label = fmt.label,
+                            codecs = fmt.codecs,
+                            channelCount = fmt.channelCount
+                        ),
+                        groupIndex = groupIndex,
+                        trackIndex = i,
+                        label = fmt.label,
+                        languageCode = fmt.language,
+                        channelCount = fmt.channelCount,
+                        sampleRate = fmt.sampleRate,
+                        bitrateBps = fmt.bitrate,
+                        codecs = fmt.codecs,
+                        mimeType = fmt.sampleMimeType,
+                        isSelected = group.isTrackSelected(i),
+                        isSupported = group.isTrackSupported(i, /* allowExceedsCapabilities = */ true)
+                    )
+                )
+            }
+        } else if (group.type == C.TRACK_TYPE_TEXT) {
+            for (i in 0 until group.length) {
+                val fmt = group.getTrackFormat(i)
+                val isSupported = group.isTrackSupported(i, /* allowExceedsCapabilities = */ true)
+                val embeddedSubTrack = EmbeddedSubtitleTrack(
+                    id = buildEmbeddedSubtitleTrackId(
+                        groupIndex = groupIndex,
+                        trackIndex = i,
+                        languageCode = fmt.language,
+                        label = fmt.label,
+                        codecs = fmt.codecs,
+                        mimeType = fmt.sampleMimeType
+                    ),
+                    groupIndex = groupIndex,
+                    trackIndex = i,
+                    label = fmt.label,
+                    languageCode = fmt.language,
+                    mimeType = fmt.sampleMimeType,
+                    isSelected = group.isTrackSelected(i),
+                    isSupported = isSupported,
+                    codecs = fmt.codecs
+                )
+                subtitleTracks.add(embeddedSubTrack)
+                if (isSupported) {
+                    foundText = true
+                    val lang = when {
+                        embeddedSubTrack.isArabicTrack -> "ar"
+                        embeddedSubTrack.isEnglishTrack -> "en"
+                        else -> fmt.language
+                    }
+                    if (!lang.isNullOrBlank()) {
+                        if (bestLang == null || lang.startsWith("ar", ignoreCase = true) ||
+                            (lang.startsWith("en", ignoreCase = true) && !bestLang.startsWith("ar", ignoreCase = true))
+                        ) {
+                            bestLang = lang
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    return ExtractedEmbeddedTracks(
+        audioTracks = audioTracks,
+        subtitleTracks = subtitleTracks,
+        hasSupportedSubtitle = foundText,
+        bestSubtitleLang = bestLang
+    )
 }
