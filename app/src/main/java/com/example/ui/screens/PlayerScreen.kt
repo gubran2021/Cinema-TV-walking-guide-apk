@@ -343,6 +343,96 @@ private fun buildUniversalEmbedIframeHtml(streamUrl: String): String {
     """.trimIndent()
 }
 
+private fun buildVidzeeDirectEmbedHtml(url: String): String {
+    val safeUrl = url
+    return """
+        <!DOCTYPE html>
+        <html>
+        <head>
+          <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+          <script src="https://cdn.jsdelivr.net/npm/hls.js@latest"></script>
+          <style>
+            html, body {
+              position: fixed;
+              inset: 0;
+              margin: 0;
+              padding: 0;
+              width: 100vw;
+              height: 100vh;
+              overflow: hidden;
+              background: #000000;
+            }
+            video {
+              width: 100vw;
+              height: 100vh;
+              display: block;
+              background: #000000;
+            }
+            #msg {
+              position: absolute;
+              top: 50%;
+              left: 50%;
+              transform: translate(-50%, -50%);
+              color: #ffffff;
+              font-family: sans-serif;
+              font-size: 15px;
+              text-align: center;
+              z-index: 10;
+            }
+          </style>
+        </head>
+        <body>
+          <div id="msg">جاري تحميل سيرفر VidZee...</div>
+          <video id="video" controls autoplay playsinline></video>
+          <script>
+            (async function() {
+              const targetUrl = "$safeUrl";
+              const isTv = targetUrl.includes('/tv/');
+              const parts = targetUrl.split('?')[0].split('/').filter(Boolean);
+              const idIdx = parts.indexOf(isTv ? 'tv' : 'movie');
+              if (idIdx === -1 || !parts[idIdx + 1]) {
+                document.getElementById('msg').textContent = 'تعذر تحديد معرّف الفيديو';
+                return;
+              }
+              const tmdbId = parts[idIdx + 1];
+              const season = isTv ? (parts[idIdx + 2] || '1') : '1';
+              const episode = isTv ? (parts[idIdx + 3] || '1') : '1';
+
+              const apiBase = 'https://core.vidzee.wtf/streams';
+              const slugs = ['tik', 'dcloud'];
+
+              for (const s of slugs) {
+                try {
+                  const endpoint = isTv
+                    ? apiBase + '/tv/' + tmdbId + '/' + season + '/' + episode + '?s=' + s + '&e=0'
+                    : apiBase + '/movie/' + tmdbId + '?s=' + s + '&e=0';
+                  const res = await fetch(endpoint, { headers: { 'Referer': 'https://vidzee.wtf/' } });
+                  const data = await res.json();
+                  const streamUrl = data.url;
+                  if (streamUrl) {
+                    document.getElementById('msg').style.display = 'none';
+                    const video = document.getElementById('video');
+                    if (Hls.isSupported()) {
+                      const hls = new Hls();
+                      hls.loadSource(streamUrl);
+                      hls.attachMedia(video);
+                      hls.on(Hls.Events.MANIFEST_PARSED, function() { video.play().catch(function(){}); });
+                    } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+                      video.src = streamUrl;
+                      video.addEventListener('loadedmetadata', function() { video.play().catch(function(){}); });
+                    }
+                    return;
+                  }
+                } catch (e) {}
+              }
+              document.getElementById('msg').textContent = 'تعذر تشغيل سيرفر VidZee، يرجى تجربة سيرفر آخر';
+            })();
+          </script>
+        </body>
+        </html>
+    """.trimIndent()
+}
+
 private class StreamSessionCookieJar : CookieJar {
     private val cookiesByHost = ConcurrentHashMap<String, MutableList<Cookie>>()
 
@@ -781,7 +871,15 @@ fun PlayerScreen(
 
         // Default to the proven full-viewport iframe wrapper (width/height 100%, frameborder=0, allowfullscreen)
         // for all servers, and alternate Iframe <-> Direct automatically on retry (plus mirror fallback).
-        if (effectiveDirect) {
+        if (isVidzeeUrl(url)) {
+            wv.loadDataWithBaseURL(
+                "https://vidzee.site/",
+                buildVidzeeDirectEmbedHtml(url),
+                "text/html",
+                "UTF-8",
+                url
+            )
+        } else if (effectiveDirect) {
             val referer = baseDomain ?: url
             wv.loadUrl(url, mapOf("Referer" to referer))
         } else if (baseDomain != null) {
