@@ -211,7 +211,8 @@ fun StreamQualityModal(
     onSelectQualityTrack: (VideoQualityTrack?) -> Unit,
     onSelectStream: (SniffedStream) -> Unit,
     onCopyStreamUrl: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onlyMainMaster: Boolean = false
 ) {
     val initialFocusRequester = remember { FocusRequester() }
 
@@ -230,15 +231,13 @@ fun StreamQualityModal(
         }
     }.joinToString(" • ").ifBlank { if (isUsingNativePlayer) "مباشر" else "جاري الالتقاط" }
 
-    val orderedStreams = remember(discoveredStreams, activeStream) {
+    val orderedStreams = remember(discoveredStreams, activeStream, onlyMainMaster) {
         val combined = if (activeStream == null) {
             discoveredStreams
         } else {
             listOf(activeStream) + discoveredStreams
         }
-        combined
-            .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
-            .distinctBy { it.streamUrl }
+        NativeStreamSniffer.filterStreamsForServer(combined, isVidlyPro = onlyMainMaster)
             .sortedWith(
                 compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
                     .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }

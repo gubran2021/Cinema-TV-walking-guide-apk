@@ -239,6 +239,22 @@ private fun isVidzeeUrl(url: String): Boolean {
         url.contains("vidzee.wtf/", ignoreCase = true)
 }
 
+internal fun resolveVidzeeAlternateUrl(url: String): String? {
+    return when {
+        url.contains("player.vidzee.wtf/", ignoreCase = true) ->
+            url.replace(Regex("https?://player\\.vidzee\\.wtf/", RegexOption.IGNORE_CASE), "https://vidzee.site/")
+        url.contains("vidzee.wtf/", ignoreCase = true) ->
+            url.replace(Regex("https?://vidzee\\.wtf/", RegexOption.IGNORE_CASE), "https://vidzee.site/")
+        url.contains("vidzee.site/", ignoreCase = true) ->
+            url.replace(Regex("https?://vidzee\\.site/", RegexOption.IGNORE_CASE), "https://player.vidzee.wtf/")
+                .replace(Regex("([?&])autoplay=true(&|$)", RegexOption.IGNORE_CASE)) { m ->
+                    if (m.groupValues[1] == "?" && m.groupValues[2] == "&") "?" else m.groupValues[2]
+                }
+                .trimEnd('?', '&')
+        else -> null
+    }
+}
+
 internal const val MIN_AUTO_SWITCH_WAIT_MS = 35_000L
 
 internal fun canAutoSwitchServer(elapsedMs: Long, minWaitMs: Long = MIN_AUTO_SWITCH_WAIT_MS): Boolean {
@@ -544,6 +560,7 @@ fun PlayerScreen(
     var isLoading by remember { mutableStateOf(true) }
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedWebUrl by remember { mutableStateOf<String?>(null) }
+    var lastLoadedSourceServerUrl by remember { mutableStateOf<String?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
 
     // Integrated Built-in ExoPlayer vs Web TV Mode State
@@ -650,6 +667,7 @@ fun PlayerScreen(
     var mainFrameFatalErrorCode by remember { mutableIntStateOf(0) }
     var mainFrameFatalErrorUrl by remember { mutableStateOf<String?>(null) }
     var currentServerAttemptStartedAtMs by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    var serverWaitRemainingSeconds by remember { mutableIntStateOf((MIN_AUTO_SWITCH_WAIT_MS / 1000L).toInt()) }
     var webViewRecreateKey by remember { mutableIntStateOf(0) }
 
     // Mandatory Arabic Subtitles State
@@ -727,15 +745,26 @@ fun PlayerScreen(
     }
     val currentActiveUrl by rememberUpdatedState(activeUrl)
     val currentWebModeTv by rememberUpdatedState(webModeTv)
+    val isVidlyProActive = remember(customStreamUrl, currentServer.id, activeUrl) {
+        if (!customStreamUrl.isNullOrBlank()) {
+            isVidlyProUrl(customStreamUrl)
+        } else {
+            currentServer.id == "vidly" || isVidlyProUrl(activeUrl)
+        }
+    }
+    val currentIsVidlyProActive by rememberUpdatedState(isVidlyProActive)
 
-    fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
+    fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null, sourceServerUrl: String = activeUrl) {
         lastLoadedWebUrl = url
+        lastLoadedSourceServerUrl = sourceServerUrl
+        val isVidzee = isVidzeeUrl(url)
+        wv.settings.userAgentString = if (isVidzee || !webModeTv) STANDARD_CHROME_UA else WEB_TV_USER_AGENT
         val baseDomain = NativeStreamSniffer.extractOrigin(url)?.let { "$it/" }
-        val effectiveDirect = useDirectMode ?: isVidzeeUrl(url)
+        val effectiveDirect = useDirectMode ?: isVidzee
         serverDirectWebAttempt = effectiveDirect
 
         // Default to the proven full-viewport iframe wrapper (like Vidly Pro) for all servers except VidZee SPA,
-        // and alternate Direct <-> Iframe automatically on retry for every server.
+        // and alternate Direct <-> Iframe (and VidZee mirror domain) automatically on retry.
         if (effectiveDirect) {
             val referer = baseDomain ?: url
             wv.loadUrl(url, mapOf("Referer" to referer))
@@ -758,6 +787,7 @@ fun PlayerScreen(
             if (blankPage && !backgroundWebViewBlanked[0]) {
                 backgroundWebViewBlanked[0] = true
                 lastLoadedWebUrl = null
+                lastLoadedSourceServerUrl = null
                 wv.stopLoading()
                 wv.loadUrl("about:blank")
                 wv.clearHistory()
@@ -798,6 +828,7 @@ fun PlayerScreen(
             if (backgroundWebViewBlanked[0]) {
                 backgroundWebViewBlanked[0] = false
                 lastLoadedWebUrl = null
+                lastLoadedSourceServerUrl = null
             } else {
                 wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
             }
@@ -819,18 +850,27 @@ fun PlayerScreen(
     }
 
     fun registerCapturedStream(captured: SniffedStream) {
+        val restrictToMainMaster = currentIsVidlyProActive
+        if (restrictToMainMaster && !NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl)) {
+            return
+        }
         val existingIdx = discoveredStreams.indexOfFirst { it.streamUrl == captured.streamUrl }
         var upgradedStream: SniffedStream? = null
         if (existingIdx >= 0) {
             val existing = discoveredStreams[existingIdx]
             val merged = NativeStreamSniffer.mergeBetterStream(existing, captured)
             if (merged !== existing) {
-                discoveredStreams = discoveredStreams.toMutableList().apply { set(existingIdx, merged) }
+                discoveredStreams = NativeStreamSniffer.filterStreamsForServer(
+                    discoveredStreams.toMutableList().apply { set(existingIdx, merged) },
+                    isVidlyPro = restrictToMainMaster
+                )
                 upgradedStream = merged
             }
         } else {
-            discoveredStreams = (discoveredStreams + captured)
-                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+            discoveredStreams = NativeStreamSniffer.filterStreamsForServer(
+                discoveredStreams + captured,
+                isVidlyPro = restrictToMainMaster
+            )
                 .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .take(20)
         }
@@ -875,6 +915,7 @@ fun PlayerScreen(
         exoPlayerInstance?.clearMediaItems()
         resetServerVerificationState()
         currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
+        serverWaitRemainingSeconds = (MIN_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
         isUsingNativePlayer = false
         nativePlaybackStarted = false
         nativeIsBuffering = false
@@ -904,8 +945,11 @@ fun PlayerScreen(
         failedStreamUrlsForServer = updatedFailed
 
         // 1. Try any other untried captured stream on the exact same server first (strictly excluding audio-only links)
-        val nextCandidate = discoveredStreams
-            .filter { it.streamUrl !in updatedFailed && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+        val nextCandidate = NativeStreamSniffer.filterStreamsForServer(
+            discoveredStreams,
+            isVidlyPro = currentIsVidlyProActive
+        )
+            .filter { it.streamUrl !in updatedFailed }
             .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
         if (nextCandidate != null) {
             exoPlayerInstance?.stop()
@@ -980,7 +1024,13 @@ fun PlayerScreen(
             sniffedStream = null
             webViewInstance?.let { wv ->
                 resumeBackgroundWebView(wv)
-                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
+                val retryUrl = resolveVidzeeAlternateUrl(activeUrl) ?: activeUrl
+                loadUrlInWebView(
+                    wv = wv,
+                    url = retryUrl,
+                    useDirectMode = if (isVidzeeUrl(retryUrl)) true else !serverDirectWebAttempt,
+                    sourceServerUrl = activeUrl
+                )
             }
             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
             return true
@@ -999,6 +1049,7 @@ fun PlayerScreen(
             webFallbackRevealed = false
             isLoading = true
             sniffedStream = null
+            serverWaitRemainingSeconds = remainingSec.toInt()
             resumeBackgroundWebView(webViewInstance)
             triggerHudBanner("⏳ جاري انتظار السيرفر الحالي ($remainingSec ثانية متبقية قبل الانتقال)...")
             return true
@@ -1031,6 +1082,7 @@ fun PlayerScreen(
         exoPlayerInstance?.clearMediaItems()
         resetServerVerificationState()
         currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
+        serverWaitRemainingSeconds = (MIN_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
         isUsingNativePlayer = false
         nativePlaybackStarted = false
         nativeIsBuffering = false
@@ -1107,7 +1159,7 @@ fun PlayerScreen(
             discoveredStreams = listOf(direct)
         } else {
             sniffedStream = null
-            if (lastLoadedWebUrl != activeUrl) {
+            if (lastLoadedSourceServerUrl != activeUrl) {
                 webViewInstance?.let { wv ->
                     resumeBackgroundWebView(wv)
                     loadUrlInWebView(wv, activeUrl)
@@ -1119,32 +1171,44 @@ fun PlayerScreen(
     // Authoritative 35-second wall-clock per-server timer:
     // If 35 seconds elapse on the current server and the video has NOT appeared on screen, auto-switch to the next server.
     LaunchedEffect(activeUrl, autoServerEnabled) {
-        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank()) return@LaunchedEffect
+        if (!autoServerEnabled || !customStreamUrl.isNullOrBlank()) {
+            serverWaitRemainingSeconds = 0
+            return@LaunchedEffect
+        }
         val startedAtMs = SystemClock.elapsedRealtime()
         currentServerAttemptStartedAtMs = startedAtMs
+        serverWaitRemainingSeconds = (MIN_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
         while (true) {
-            delay(1_000L)
             val isVideoVisible = (isUsingNativePlayer && nativePlaybackStarted) ||
                 (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
             if (isVideoVisible) {
+                serverWaitRemainingSeconds = 0
                 return@LaunchedEffect
             }
             val elapsedMs = (SystemClock.elapsedRealtime() - currentServerAttemptStartedAtMs).coerceAtLeast(0L)
+            val remainingSec = remainingAutoSwitchSeconds(elapsedMs).toInt()
+            if (remainingSec != serverWaitRemainingSeconds) {
+                serverWaitRemainingSeconds = remainingSec
+            }
             if (canAutoSwitchServer(elapsedMs)) {
                 break
             }
+            delay(500L)
         }
-        // Brief grace period (up to +10s) if the player has already buffered real media bytes
+        // Brief grace period (up to +10s) if the player has already captured or buffered real media bytes
         var graceMs = 0L
         while (graceMs < 10_000L && isUsingNativePlayer && !nativePlaybackStarted) {
-            val buffered = exoPlayerInstance?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
-            if (buffered <= 1_000L) break
+            val player = exoPlayerInstance
+            val buffered = player?.bufferedPosition?.coerceAtLeast(0L) ?: 0L
+            val activelyLoading = player?.isLoading == true && sniffedStream != null
+            if (buffered <= 1_000L && !activelyLoading) break
             delay(1_000L)
             graceMs += 1_000L
         }
         val isVideoVisibleAfterWait = (isUsingNativePlayer && nativePlaybackStarted) ||
             (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
         if (!isVideoVisibleAfterWait) {
+            serverWaitRemainingSeconds = 0
             val switched = tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية دون ظهور الفيديو — انتقال تلقائي إلى:")
             if (!switched) {
                 triggerHudBanner("⚠️ تم التحقق من جميع السيرفرات دون ظهور الفيديو، جرّب التبديل يدوياً")
@@ -1163,8 +1227,11 @@ fun PlayerScreen(
                 stageElapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
                     // Never abandon a server if an untried captured stream is already waiting (excluding audio links)
-                    val pendingCandidate = discoveredStreams
-                        .filter { it.streamUrl !in failedStreamUrlsForServer && !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
+                    val pendingCandidate = NativeStreamSniffer.filterStreamsForServer(
+                        discoveredStreams,
+                        isVidlyPro = currentIsVidlyProActive
+                    )
+                        .filter { it.streamUrl !in failedStreamUrlsForServer }
                         .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     if (preferBuiltInPlayer && pendingCandidate != null) {
                         sniffedStream = pendingCandidate
@@ -1175,17 +1242,31 @@ fun PlayerScreen(
                     val hasRealWebPlayback = hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
                     if (!hasRealWebPlayback) {
                         val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
-                        if (!serverReloadRetryDone && (stageElapsedMs >= 17_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 8_000L))) {
-                            // Stage 1 (17s or 8s on confirmed document error): Reload and re-verify the current server once
+                        val reloadThresholdMs = if (isVidzeeUrl(activeUrl)) 12_000L else 17_000L
+                        val deadThresholdMs = if (isVidzeeUrl(activeUrl)) 5_000L else 8_000L
+                        if (!serverReloadRetryDone && (stageElapsedMs >= reloadThresholdMs || (hasConfirmedDeadMainFrame && stageElapsedMs >= deadThresholdMs))) {
+                            // Stage 1: Reload and re-verify (trying alternate VidZee mirror domain if applicable)
                             serverReloadRetryDone = true
                             mainFrameFatalErrorCode = 0
                             mainFrameFatalErrorUrl = null
                             stageElapsedMs = 0L
+                            val retryUrl = resolveVidzeeAlternateUrl(activeUrl) ?: activeUrl
                             webViewInstance?.let { wv ->
                                 resumeBackgroundWebView(wv)
-                                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
+                                loadUrlInWebView(
+                                    wv = wv,
+                                    url = retryUrl,
+                                    useDirectMode = if (isVidzeeUrl(retryUrl)) true else !serverDirectWebAttempt,
+                                    sourceServerUrl = activeUrl
+                                )
                             }
-                            triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
+                            triggerHudBanner(
+                                if (retryUrl != activeUrl) {
+                                    "🔄 جاري تجربة نطاق VidZee البديل..."
+                                } else {
+                                    "🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال..."
+                                }
+                            )
                             continue
                         }
 
@@ -2323,6 +2404,7 @@ fun PlayerScreen(
         autoSwitchAttempts = 0
         resetServerVerificationState()
         currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
+        serverWaitRemainingSeconds = (MIN_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
         val newServer = orderedServers[serverIndex]
         triggerHudBanner("📺 سيرفر [${serverIndex + 1}/$total]: ${newServer.name}")
         isLoading = true
@@ -3542,6 +3624,7 @@ fun PlayerScreen(
                                 if (!isUsingNativePlayer) {
                                     // Recreate WebView on the SAME server without skipping before the 35-second window
                                     lastLoadedWebUrl = null
+                                    lastLoadedSourceServerUrl = null
                                     backgroundWebViewBlanked[0] = false
                                     webViewRecreateKey += 1
                                     triggerHudBanner("🔄 تم استرداد مشغل الصفحة على نفس السيرفر...")
@@ -3572,7 +3655,8 @@ fun PlayerScreen(
                                 accept.contains("text/css") || accept.contains("javascript")
                             ) return
                             val matchesServerDocument = request.isForMainFrame ||
-                                isExactServerDocumentUrl(reqUrl, expectedUrl)
+                                isExactServerDocumentUrl(reqUrl, expectedUrl) ||
+                                (!lastLoadedWebUrl.isNullOrBlank() && isExactServerDocumentUrl(reqUrl, lastLoadedWebUrl!!))
                             if (!matchesServerDocument) return
                             val code = error.errorCode
                             val isFatalLinkError = code == WebViewClient.ERROR_HOST_LOOKUP ||
@@ -3583,8 +3667,7 @@ fun PlayerScreen(
                             if (isFatalLinkError) {
                                 mainHandler.post {
                                     if (!isUsingNativePlayer && !hasBridgeTime &&
-                                        currentActiveUrl == expectedUrl &&
-                                        lastLoadedWebUrl == expectedUrl
+                                        currentActiveUrl == expectedUrl
                                     ) {
                                         mainFrameFatalErrorCode = code
                                         mainFrameFatalErrorUrl = reqUrl
@@ -3609,15 +3692,15 @@ fun PlayerScreen(
                                 accept.contains("text/css") || accept.contains("javascript")
                             ) return
                             val matchesServerDocument = request.isForMainFrame ||
-                                isExactServerDocumentUrl(reqUrl, expectedUrl)
+                                isExactServerDocumentUrl(reqUrl, expectedUrl) ||
+                                (!lastLoadedWebUrl.isNullOrBlank() && isExactServerDocumentUrl(reqUrl, lastLoadedWebUrl!!))
                             if (!matchesServerDocument) return
                             // Only treat definitive dead-link HTTP codes on the exact document URL as fatal; exclude 403/503
                             val status = errorResponse.statusCode
                             if (status == 404 || status == 410 || status == 502 || status == 504) {
                                 mainHandler.post {
                                     if (!isUsingNativePlayer && !hasBridgeTime &&
-                                        currentActiveUrl == expectedUrl &&
-                                        lastLoadedWebUrl == expectedUrl
+                                        currentActiveUrl == expectedUrl
                                     ) {
                                         mainFrameFatalErrorCode = status
                                         mainFrameFatalErrorUrl = reqUrl
@@ -3891,7 +3974,7 @@ fun PlayerScreen(
                 if (wv.visibility != targetVis) {
                     wv.visibility = targetVis
                 }
-                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
+                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedSourceServerUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     resumeBackgroundWebView(wv)
                     loadUrlInWebView(wv, activeUrl)
@@ -4081,9 +4164,15 @@ fun PlayerScreen(
                 ) {
                     CircularProgressIndicator(color = CinemaGold, strokeWidth = 3.5.dp)
                     Spacer(modifier = Modifier.height(14.dp))
+                    val showServerCountdown = autoServerEnabled &&
+                        customStreamUrl.isNullOrBlank() &&
+                        !nativePlaybackStarted &&
+                        serverWaitRemainingSeconds > 0
                     Text(
                         text = when {
+                            isUsingNativePlayer && showServerCountdown -> "جاري تشغيل البث في المشغل (${serverWaitRemainingSeconds}ث)"
                             isUsingNativePlayer -> "جاري تشغيل البث في المشغل"
+                            autoServerEnabled && showServerCountdown -> "جاري استقبال الرابط من السيرفر (${serverWaitRemainingSeconds}ث)"
                             autoServerEnabled -> "جاري استقبال البث تلقائيآ من السيرفر"
                             else -> "جاري استقبال البث من السيرفر"
                         },
@@ -4091,6 +4180,14 @@ fun PlayerScreen(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
+                    if (showServerCountdown) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${currentServer.name} (${serverIndex + 1}/${orderedServers.size}) • الانتقال بعد 35 ثانية فقط",
+                            color = TextGray,
+                            fontSize = 12.sp
+                        )
+                    }
                 }
             }
         }
@@ -4917,6 +5014,7 @@ fun PlayerScreen(
                     autoSwitchAttempts = 0
                     resetServerVerificationState()
                     currentServerAttemptStartedAtMs = SystemClock.elapsedRealtime()
+                    serverWaitRemainingSeconds = (MIN_AUTO_SWITCH_WAIT_MS / 1000L).toInt()
                     isLoading = true
                     hasBridgeTime = false
                     isUsingNativePlayer = false
@@ -5178,10 +5276,17 @@ fun PlayerScreen(
         }
 
         if (showStreamQualityModal) {
+            val modalStreams = NativeStreamSniffer.filterStreamsForServer(
+                discoveredStreams,
+                isVidlyPro = isVidlyProActive
+            )
+            val modalActiveStream = sniffedStream?.takeIf {
+                !isVidlyProActive || NativeStreamSniffer.isMainMasterM3u8(it.streamUrl)
+            }
             StreamQualityModal(
                 serverName = currentServer.name,
-                activeStream = sniffedStream,
-                discoveredStreams = discoveredStreams,
+                activeStream = modalActiveStream,
+                discoveredStreams = modalStreams,
                 activeResolution = activeVideoResolution,
                 activeBitrateBps = activeVideoBitrateBps,
                 activeDecoderName = activeVideoDecoderName,
@@ -5198,7 +5303,8 @@ fun PlayerScreen(
                     cm.setPrimaryClip(ClipData.newPlainText("Stream URL", url))
                     Toast.makeText(context, "تم نسخ رابط البث", Toast.LENGTH_SHORT).show()
                 },
-                onDismiss = { showStreamQualityModal = false }
+                onDismiss = { showStreamQualityModal = false },
+                onlyMainMaster = isVidlyProActive
             )
         }
 

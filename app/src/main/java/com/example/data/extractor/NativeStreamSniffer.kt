@@ -146,6 +146,22 @@ object NativeStreamSniffer {
         if (!method.isNullOrBlank() && !method.equals("GET", ignoreCase = true)) {
             return false
         }
+        if (!isDirectMediaUrl(url)) {
+            return false
+        }
+        val lower = url.lowercase()
+        val path = lower.substringBefore('?').substringBefore('#')
+        val hasExplicitMediaExt = path.endsWith(".m3u8") ||
+            path.endsWith(".mpd") ||
+            path.endsWith(".mp4") ||
+            path.endsWith(".mkv") ||
+            path.endsWith(".webm") ||
+            lower.contains(".m3u8") ||
+            lower.contains(".mpd") ||
+            lower.contains("/master.txt")
+        if (hasExplicitMediaExt) {
+            return true
+        }
         val accept = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value
@@ -158,7 +174,7 @@ object NativeStreamSniffer {
         ) {
             return false
         }
-        return isDirectMediaUrl(url)
+        return true
     }
 
     fun normalizeStreamUrl(rawUrl: String): String {
@@ -217,6 +233,24 @@ object NativeStreamSniffer {
 
     fun isMasterM3u8(url: String): Boolean {
         return !isAudioOnlyUrl(url) && url.lowercase().contains("master.m3u8")
+    }
+
+    /**
+     * Filters captured stream candidates for a server.
+     * On Vidly Pro, exclusively keeps `main/master.m3u8` links and hides all other links.
+     */
+    fun filterStreamsForServer(
+        streams: List<SniffedStream>,
+        isVidlyPro: Boolean
+    ): List<SniffedStream> {
+        val validStreams = streams
+            .filter { !isAudioOnlyUrl(it.streamUrl) && !isSubtitlePlaylistUrl(it.streamUrl) }
+            .distinctBy { it.streamUrl }
+        return if (isVidlyPro) {
+            validStreams.filter { isMainMasterM3u8(it.streamUrl) }
+        } else {
+            validStreams
+        }
     }
 
     private val TOKEN_2K_REGEX = Regex("(^|[^a-z0-9])2k([^a-z0-9]|$)")

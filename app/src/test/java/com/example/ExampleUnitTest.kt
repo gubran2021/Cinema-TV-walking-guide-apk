@@ -51,7 +51,7 @@ class ExampleUnitTest {
 
         val vidzee = links.find { it.serverId == "vidzee" }
         assertTrue(vidzee != null)
-        assertEquals("https://vidzee.site/embed/movie/$tmdbId?autoplay=true", vidzee?.embedUrl)
+        assertEquals("https://player.vidzee.wtf/embed/movie/$tmdbId", vidzee?.embedUrl)
 
         val cinezo = links.find { it.serverId == "cinezo" }
         assertTrue(cinezo != null)
@@ -79,7 +79,7 @@ class ExampleUnitTest {
         assertEquals("https://player.vidfast.vc/tv/$tmdbId/$season/$episode", vidfast?.embedUrl)
 
         val vidzee = links.find { it.serverId == "vidzee" }
-        assertEquals("https://vidzee.site/embed/tv/$tmdbId/$season/$episode?autoplay=true", vidzee?.embedUrl)
+        assertEquals("https://player.vidzee.wtf/embed/tv/$tmdbId/$season/$episode", vidzee?.embedUrl)
     }
 
     @Test
@@ -904,6 +904,83 @@ class ExampleUnitTest {
                 userManuallyEnabledSubs = true
             )
         )
+    }
+
+    @Test
+    fun testVidlyProShowsOnlyMainMasterM3u8() {
+        val mainMaster = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/hls/abc/main/master.m3u8?token=1",
+            pageUrl = "https://vidly.pro/movie/123",
+            requestHeaders = null,
+            userAgent = "UA"
+        )
+        val secondaryApiStream = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/hls/abc/1080p/index.m3u8?token=2",
+            pageUrl = "https://vidly.pro/movie/123",
+            requestHeaders = null,
+            userAgent = "UA"
+        )
+        val plainMaster = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/hls/abc/master.m3u8?token=3",
+            pageUrl = "https://vidly.pro/movie/123",
+            requestHeaders = null,
+            userAgent = "UA"
+        )
+        val subtitlePlaylist = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/hls/abc/main/subs/er-cc-1/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/123",
+            requestHeaders = null,
+            userAgent = "UA"
+        )
+
+        val input = listOf(secondaryApiStream, plainMaster, subtitlePlaylist, mainMaster)
+
+        val vidlyFiltered = NativeStreamSniffer.filterStreamsForServer(input, isVidlyPro = true)
+        assertEquals(1, vidlyFiltered.size)
+        assertEquals(mainMaster.streamUrl, vidlyFiltered[0].streamUrl)
+
+        val otherServerFiltered = NativeStreamSniffer.filterStreamsForServer(input, isVidlyPro = false)
+        assertEquals(3, otherServerFiltered.size)
+        assertTrue(otherServerFiltered.none { it.streamUrl == subtitlePlaylist.streamUrl })
+    }
+
+    @Test
+    fun testShouldSniffRequestAcceptsExplicitMediaWithJsonAcceptHeader() {
+        assertTrue(
+            NativeStreamSniffer.shouldSniffRequest(
+                url = "https://api.rousav.tech/hls/tv/main/master.m3u8?token=abc",
+                method = "GET",
+                requestHeaders = mapOf("Accept" to "application/json, text/plain, */*")
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.shouldSniffRequest(
+                url = "https://cdn.example.com/playlist/tv123",
+                method = "GET",
+                requestHeaders = mapOf("Accept" to "application/json")
+            )
+        )
+    }
+
+    @Test
+    fun testVidzeeAlternateMirrorResolution() {
+        assertEquals(
+            "https://vidzee.site/embed/movie/1515392",
+            com.example.ui.screens.resolveVidzeeAlternateUrl("https://player.vidzee.wtf/embed/movie/1515392")
+        )
+        assertEquals(
+            "https://vidzee.site/embed/tv/94605/2/5",
+            com.example.ui.screens.resolveVidzeeAlternateUrl("https://player.vidzee.wtf/embed/tv/94605/2/5")
+        )
+        assertEquals(
+            "https://player.vidzee.wtf/embed/movie/1515392",
+            com.example.ui.screens.resolveVidzeeAlternateUrl("https://vidzee.site/embed/movie/1515392?autoplay=true")
+        )
+        assertEquals(
+            "https://player.vidzee.wtf/embed/tv/94605/2/5?sub=ar",
+            com.example.ui.screens.resolveVidzeeAlternateUrl("https://vidzee.site/embed/tv/94605/2/5?autoplay=true&sub=ar")
+        )
+        assertNull(com.example.ui.screens.resolveVidzeeAlternateUrl("https://vidly.pro/movie/1515392"))
     }
 }
 
