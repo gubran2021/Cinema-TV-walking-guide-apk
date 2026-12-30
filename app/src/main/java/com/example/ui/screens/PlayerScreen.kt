@@ -727,6 +727,9 @@ fun PlayerScreen(
         val effectiveDirect = useDirectMode ?: false
         serverDirectWebAttempt = effectiveDirect
 
+        // Use desktop Chrome UA for Vidly Pro so anti-bot/CDN handshakes don't stall on Linux TV UA
+        wv.settings.userAgentString = if (isVidlyProUrl(url) || !webModeTv) STANDARD_CHROME_UA else WEB_TV_USER_AGENT
+
         // Default to the proven full-viewport iframe wrapper (width/height 100%, frameborder=0, allowfullscreen)
         // for all servers including VidZee, and alternate Iframe <-> Direct automatically on retry.
         if (effectiveDirect) {
@@ -817,19 +820,14 @@ fun PlayerScreen(
         ) {
             return
         }
-        if (currentIsVidlyProActive && !NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl)) {
-            return
-        }
         val existingIdx = discoveredStreams.indexOfFirst { it.streamUrl == captured.streamUrl }
         var upgradedStream: SniffedStream? = null
         if (existingIdx >= 0) {
             val existing = discoveredStreams[existingIdx]
             val merged = NativeStreamSniffer.mergeBetterStream(existing, captured)
             if (merged !== existing) {
-                discoveredStreams = NativeStreamSniffer.filterStreamsForServer(
-                    discoveredStreams.toMutableList().apply { set(existingIdx, merged) },
-                    currentIsVidlyProActive
-                )
+                discoveredStreams = discoveredStreams.toMutableList().apply { set(existingIdx, merged) }
+                    .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 upgradedStream = merged
             }
         } else {
@@ -838,8 +836,9 @@ fun PlayerScreen(
             } else {
                 discoveredStreams + captured
             }
-            discoveredStreams = NativeStreamSniffer
-                .filterStreamsForServer(candidateList, currentIsVidlyProActive)
+            discoveredStreams = candidateList
+                .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) && !NativeStreamSniffer.isSubtitlePlaylistUrl(it.streamUrl) }
+                .distinctBy { it.streamUrl }
                 .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .take(20)
         }
@@ -850,10 +849,13 @@ fun PlayerScreen(
                 sniffedStream = upgradedStream
                 return
             }
+            val isMainMasterUpgrade = latest != null &&
+                NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl) &&
+                !NativeStreamSniffer.isMainMasterM3u8(latest.streamUrl)
             val isMasterUpgrade = latest != null &&
                 NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
                 !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
-            val canUpgradeToMaster = isMasterUpgrade &&
+            val canUpgradeToMaster = (isMainMasterUpgrade || isMasterUpgrade) &&
                 (!nativePlaybackStarted || playbackPosMs < 10_000L)
             if (latest == null ||
                 canUpgradeToMaster ||
@@ -909,10 +911,12 @@ fun PlayerScreen(
         }
         failedStreamUrlsForServer = updatedFailed
 
-        // 1. Try any other untried captured stream on the exact same server first (excluding audio-only & subtitle links; Vidly Pro keeps only main/master.m3u8)
+        // 1. Try any other untried captured stream on the exact same server first (excluding failed, audio-only & subtitle links; Vidly Pro prefers main/master.m3u8 first)
         val nextCandidate = NativeStreamSniffer
-            .filterStreamsForServer(discoveredStreams, currentIsVidlyProActive)
-            .filter { it.streamUrl !in updatedFailed }
+            .filterStreamsForServer(
+                discoveredStreams.filter { it.streamUrl !in updatedFailed },
+                currentIsVidlyProActive
+            )
             .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
         if (nextCandidate != null) {
             exoPlayerInstance?.stop()
@@ -1162,10 +1166,12 @@ fun PlayerScreen(
                 delay(1_500L)
                 stageElapsedMs += 1_500L
                 if (!isUsingNativePlayer && sniffedStream == null) {
-                    // Never abandon a server if an untried captured stream is already waiting (excluding audio & subtitle links; Vidly Pro keeps only main/master.m3u8)
+                    // Never abandon a server if an untried captured stream is already waiting (excluding failed, audio & subtitle links; Vidly Pro prefers main/master.m3u8 first)
                     val pendingCandidate = NativeStreamSniffer
-                        .filterStreamsForServer(discoveredStreams, currentIsVidlyProActive)
-                        .filter { it.streamUrl !in failedStreamUrlsForServer }
+                        .filterStreamsForServer(
+                            discoveredStreams.filter { it.streamUrl !in failedStreamUrlsForServer },
+                            currentIsVidlyProActive
+                        )
                         .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     if (preferBuiltInPlayer && pendingCandidate != null) {
                         sniffedStream = pendingCandidate
@@ -1832,6 +1838,17 @@ fun PlayerScreen(
                     }
                     if (playbackState == Player.STATE_READY) {
                         val currentUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl.orEmpty()
+                        if (!NativeStreamSniffer.isMainMasterM3u8(currentUrl)) {
+                            val waitingMainMaster = discoveredStreams.firstOrNull {
+                                NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) &&
+                                    it.streamUrl !in failedStreamUrlsForServer
+                            }
+                            if (waitingMainMaster != null) {
+                                nativePlaybackStarted = false
+                                sniffedStream = waitingMainMaster
+                                return
+                            }
+                        }
                         if (!NativeStreamSniffer.isMasterM3u8(currentUrl)) {
                             val waitingMaster = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isMasterM3u8(it.streamUrl) &&
@@ -5058,7 +5075,7 @@ fun PlayerScreen(
                         }
                         if (discoveredStreams.isNotEmpty()) {
                             Text(
-                                text = "عدد روابط البث المكتشفة: ${discoveredStreams.size}",
+                                text = "عدد روابط البث المكتشفة: ${NativeStreamSniffer.filterStreamsForServer(discoveredStreams, isVidlyProActive).size}",
                                 color = TextGray,
                                 fontSize = 11.sp
                             )

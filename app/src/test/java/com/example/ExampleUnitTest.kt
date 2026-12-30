@@ -780,11 +780,63 @@ class ExampleUnitTest {
         val vidlyFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = true)
         assertEquals(listOf(mainMasterWithHeaders), vidlyFiltered)
 
+        // When no main/master.m3u8 is present (or after it failed), keep valid video fallbacks instead of returning empty
+        val withoutMainMaster = listOf(subtitlePlaylist, variantPlaylist, otherHostMaster, audioOnly)
+        val vidlyFallback = NativeStreamSniffer.filterStreamsForServer(withoutMainMaster, onlyMainMaster = true)
+        assertEquals(listOf(otherHostMaster, variantPlaylist), vidlyFallback)
+
+        // Proxy URL containing encoded main/master.m3u8 must match while .bak stays rejected
+        assertTrue(
+            NativeStreamSniffer.isMainMasterM3u8(
+                "https://vidly.pro/proxy?url=https%3A%2F%2Fapi.rousav.tech%2Fmain%2Fmaster.m3u8%3Ftoken%3Dabc"
+            )
+        )
+
         val otherServerFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = false)
         assertEquals(4, otherServerFiltered.size)
         assertTrue(
             NativeStreamSniffer.streamQualityScore(mainMasterWithHeaders.streamUrl) >
                 NativeStreamSniffer.streamQualityScore(otherHostMaster.streamUrl)
+        )
+    }
+
+    @Test
+    fun testShouldSniffRequestAcceptsExplicitMediaWithJsonAcceptHeader() {
+        val jsonAccept = mapOf("Accept" to "application/json, text/plain, */*")
+        assertTrue(
+            NativeStreamSniffer.shouldSniffRequest(
+                "https://api.rousav.tech/main/master.m3u8?token=abc",
+                "GET",
+                jsonAccept
+            )
+        )
+        assertTrue(
+            NativeStreamSniffer.shouldSniffRequest(
+                "https://cdn.example.com/movie/index.mpd",
+                "GET",
+                jsonAccept
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.shouldSniffRequest(
+                "https://api.example.com/playlist?id=123",
+                "GET",
+                jsonAccept
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.shouldSniffRequest(
+                "https://api.rousav.tech/main/subs/er-cc-1/index.m3u8",
+                "GET",
+                jsonAccept
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.shouldSniffRequest(
+                "https://api.rousav.tech/main/master.m3u8",
+                "GET",
+                mapOf("Accept" to "text/html")
+            )
         )
     }
 }

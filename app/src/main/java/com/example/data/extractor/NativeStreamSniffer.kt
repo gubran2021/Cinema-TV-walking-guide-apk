@@ -127,38 +127,54 @@ object NativeStreamSniffer {
 
     /**
      * Matches the primary Vidly Pro master playlist (main/master.m3u8) while rejecting
-     * subtitle, audio-only, and secondary variant playlists.
+     * subtitle, audio-only, and secondary variant playlists. Also handles URL-encoded proxy URLs.
      */
     fun isMainMasterM3u8(url: String): Boolean {
         if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return false
-        val pathWithoutQuery = url.lowercase().substringBefore('?').substringBefore('#').trimEnd('/')
-        return pathWithoutQuery.endsWith("/main/master.m3u8") ||
+        val lower = url.lowercase()
+        val decoded = lower
+            .replace("%2f", "/")
+            .replace("%3f", "?")
+            .replace("%26", "&")
+            .replace("%23", "#")
+        val pathWithoutQuery = decoded.substringBefore('?').substringBefore('#').trimEnd('/')
+        if (pathWithoutQuery.endsWith("/main/master.m3u8") ||
             pathWithoutQuery == "main/master.m3u8"
+        ) {
+            return true
+        }
+        // Handle proxy-wrapped URLs such as /proxy?url=https%3A%2F%2Fapi.rousav.tech%2Fmain%2Fmaster.m3u8%3Ftoken%3D...
+        return decoded.contains("/main/master.m3u8?") ||
+            decoded.contains("/main/master.m3u8&") ||
+            decoded.contains("/main/master.m3u8#")
     }
 
     /**
      * Filters discovered streams for the active server:
      * - Always drops audio-only and subtitle playlists.
-     * - When [onlyMainMaster] is true (Vidly Pro), keeps strictly ONE main/master.m3u8 entry,
-     *   preferring api.rousav.tech and streams with real captured headers/origin.
+     * - When [onlyMainMaster] is true (Vidly Pro):
+     *   - If any main/master.m3u8 stream exists, returns strictly ONE main/master.m3u8 entry
+     *     (preferring api.rousav.tech and streams with real captured headers/origin).
+     *   - If no main/master.m3u8 exists yet (or it already failed), returns the valid video
+     *     fallback streams instead of leaving the server empty and spinning out to another server.
      */
     fun filterStreamsForServer(
         streams: List<SniffedStream>,
         onlyMainMaster: Boolean
     ): List<SniffedStream> {
-        val base = streams.filter { candidate ->
+        val validVideo = streams.filter { candidate ->
             val url = candidate.streamUrl
-            if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) {
-                false
-            } else if (onlyMainMaster) {
-                isMainMasterM3u8(url)
-            } else {
-                true
-            }
+            !isAudioOnlyUrl(url) && !isSubtitlePlaylistUrl(url)
         }
-        if (!onlyMainMaster || base.size <= 1) return base
+        if (!onlyMainMaster) return validVideo
+
+        val mainMasters = validVideo.filter { isMainMasterM3u8(it.streamUrl) }
+        if (mainMasters.isEmpty()) {
+            return validVideo.sortedByDescending { streamQualityScore(it.streamUrl) }
+        }
+        if (mainMasters.size == 1) return mainMasters
         return listOf(
-            base.sortedWith(
+            mainMasters.sortedWith(
                 compareByDescending<SniffedStream> { it.streamUrl.contains("api.rousav.tech", ignoreCase = true) }
                     .thenByDescending { it.hasRealRequestHeaders }
                     .thenByDescending { it.hasExplicitOrigin }
@@ -204,16 +220,27 @@ object NativeStreamSniffer {
         if (!method.isNullOrBlank() && !method.equals("GET", ignoreCase = true)) {
             return false
         }
+        val lower = url.lowercase()
+        val hasExplicitMediaExt = lower.contains(".m3u8") ||
+            lower.contains(".mpd") ||
+            lower.contains(".mp4") ||
+            lower.contains(".mkv") ||
+            lower.contains(".webm") ||
+            lower.contains("/master.txt")
         val accept = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value
             ?.lowercase()
             ?: ""
-        if (accept.contains("application/json") ||
-            accept.contains("text/html") ||
+        if (accept.contains("text/html") ||
             accept.contains("text/css") ||
             accept.contains("javascript")
         ) {
+            return false
+        }
+        // Reject ambiguous /playlist API JSON calls, but never drop explicit .m3u8/.mpd/.mp4 fetches
+        // made via axios/fetch (which commonly send Accept: application/json, text/plain, */*).
+        if (accept.contains("application/json") && !hasExplicitMediaExt) {
             return false
         }
         return isDirectMediaUrl(url)

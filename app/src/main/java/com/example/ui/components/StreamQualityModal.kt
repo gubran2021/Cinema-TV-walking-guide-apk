@@ -220,8 +220,14 @@ fun StreamQualityModal(
         runCatching { initialFocusRequester.requestFocus() }
     }
 
-    val displayActiveStream = remember(activeStream, onlyMainMaster) {
-        activeStream?.takeIf { !onlyMainMaster || NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+    val hasMainMasterInModal = remember(discoveredStreams, activeStream, onlyMainMaster) {
+        onlyMainMaster && (
+            (activeStream != null && NativeStreamSniffer.isMainMasterM3u8(activeStream.streamUrl)) ||
+                discoveredStreams.any { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+            )
+    }
+    val displayActiveStream = remember(activeStream, hasMainMasterInModal) {
+        activeStream?.takeIf { !hasMainMasterInModal || NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
     }
     val activeProtocol = displayActiveStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
     val activeHeaderBadge = buildList {
