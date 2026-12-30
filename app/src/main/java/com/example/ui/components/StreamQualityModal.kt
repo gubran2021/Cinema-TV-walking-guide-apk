@@ -145,7 +145,7 @@ fun inferStreamQualityHint(url: String): String {
     return when {
         lower.contains("master.m3u8") || lower.contains("master.txt") || lower.contains(".mpd") -> "Master"
         lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> "4K"
-        lower.contains("1440") || lower.contains("2k") -> "2K"
+        NativeStreamSniffer.is2kUrl(lower) -> "2K"
         lower.contains("1080") || lower.contains("fhd") -> "1080p"
         lower.contains("720") -> "720p"
         lower.contains("480") -> "480p"
@@ -240,7 +240,8 @@ fun StreamQualityModal(
             .filter { !NativeStreamSniffer.isAudioOnlyUrl(it.streamUrl) }
             .distinctBy { it.streamUrl }
             .sortedWith(
-                compareByDescending<SniffedStream> { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
+                compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+                    .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
                     .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                     .thenByDescending { it.streamUrl == activeStream?.streamUrl }
             )
@@ -539,18 +540,23 @@ fun StreamQualityModal(
                         val isAutoActive = manualTrackSelectedId == null
                         var isFocused by remember { mutableStateOf(false) }
                         val activeAutoHeightBadge = remember(activeResolution, qualityTracks) {
+                            val w = activeResolution
+                                ?.substringBefore('×', "")
+                                ?.substringBefore('x', "")
+                                ?.trim()
+                                ?.toIntOrNull() ?: 0
                             val h = activeResolution
                                 ?.substringAfter('×', "")
                                 ?.substringAfter('x', "")
                                 ?.trim()
                                 ?.toIntOrNull() ?: 0
                             when {
-                                h >= 2000 -> "4K"
-                                h >= 1400 -> "2K"
-                                h >= 1000 -> "1080p"
-                                h >= 680 -> "720p"
-                                h >= 460 -> "480p"
-                                h >= 340 -> "360p"
+                                h >= 2000 || w >= 3500 -> "4K"
+                                h >= 1400 || w >= 2500 -> "2K"
+                                h >= 1000 || w >= 1800 -> "1080p"
+                                h >= 680 || w >= 1200 -> "720p"
+                                h >= 460 || w >= 800 -> "480p"
+                                h >= 340 || w >= 600 -> "360p"
                                 h > 0 -> "${h}p"
                                 else -> qualityTracks.firstOrNull { it.isSelected && it.badge != "AUTO" }?.badge.orEmpty()
                             }
@@ -634,7 +640,7 @@ fun StreamQualityModal(
                                     text = if (isUsingNativePlayer) {
                                         "جاري قراءة جودات البث الفعلية من قائمة الفيديو..."
                                     } else {
-                                        "ستظهر الجودات الدقيقة (1080p / 720p / 480p...) فور بدء البث في المشغل المدمج."
+                                        "ستظهر الجودات الدقيقة (2K 1440p / 1080p / 720p / 480p...) فور بدء البث في المشغل المدمج."
                                     },
                                     color = TextGray,
                                     fontSize = 12.sp

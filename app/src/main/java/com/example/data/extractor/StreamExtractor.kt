@@ -15,6 +15,7 @@ object StreamExtractor {
         .connectTimeout(15, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .followRedirects(true)
+        .followSslRedirects(true)
         .build()
 
     private const val BROWSER_USER_AGENT =
@@ -51,21 +52,22 @@ object StreamExtractor {
      */
     suspend fun sniffDirectStream(embedUrl: String): String? = withContext(Dispatchers.IO) {
         runCatching {
+            val cleanReferer = NativeStreamSniffer.extractOrigin(embedUrl)?.let { "$it/" } ?: embedUrl
             val request = Request.Builder()
                 .url(embedUrl)
                 .header("User-Agent", BROWSER_USER_AGENT)
-                .header("Referer", embedUrl)
+                .header("Referer", cleanReferer)
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .build()
 
             val response = httpClient.newCall(request).execute()
-            val body = response.body?.string() ?: return@runCatching null
+            val body = response.body?.string()?.replace("\\/", "/") ?: return@runCatching null
 
             // Look for video .m3u8 or .mp4 in page source, ignoring audio-only URLs
             val m3u8Pattern = Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*")
             val m3u8Matcher = m3u8Pattern.matcher(body)
             while (m3u8Matcher.find()) {
-                val candidate = m3u8Matcher.group(0)
+                val candidate = m3u8Matcher.group(0)?.let { NativeStreamSniffer.normalizeStreamUrl(it) }
                 if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
                     return@runCatching candidate
                 }
@@ -74,7 +76,7 @@ object StreamExtractor {
             val mp4Pattern = Pattern.compile("https?://[^\"'\\s]+\\.mp4[^\"'\\s]*")
             val mp4Matcher = mp4Pattern.matcher(body)
             while (mp4Matcher.find()) {
-                val candidate = mp4Matcher.group(0)
+                val candidate = mp4Matcher.group(0)?.let { NativeStreamSniffer.normalizeStreamUrl(it) }
                 if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
                     return@runCatching candidate
                 }
