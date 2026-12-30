@@ -78,69 +78,22 @@ object MediaCodecHardwareHelper {
         }
     }
 
-    private data class CachedDecoderMeta(
-        val isAdaptive: Boolean,
-        val maxResolutionLabel: String?
-    )
-
-    private val decoderMetaCache = java.util.concurrent.ConcurrentHashMap<String, CachedDecoderMeta>()
-
-    @Volatile
-    private var cachedRegularCodecs: Array<AndroidMediaCodecInfo>? = null
-
-    private fun getRegularCodecs(): Array<AndroidMediaCodecInfo> {
-        cachedRegularCodecs?.let { return it }
-        return synchronized(this) {
-            cachedRegularCodecs ?: runCatching {
-                MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-            }.getOrDefault(emptyArray()).also { cachedRegularCodecs = it }
-        }
-    }
-
-    private fun getCachedDecoderMeta(decoderName: String): CachedDecoderMeta {
-        val key = decoderName.lowercase(Locale.ROOT)
-        decoderMetaCache[key]?.let { return it }
-        val computed = runCatching {
-            val match = getRegularCodecs().firstOrNull {
-                !it.isEncoder && it.name.equals(decoderName, ignoreCase = true)
-            } ?: return@runCatching CachedDecoderMeta(false, null)
-            val isAdaptive = match.supportedTypes.any { type ->
-                runCatching {
-                    match.getCapabilitiesForType(type)
-                        .isFeatureSupported(AndroidMediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
-                }.getOrDefault(false)
-            }
-            val firstVideoType = match.supportedTypes.firstOrNull { it.startsWith("video/", ignoreCase = true) }
-            val maxRes = if (firstVideoType != null) {
-                runCatching {
-                    val vc = match.getCapabilitiesForType(firstVideoType).videoCapabilities
-                    val maxW = vc?.supportedWidths?.upper ?: 0
-                    val maxH = vc?.supportedHeights?.upper ?: 0
-                    if (maxW > 0 && maxH > 0) "${maxW}x${maxH}" else null
-                }.getOrNull()
-            } else {
-                null
-            }
-            CachedDecoderMeta(isAdaptive, maxRes)
-        }.getOrDefault(CachedDecoderMeta(false, null))
-        decoderMetaCache[key] = computed
-        return computed
-    }
-
     /**
      * Checks whether the given decoder name supports adaptive resolution switching for its mime type.
      */
     fun isDecoderAdaptive(decoderName: String): Boolean {
         if (decoderName.isBlank() || isLikelySoftwareDecoder(decoderName)) return false
-        return getCachedDecoderMeta(decoderName).isAdaptive
-    }
-
-    /**
-     * Returns the cached maximum supported resolution label (e.g. "3840x2160") for a video decoder.
-     */
-    fun getDecoderMaxResolution(decoderName: String): String? {
-        if (decoderName.isBlank()) return null
-        return getCachedDecoderMeta(decoderName).maxResolutionLabel
+        return runCatching {
+            val allCodecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            val match = allCodecs.firstOrNull { !it.isEncoder && it.name.equals(decoderName, ignoreCase = true) }
+                ?: return@runCatching false
+            match.supportedTypes.any { type ->
+                runCatching {
+                    match.getCapabilitiesForType(type)
+                        .isFeatureSupported(AndroidMediaCodecInfo.CodecCapabilities.FEATURE_AdaptivePlayback)
+                }.getOrDefault(false)
+            }
+        }.getOrDefault(false)
     }
 
     /**

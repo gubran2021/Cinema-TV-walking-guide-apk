@@ -155,8 +155,7 @@ data class EmbeddedSubtitleTrack(
     val languageCode: String?,
     val mimeType: String?,
     val isSelected: Boolean,
-    val isSupported: Boolean,
-    val codecs: String? = null
+    val isSupported: Boolean
 ) {
     val languageDisplayName: String
         get() = formatTrackLanguageName(languageCode, fallback = "ترجمة مدمجة ${groupIndex + 1}.${trackIndex + 1}")
@@ -180,141 +179,21 @@ data class EmbeddedSubtitleTrack(
 
     val formatBadge: String
         get() {
-            val combined = "${codecs.orEmpty()} ${mimeType.orEmpty()}".lowercase(Locale.US)
+            val m = (mimeType ?: "").lowercase(Locale.US)
             return when {
-                combined.contains("vtt") -> "VTT"
-                combined.contains("subrip") || combined.contains("srt") -> "SRT"
-                combined.contains("ssa") || combined.contains("ass") -> "ASS"
-                combined.contains("ttml") || combined.contains("stpp") -> "TTML"
-                combined.contains("cea-608") || combined.contains("cea608") -> "CC-608"
-                combined.contains("cea-708") || combined.contains("cea708") -> "CC-708"
-                combined.contains("dvbsubs") || combined.contains("dvb") -> "DVB"
-                combined.contains("pgs") -> "PGS"
-                combined.contains("vobsub") -> "VOBSUB"
-                combined.contains("tx3g") -> "TX3G"
-                combined.contains("wvtt") -> "VTT"
+                m.contains("vtt") -> "VTT"
+                m.contains("subrip") || m.contains("srt") -> "SRT"
+                m.contains("ssa") || m.contains("ass") -> "ASS"
+                m.contains("ttml") -> "TTML"
+                m.contains("cea-608") -> "CC-608"
+                m.contains("cea-708") -> "CC-708"
+                m.contains("dvbsubs") -> "DVB"
+                m.contains("pgs") -> "PGS"
+                m.contains("tx3g") -> "TX3G"
                 else -> "SUB"
             }
         }
 }
-
-internal fun buildEmbeddedAudioTrackId(
-    groupIndex: Int,
-    trackIndex: Int,
-    languageCode: String?,
-    label: String?,
-    codecs: String?,
-    channelCount: Int
-): String {
-    val normLang = languageCode?.trim()?.lowercase(Locale.US).orEmpty()
-    val normLabel = label?.trim()?.lowercase(Locale.US).orEmpty()
-    val normCodecs = codecs?.trim()?.lowercase(Locale.US).orEmpty()
-    val normCh = if (channelCount > 0) channelCount else 0
-    return "aud_${groupIndex}_${trackIndex}_${normLang}_${normLabel}_${normCodecs}_${normCh}"
-}
-
-internal fun buildEmbeddedSubtitleTrackId(
-    groupIndex: Int,
-    trackIndex: Int,
-    languageCode: String?,
-    label: String?,
-    codecs: String?,
-    mimeType: String?
-): String {
-    val normLang = languageCode?.trim()?.lowercase(Locale.US).orEmpty()
-    val normLabel = label?.trim()?.lowercase(Locale.US).orEmpty()
-    val normFmt = codecs?.trim()?.takeIf { it.isNotBlank() }?.lowercase(Locale.US)
-        ?: mimeType?.trim()?.lowercase(Locale.US).orEmpty()
-    return "sub_${groupIndex}_${trackIndex}_${normLang}_${normLabel}_${normFmt}"
-}
-
-internal fun selectPreferredAutoAudioTrack(tracks: List<EmbeddedAudioTrack>): EmbeddedAudioTrack? {
-    val supported = tracks.filter { it.isSupported }
-    return supported.firstOrNull { it.isArabicTrack }
-        ?: supported.firstOrNull { it.isEnglishTrack }
-}
-
-internal fun shouldAutoSwitchAudioTrack(
-    currentActive: EmbeddedAudioTrack?,
-    preferred: EmbeddedAudioTrack?
-): Boolean {
-    if (preferred == null) return false
-    if (preferred.isSelected) return false
-    return when {
-        preferred.isArabicTrack -> currentActive?.isArabicTrack != true
-        preferred.isEnglishTrack -> currentActive?.isArabicTrack != true && currentActive?.isEnglishTrack != true
-        else -> false
-    }
-}
-
-internal fun buildEmbeddedTracksSignature(
-    audioTracks: List<EmbeddedAudioTrack>,
-    subtitleTracks: List<EmbeddedSubtitleTrack>
-): String {
-    val audioPart = audioTracks.joinToString(",") {
-        "${it.id}:${if (it.isSelected) 1 else 0}:${if (it.isSupported) 1 else 0}:${it.bitrateBps}"
-    }
-    val subPart = subtitleTracks.joinToString(",") {
-        "${it.id}:${if (it.isSelected) 1 else 0}:${if (it.isSupported) 1 else 0}"
-    }
-    return "$audioPart|$subPart"
-}
-
-internal fun shouldReplaceEmbeddedTrackList(
-    extractedCount: Int,
-    existingCount: Int,
-    isPlayerReady: Boolean
-): Boolean {
-    if (extractedCount > 0) return true
-    if (existingCount == 0) return false
-    return isPlayerReady
-}
-
-internal fun initialStreamStartDelayMs(
-    hasRealRequestHeaders: Boolean,
-    isDirectMediaUrl: Boolean,
-    isMasterM3u8: Boolean
-): Long {
-    if (isDirectMediaUrl) return 0L
-    if (!isMasterM3u8) return 600L
-    if (!hasRealRequestHeaders) return 350L
-    return 0L
-}
-
-internal fun resolveSubtitleOverlayText(
-    subtitlesEnabled: Boolean,
-    isExplicitOnlineTrack: Boolean,
-    embeddedSubtitlesEnabled: Boolean,
-    selectedEmbeddedSubtitleTrackId: String?,
-    isLiveAiTrackSelected: Boolean,
-    hasEmbeddedSubtitles: Boolean,
-    embeddedDisplayText: String?,
-    embeddedContainsArabic: Boolean,
-    activeOnlineText: String?,
-    aiSmartSubtitlesEnabled: Boolean,
-    hasNoOnlineCues: Boolean,
-    liveAiArabicText: String?,
-    activeAudioIsArabic: Boolean = false,
-    userManuallyEnabledSubs: Boolean = false
-): String? {
-    if (!subtitlesEnabled) return null
-    if (activeAudioIsArabic && !userManuallyEnabledSubs) return null
-    val cleanEmbedded = embeddedDisplayText?.takeIf { it.isNotBlank() }
-    val cleanOnline = activeOnlineText?.takeIf { it.isNotBlank() }
-    val cleanLiveAi = liveAiArabicText?.takeIf { it.isNotBlank() }
-    return when {
-        isExplicitOnlineTrack -> cleanOnline
-        embeddedSubtitlesEnabled && selectedEmbeddedSubtitleTrackId != null -> cleanEmbedded
-        isLiveAiTrackSelected -> cleanLiveAi
-        hasEmbeddedSubtitles && cleanEmbedded != null && embeddedContainsArabic -> cleanEmbedded
-        cleanOnline != null -> cleanOnline
-        aiSmartSubtitlesEnabled && hasNoOnlineCues && cleanLiveAi != null -> cleanLiveAi
-        else -> null
-    }
-}
-
-private val ARABIC_LABEL_TOKEN_REGEX = Regex("(^|[^a-z0-9])(ar|ara|arb)([^a-z0-9]|$)")
-private val ENGLISH_LABEL_TOKEN_REGEX = Regex("(^|[^a-z0-9])(en|eng)([^a-z0-9]|$)")
 
 internal fun isArabicTrackMetadata(languageCode: String?, label: String?): Boolean {
     val lang = languageCode?.trim()?.lowercase(Locale.US).orEmpty()
@@ -323,8 +202,7 @@ internal fun isArabicTrackMetadata(languageCode: String?, label: String?): Boole
         lang == "arz" || lang == "ary" || lang == "apc" ||
         lang.startsWith("ar-") || lang.startsWith("ar_")
     val labelMatch = lbl.contains("arabic") || lbl.contains("العربية") ||
-        lbl.contains("العربيه") || lbl.contains("عربي") || lbl.contains("عربى") ||
-        ARABIC_LABEL_TOKEN_REGEX.containsMatchIn(lbl)
+        lbl.contains("العربيه") || lbl.contains("عربي") || lbl.contains("عربى")
     return langMatch || labelMatch
 }
 
@@ -334,8 +212,7 @@ internal fun isEnglishTrackMetadata(languageCode: String?, label: String?): Bool
     val langMatch = lang == "en" || lang == "eng" ||
         lang.startsWith("en-") || lang.startsWith("en_")
     val labelMatch = lbl.contains("english") || lbl.contains("انجليزي") ||
-        lbl.contains("إنجليزي") || lbl.contains("انقليزي") ||
-        ENGLISH_LABEL_TOKEN_REGEX.containsMatchIn(lbl)
+        lbl.contains("إنجليزي") || lbl.contains("انقليزي")
     return langMatch || labelMatch
 }
 

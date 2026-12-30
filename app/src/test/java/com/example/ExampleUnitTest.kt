@@ -566,420 +566,58 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun test1440x1080And2kSmoothPlaybackSupport() {
-        val qhdMode = com.example.ui.screens.VideoQualityMode.QHD_1440
-        assertEquals("2K", qhdMode.badge)
-        assertEquals(2560, qhdMode.maxWidth)
-        assertEquals(1440, qhdMode.maxHeight)
-
-        // 1440x1080 fits cleanly inside both HD_1080 and QHD_1440
-        val fhdMode = com.example.ui.screens.VideoQualityMode.HD_1080
-        assertTrue(1440 <= fhdMode.maxWidth && 1080 <= fhdMode.maxHeight)
-        assertTrue(1440 <= qhdMode.maxWidth && 1080 <= qhdMode.maxHeight)
-        assertEquals("1080p", com.example.ui.screens.formatQualityBadge(1440, 1080))
-        assertEquals("2K", com.example.ui.screens.formatQualityBadge(2560, 1440))
-        assertEquals("2K", com.example.ui.screens.formatQualityBadge(2560, 1080))
-
-        val scoreMaster = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/master.m3u8")
-        val score2kHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/1440p.m3u8")
-        val score1080MuxedHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/s1080p-v1-a1.m3u8")
-        val score1080MuxedMp4 = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/video/s1080p-v1-a1.mp4")
-        assertTrue(scoreMaster > score2kHls)
-        assertTrue(score2kHls > score1080MuxedHls)
-        assertTrue(score1080MuxedHls > score1080MuxedMp4)
-        assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/qhd/index.m3u8"))
-        assertFalse(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/720p.m3u8?token=abc2k9def"))
-
-        val processor = StreamAudioCaptureProcessor()
-        processor.configure(
-            androidx.media3.common.audio.AudioProcessor.AudioFormat(
-                48_000,
-                2,
-                androidx.media3.common.C.ENCODING_PCM_16BIT
-            )
-        )
-        processor.captureEnabled = false
-        val pcm1 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        repeat(32) { pcm1.putShort(1000) }
-        pcm1.flip()
-        processor.queueInput(pcm1)
-        val out1 = processor.getOutput()
-        val pcm2 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        repeat(32) { pcm2.putShort(2000) }
-        pcm2.flip()
-        processor.queueInput(pcm2)
-        val out2 = processor.getOutput()
-        assertTrue("Expected reusable direct ByteBuffer instance", out1 === out2)
-        assertNull(processor.snapshotClip(maxDurationSec = 1, minDurationMs = 1))
-    }
-
-    @Test
-    fun testStreamRecoveryHeaderLadderAndMasterTxtMime() {
-        // /master.txt must resolve to HLS MIME while generic /playlist/id remains null
-        assertEquals(
-            MimeTypes.APPLICATION_M3U8,
-            NativeStreamSniffer.detectMimeType("https://cdn.example.com/hls/master.txt?token=abc")
-        )
-        assertNull(NativeStreamSniffer.detectMimeType("https://cdn.example.com/playlist/video123"))
-
-        // False-positive playlist endpoints must be rejected
-        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://embed.example.com/playlists"))
-        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://embed.example.com/playlist_info?id=1"))
-        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://embed.example.com/playlist/manifest.json"))
-        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/hls/playlist?token=xyz"))
-
-        // hasExplicitOrigin tracks whether Chromium actually sent an Origin header
-        val withoutOrigin = NativeStreamSniffer.buildSniffedStream(
-            streamUrl = "https://cdn.example.com/hls/master.m3u8",
-            pageUrl = "https://embed.example.com/movie/10",
-            requestHeaders = mapOf("Referer" to "https://inner.example.net/"),
-            userAgent = "TV-UA"
-        )
-        assertTrue(withoutOrigin.hasRealRequestHeaders)
-        assertFalse(withoutOrigin.hasExplicitOrigin)
-
-        val withOrigin = NativeStreamSniffer.buildSniffedStream(
-            streamUrl = "https://cdn.example.com/hls/master.m3u8",
-            pageUrl = "https://embed.example.com/movie/10",
-            requestHeaders = mapOf(
-                "Referer" to "https://inner.example.net/embed/10",
-                "Origin" to "https://inner.example.net"
-            ),
-            userAgent = "TV-UA"
-        )
-        assertTrue(withOrigin.hasExplicitOrigin)
-        val upgraded = NativeStreamSniffer.mergeBetterStream(withoutOrigin, withOrigin)
-        assertTrue(upgraded.hasExplicitOrigin)
-        assertEquals("https://inner.example.net", upgraded.origin)
-
-        // Verify 5-level header fallback ladder covers captured, referer-only, CORS origin, self-origin, and bare
-        val chromeUa = "Chrome-UA"
-        val lvl0 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 0, "sid=123", chromeUa)
-        val lvl1 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 1, "sid=123", chromeUa)
-        val lvl2 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 2, "sid=123", chromeUa)
-        val lvl3 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 3, "sid=123", chromeUa)
-        val lvl4 = NativeStreamSniffer.buildRequestHeaders(withOrigin, 4, "sid=123", chromeUa)
-
-        assertEquals("https://inner.example.net/embed/10", lvl0["Referer"])
-        assertEquals("https://inner.example.net", lvl0["Origin"])
-        assertEquals("sid=123", lvl0["Cookie"])
-        assertEquals("TV-UA", lvl0["User-Agent"])
-
-        assertEquals("https://inner.example.net/embed/10", lvl1["Referer"])
-        assertNull(lvl1["Origin"])
-        assertNull(lvl1["Cookie"])
-        assertEquals(chromeUa, lvl1["User-Agent"])
-
-        assertEquals("https://inner.example.net/", lvl2["Referer"])
-        assertEquals("https://inner.example.net", lvl2["Origin"])
-        assertEquals("cors", lvl2["Sec-Fetch-Mode"])
-
-        assertEquals("https://cdn.example.com/", lvl3["Referer"])
-        assertEquals("https://cdn.example.com", lvl3["Origin"])
-
-        assertNull(lvl4["Referer"])
-        assertNull(lvl4["Origin"])
-        assertNull(lvl4["Cookie"])
-        assertEquals(chromeUa, lvl4["User-Agent"])
-    }
-
-    @Test
-    fun testExactServerDocumentUrlMatching() {
-        val tvEpisodeUrl = "https://vidly.pro/tv/94605/2/5"
-        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5", tvEpisodeUrl))
-        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/", tvEpisodeUrl))
-        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5?autoplay=true", tvEpisodeUrl))
-
-        // Sub-paths under a TV episode URL must NOT trigger document-level fatal errors
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/subtitles", tvEpisodeUrl))
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/next", tvEpisodeUrl))
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/6", tvEpisodeUrl))
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://player.cinezo.live/embed/tv/94605/2/5", tvEpisodeUrl))
-    }
-
-    @Test
-    fun testStrict35SecondAutoSwitchGate() {
-        assertEquals(35_000L, com.example.ui.screens.MIN_AUTO_SWITCH_WAIT_MS)
+    fun testStrict35SecondServerSwitchGateAndDocumentMatching() {
+        assertEquals(35_000L, com.example.ui.screens.SERVER_AUTO_SWITCH_WAIT_MS)
         assertFalse(com.example.ui.screens.canAutoSwitchServer(0L))
         assertFalse(com.example.ui.screens.canAutoSwitchServer(10_000L))
         assertFalse(com.example.ui.screens.canAutoSwitchServer(34_999L))
         assertTrue(com.example.ui.screens.canAutoSwitchServer(35_000L))
-        assertTrue(com.example.ui.screens.canAutoSwitchServer(42_000L))
+        assertTrue(com.example.ui.screens.canAutoSwitchServer(42_500L))
 
-        assertEquals(35L, com.example.ui.screens.remainingAutoSwitchSeconds(0L))
-        assertEquals(25L, com.example.ui.screens.remainingAutoSwitchSeconds(10_000L))
-        assertEquals(1L, com.example.ui.screens.remainingAutoSwitchSeconds(34_999L))
-        assertEquals(0L, com.example.ui.screens.remainingAutoSwitchSeconds(35_000L))
-    }
+        assertEquals(35, com.example.ui.screens.remainingServerWaitSeconds(0L))
+        assertEquals(35, com.example.ui.screens.remainingServerWaitSeconds(-100L))
+        assertEquals(25, com.example.ui.screens.remainingServerWaitSeconds(10_000L))
+        assertEquals(1, com.example.ui.screens.remainingServerWaitSeconds(34_001L))
+        assertEquals(1, com.example.ui.screens.remainingServerWaitSeconds(34_999L))
+        assertEquals(0, com.example.ui.screens.remainingServerWaitSeconds(35_000L))
+        assertEquals(0, com.example.ui.screens.remainingServerWaitSeconds(50_000L))
 
-    @Test
-    fun testMainMasterM3u8TopPriority() {
-        val mainMaster = "https://cdn.example.com/main/master.m3u8?token=abc"
-        val otherMaster = "https://cdn.example.com/hls/master.m3u8?token=abc"
-        val uhdStream = "https://cdn.example.com/hls/2160p.m3u8"
-        val fhdMuxed = "https://cdn.example.com/hls/s1080p-v1-a1.m3u8"
-
-        assertTrue(NativeStreamSniffer.isMainMasterM3u8(mainMaster))
-        assertTrue(NativeStreamSniffer.isMainMasterM3u8("main/master.m3u8"))
-        assertTrue(NativeStreamSniffer.isMasterM3u8(mainMaster))
-        assertFalse(NativeStreamSniffer.isMainMasterM3u8(otherMaster))
-        assertFalse(NativeStreamSniffer.isMainMasterM3u8(uhdStream))
-
-        val mainScore = NativeStreamSniffer.streamQualityScore(mainMaster)
-        assertTrue(mainScore > NativeStreamSniffer.streamQualityScore(otherMaster))
-        assertTrue(mainScore > NativeStreamSniffer.streamQualityScore(uhdStream))
-        assertTrue(mainScore > NativeStreamSniffer.streamQualityScore(fhdMuxed))
-
-        val queryTrap = "https://cdn.example.com/hls/720p.m3u8?next=main/master.m3u8"
-        assertFalse(NativeStreamSniffer.isMainMasterM3u8(queryTrap))
-    }
-
-    @Test
-    fun testEmbeddedAudioAndSubtitlesFixes() {
-        // Standalone subtitle playlists must never be sniffed as video streams
-        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/main/subs/er-cc-1/index.m3u8"))
-        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/main/subs/er-cc-1/index.m3u8"))
-        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/main/master.m3u8"))
-        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/main/master.m3u8"))
-
-        // Embedded subtitle badge inspects codecs when Media3 reports application/x-media3-cues
-        val vttSub = com.example.ui.components.EmbeddedSubtitleTrack(
-            id = com.example.ui.components.buildEmbeddedSubtitleTrackId(
-                groupIndex = 2,
-                trackIndex = 0,
-                languageCode = "en",
-                label = "English",
-                codecs = "text/vtt",
-                mimeType = "application/x-media3-cues"
-            ),
-            groupIndex = 2,
-            trackIndex = 0,
-            label = "English",
-            languageCode = "en",
-            mimeType = "application/x-media3-cues",
-            isSelected = true,
-            isSupported = true,
-            codecs = "text/vtt"
-        )
-        assertEquals("VTT", vttSub.formatBadge)
-
-        // Stable audio track IDs stay unchanged across bitrate fluctuations
-        val aud1 = com.example.ui.components.buildEmbeddedAudioTrackId(1, 0, "ar", "Arabic", "mp4a.40.2", 2)
-        val aud2 = com.example.ui.components.buildEmbeddedAudioTrackId(1, 0, "AR", "Arabic", "mp4a.40.2", 2)
-        assertEquals(aud1, aud2)
-
-        // Selected non-Arabic embedded subtitle must display instead of being dropped or replaced by online Arabic
-        val selectedEnglishShown = com.example.ui.components.resolveSubtitleOverlayText(
-            subtitlesEnabled = true,
-            isExplicitOnlineTrack = false,
-            embeddedSubtitlesEnabled = true,
-            selectedEmbeddedSubtitleTrackId = vttSub.id,
-            isLiveAiTrackSelected = false,
-            hasEmbeddedSubtitles = true,
-            embeddedDisplayText = "Hello world!",
-            embeddedContainsArabic = false,
-            activeOnlineText = "ترجمة أونلاين",
-            aiSmartSubtitlesEnabled = true,
-            hasNoOnlineCues = false,
-            liveAiArabicText = null
-        )
-        assertEquals("Hello world!", selectedEnglishShown)
-
-        // Silent gap during an explicitly selected embedded subtitle should not flash online Arabic text
-        val selectedGapReturnsNull = com.example.ui.components.resolveSubtitleOverlayText(
-            subtitlesEnabled = true,
-            isExplicitOnlineTrack = false,
-            embeddedSubtitlesEnabled = true,
-            selectedEmbeddedSubtitleTrackId = vttSub.id,
-            isLiveAiTrackSelected = false,
-            hasEmbeddedSubtitles = true,
-            embeddedDisplayText = null,
-            embeddedContainsArabic = false,
-            activeOnlineText = "ترجمة أونلاين",
-            aiSmartSubtitlesEnabled = true,
-            hasNoOnlineCues = false,
-            liveAiArabicText = null
-        )
-        assertNull(selectedGapReturnsNull)
-
-        // Default mode still displays online Arabic SRT when no embedded track is active
-        val defaultOnlineShown = com.example.ui.components.resolveSubtitleOverlayText(
-            subtitlesEnabled = true,
-            isExplicitOnlineTrack = false,
-            embeddedSubtitlesEnabled = false,
-            selectedEmbeddedSubtitleTrackId = null,
-            isLiveAiTrackSelected = false,
-            hasEmbeddedSubtitles = false,
-            embeddedDisplayText = null,
-            embeddedContainsArabic = false,
-            activeOnlineText = "ترجمة عربية",
-            aiSmartSubtitlesEnabled = true,
-            hasNoOnlineCues = false,
-            liveAiArabicText = null
-        )
-        assertEquals("ترجمة عربية", defaultOnlineShown)
-    }
-
-    @Test
-    fun testArabicFirstAudioAndSubtitleSuppressionRules() {
-        val frenchAudio = com.example.ui.components.EmbeddedAudioTrack(
-            id = "aud_0_0_fr", groupIndex = 0, trackIndex = 0, label = "French",
-            languageCode = "fr", channelCount = 2, sampleRate = 48000, bitrateBps = 128000,
-            codecs = "mp4a.40.2", mimeType = "audio/mp4a-latm", isSelected = true, isSupported = true
-        )
-        val englishAudio = com.example.ui.components.EmbeddedAudioTrack(
-            id = "aud_0_1_en", groupIndex = 0, trackIndex = 1, label = "EN Stereo",
-            languageCode = null, channelCount = 2, sampleRate = 48000, bitrateBps = 128000,
-            codecs = "mp4a.40.2", mimeType = "audio/mp4a-latm", isSelected = false, isSupported = true
-        )
-        val arabicAudio = com.example.ui.components.EmbeddedAudioTrack(
-            id = "aud_0_2_ar", groupIndex = 0, trackIndex = 2, label = "AR Dolby",
-            languageCode = null, channelCount = 6, sampleRate = 48000, bitrateBps = 384000,
-            codecs = "ec-3", mimeType = "audio/eac3", isSelected = false, isSupported = true
-        )
-        val falsePositiveArt = com.example.ui.components.EmbeddedAudioTrack(
-            id = "aud_0_3_art", groupIndex = 0, trackIndex = 3, label = "Art Commentary",
-            languageCode = "und", channelCount = 2, sampleRate = 48000, bitrateBps = 128000,
-            codecs = "mp4a.40.2", mimeType = "audio/mp4a-latm", isSelected = false, isSupported = true
-        )
-
-        // Token detection avoids false positives
-        assertTrue(englishAudio.isEnglishTrack)
-        assertTrue(arabicAudio.isArabicTrack)
-        assertFalse(falsePositiveArt.isArabicTrack)
-        assertFalse(falsePositiveArt.isEnglishTrack)
-
-        // Fallback to English when Arabic is absent
-        val pickWithoutAr = com.example.ui.components.selectPreferredAutoAudioTrack(listOf(frenchAudio, englishAudio))
-        assertEquals(englishAudio.id, pickWithoutAr?.id)
-        assertTrue(com.example.ui.components.shouldAutoSwitchAudioTrack(frenchAudio, pickWithoutAr))
-
-        // Prefer Arabic first whenever available, even upgrading from active English
-        val activeEnglish = englishAudio.copy(isSelected = true)
-        val pickWithAr = com.example.ui.components.selectPreferredAutoAudioTrack(listOf(frenchAudio, activeEnglish, arabicAudio))
-        assertEquals(arabicAudio.id, pickWithAr?.id)
-        assertTrue(com.example.ui.components.shouldAutoSwitchAudioTrack(activeEnglish, pickWithAr))
-
-        // Do not loop when Arabic is already active
-        val activeArabic = arabicAudio.copy(isSelected = true)
-        assertFalse(com.example.ui.components.shouldAutoSwitchAudioTrack(activeArabic, activeArabic))
-
-        // ALL automatic subtitles (embedded, online, AI) must be suppressed when audio is Arabic
-        assertNull(
-            com.example.ui.components.resolveSubtitleOverlayText(
-                subtitlesEnabled = true,
-                isExplicitOnlineTrack = false,
-                embeddedSubtitlesEnabled = true,
-                selectedEmbeddedSubtitleTrackId = "sub_ar",
-                isLiveAiTrackSelected = false,
-                hasEmbeddedSubtitles = true,
-                embeddedDisplayText = "مرحبا",
-                embeddedContainsArabic = true,
-                activeOnlineText = "ترجمة أونلاين",
-                aiSmartSubtitlesEnabled = true,
-                hasNoOnlineCues = false,
-                liveAiArabicText = "ترجمة ذكية",
-                activeAudioIsArabic = true,
-                userManuallyEnabledSubs = false
+        val activeTvUrl = "https://vidsrc.example/embed/tv/12345/1/2"
+        assertTrue(
+            com.example.ui.screens.isExactServerDocumentUrl(
+                requestUrl = "https://vidsrc.example/embed/tv/12345/1/2?autoplay=1",
+                activeServerUrl = activeTvUrl,
+                isMainFrame = false
             )
         )
-
-        // Manual subtitle override still works if the user explicitly turns it on
-        assertEquals(
-            "مرحبا",
-            com.example.ui.components.resolveSubtitleOverlayText(
-                subtitlesEnabled = true,
-                isExplicitOnlineTrack = false,
-                embeddedSubtitlesEnabled = true,
-                selectedEmbeddedSubtitleTrackId = "sub_ar",
-                isLiveAiTrackSelected = false,
-                hasEmbeddedSubtitles = true,
-                embeddedDisplayText = "مرحبا",
-                embeddedContainsArabic = true,
-                activeOnlineText = "ترجمة أونلاين",
-                aiSmartSubtitlesEnabled = true,
-                hasNoOnlineCues = false,
-                liveAiArabicText = null,
-                activeAudioIsArabic = true,
-                userManuallyEnabledSubs = true
+        assertTrue(
+            com.example.ui.screens.isExactServerDocumentUrl(
+                requestUrl = "https://vidsrc.example/embed/tv/12345/1/2/player",
+                activeServerUrl = activeTvUrl,
+                isMainFrame = true
             )
         )
-    }
-
-    @Test
-    fun testEmbeddedTrackStabilityAndRacePreventionHelpers() {
-        // Non-master HLS variants wait briefly so main/master.m3u8 with embedded tracks wins
-        assertEquals(
-            600L,
-            com.example.ui.components.initialStreamStartDelayMs(
-                hasRealRequestHeaders = true,
-                isDirectMediaUrl = false,
-                isMasterM3u8 = false
+        assertFalse(
+            com.example.ui.screens.isExactServerDocumentUrl(
+                requestUrl = "https://ads.example.net/banner",
+                activeServerUrl = activeTvUrl,
+                isMainFrame = false
             )
         )
-        // Headerless master captures still wait 350ms for real headers
-        assertEquals(
-            350L,
-            com.example.ui.components.initialStreamStartDelayMs(
-                hasRealRequestHeaders = false,
-                isDirectMediaUrl = false,
-                isMasterM3u8 = true
+        assertFalse(
+            com.example.ui.screens.isExactServerDocumentUrl(
+                requestUrl = "about:blank",
+                activeServerUrl = activeTvUrl,
+                isMainFrame = true
             )
         )
-        // Master with headers or direct URL starts immediately
-        assertEquals(
-            0L,
-            com.example.ui.components.initialStreamStartDelayMs(
-                hasRealRequestHeaders = true,
-                isDirectMediaUrl = false,
-                isMasterM3u8 = true
+        assertFalse(
+            com.example.ui.screens.isExactServerDocumentUrl(
+                requestUrl = "https://vidsrc.example/assets/ad.js",
+                activeServerUrl = activeTvUrl,
+                isMainFrame = false
             )
         )
-        assertEquals(
-            0L,
-            com.example.ui.components.initialStreamStartDelayMs(
-                hasRealRequestHeaders = false,
-                isDirectMediaUrl = true,
-                isMasterM3u8 = false
-            )
-        )
-
-        // Never wipe existing tracks on transient empty emissions before STATE_READY
-        assertFalse(com.example.ui.components.shouldReplaceEmbeddedTrackList(0, 2, isPlayerReady = false))
-        assertTrue(com.example.ui.components.shouldReplaceEmbeddedTrackList(0, 2, isPlayerReady = true))
-        assertTrue(com.example.ui.components.shouldReplaceEmbeddedTrackList(1, 0, isPlayerReady = false))
-        assertFalse(com.example.ui.components.shouldReplaceEmbeddedTrackList(0, 0, isPlayerReady = true))
-
-        val audioA = com.example.ui.components.EmbeddedAudioTrack(
-            id = "aud_0_0_ar",
-            groupIndex = 0,
-            trackIndex = 0,
-            label = "Arabic",
-            languageCode = "ar",
-            channelCount = 2,
-            sampleRate = 48000,
-            bitrateBps = 128000,
-            codecs = "mp4a.40.2",
-            mimeType = "audio/mp4a-latm",
-            isSelected = false,
-            isSupported = true
-        )
-        val subA = com.example.ui.components.EmbeddedSubtitleTrack(
-            id = "sub_1_0_ar",
-            groupIndex = 1,
-            trackIndex = 0,
-            label = "Arabic",
-            languageCode = "ar",
-            mimeType = "text/vtt",
-            isSelected = false,
-            isSupported = true,
-            codecs = "wvtt"
-        )
-        val sig1 = com.example.ui.components.buildEmbeddedTracksSignature(listOf(audioA), listOf(subA))
-        val sig2 = com.example.ui.components.buildEmbeddedTracksSignature(listOf(audioA), listOf(subA))
-        val sig3 = com.example.ui.components.buildEmbeddedTracksSignature(listOf(audioA.copy(isSelected = true)), listOf(subA))
-        assertEquals(sig1, sig2)
-        assertTrue(sig1 != sig3)
     }
 }
 

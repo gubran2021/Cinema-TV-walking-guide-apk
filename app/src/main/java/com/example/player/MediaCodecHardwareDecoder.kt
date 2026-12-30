@@ -52,7 +52,7 @@ class MediaCodecHardwareDecoder {
         activeIsHardware = isHardware
         activeIsAdaptive = isAdaptive
         activeInitDurationMs = initDurationMs.coerceAtLeast(0L)
-        activeMaxResolutionLabel = MediaCodecHardwareHelper.getDecoderMaxResolution(decoderName)
+        activeMaxResolutionLabel = queryMaxResolutionForDecoder(decoderName)
     }
 
     @OptIn(UnstableApi::class)
@@ -72,7 +72,6 @@ class MediaCodecHardwareDecoder {
         extensionMode: Int,
         preferSoftware: Boolean,
         preferAdaptiveHardware: Boolean = true,
-        enableAsyncQueueing: Boolean = !preferSoftware,
         audioProcessor: androidx.media3.common.audio.AudioProcessor? = null
     ): DefaultRenderersFactory {
         val selector = buildCodecSelector(
@@ -101,8 +100,6 @@ class MediaCodecHardwareDecoder {
             .apply {
                 if (preferSoftware) {
                     forceDisableMediaCodecAsynchronousQueueing()
-                } else if (enableAsyncQueueing) {
-                    forceEnableMediaCodecAsynchronousQueueing()
                 }
             }
     }
@@ -128,5 +125,20 @@ class MediaCodecHardwareDecoder {
             maxResolutionLabel = activeMaxResolutionLabel,
             statusLabelAr = statusLabel
         )
+    }
+
+    private fun queryMaxResolutionForDecoder(decoderName: String): String? {
+        if (decoderName.isBlank()) return null
+        return runCatching {
+            val allCodecs = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+            val match = allCodecs.firstOrNull { !it.isEncoder && it.name.equals(decoderName, ignoreCase = true) }
+                ?: return@runCatching null
+            val firstVideoType = match.supportedTypes.firstOrNull { it.startsWith("video/", ignoreCase = true) }
+                ?: return@runCatching null
+            val videoCaps = match.getCapabilitiesForType(firstVideoType).videoCapabilities ?: return@runCatching null
+            val maxW = videoCaps.supportedWidths.upper
+            val maxH = videoCaps.supportedHeights.upper
+            if (maxW > 0 && maxH > 0) "${maxW}x${maxH}" else null
+        }.getOrNull()
     }
 }

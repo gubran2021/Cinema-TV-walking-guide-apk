@@ -11,8 +11,7 @@ data class SniffedStream(
     val origin: String?,
     val userAgent: String,
     val mimeType: String?,
-    val hasRealRequestHeaders: Boolean = false,
-    val hasExplicitOrigin: Boolean = false
+    val hasRealRequestHeaders: Boolean = false
 )
 
 object NativeStreamSniffer {
@@ -86,33 +85,11 @@ object NativeStreamSniffer {
         return false
     }
 
-    /**
-     * Detects standalone HLS/DASH subtitle playlists (e.g. `.../main/subs/er-cc-1/index.m3u8`)
-     * so they are never selected as a video stream instead of the real video/master playlist.
-     */
-    fun isSubtitlePlaylistUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
-        if (path.contains("master.m3u8") || path.contains("master.txt")) return false
-        return path.contains("/subs/") ||
-            path.contains("/sub/") ||
-            path.contains("/subtitles/") ||
-            path.contains("/subtitle/") ||
-            path.contains("/captions/") ||
-            path.contains("/caption/") ||
-            path.contains("er-cc-") ||
-            path.contains("/cc-") ||
-            lower.contains("type=subtitle") ||
-            lower.contains("type=subtitles") ||
-            lower.contains("mime=text")
-    }
-
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
         if (isAudioOnlyUrl(url)) return false
-        if (isSubtitlePlaylistUrl(url)) return false
 
         val pathWithoutQuery = lower.substringBefore('?')
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
@@ -129,11 +106,7 @@ object NativeStreamSniffer {
 
         // Only treat generic /playlist paths as media if they don't look like JSON/API or subtitle endpoints
         if (lower.contains("/playlist")) {
-            val isFalsePlaylist = lower.contains("/playlists") ||
-                lower.contains("playlist-info") ||
-                lower.contains("playlist_info") ||
-                lower.contains("manifest.json")
-            return !isFalsePlaylist && NON_MEDIA_URL_HINTS.none { lower.contains(it) }
+            return NON_MEDIA_URL_HINTS.none { lower.contains(it) }
         }
         return false
     }
@@ -184,8 +157,7 @@ object NativeStreamSniffer {
         val lower = url.lowercase()
         val path = lower.substringBefore('?').substringBefore('#')
         return when {
-            path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ||
-                path.endsWith("/master.txt") || lower.contains("/master.txt") ->
+            path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ->
                 MimeTypes.APPLICATION_M3U8
             path.endsWith(".mpd") || lower.contains(".mpd") ->
                 MimeTypes.APPLICATION_MPD
@@ -205,155 +177,45 @@ object NativeStreamSniffer {
         }
     }
 
-    /**
-     * Detects highest-priority `main/master.m3u8` playlists (e.g. `.../main/master.m3u8?token=...`)
-     * so they always appear before every other link and are selected for playback first.
-     */
-    fun isMainMasterM3u8(url: String): Boolean {
-        if (isAudioOnlyUrl(url)) return false
-        val path = url.lowercase().substringBefore('?').substringBefore('#')
-        return path.contains("main/master.m3u8")
-    }
-
     fun isMasterM3u8(url: String): Boolean {
         return !isAudioOnlyUrl(url) && url.lowercase().contains("master.m3u8")
     }
 
-    private val TOKEN_2K_REGEX = Regex("(^|[^a-z0-9])2k([^a-z0-9]|$)")
-
-    /**
-     * Detects 1440p / 2K / QHD / WQHD / DCI 2K stream URLs while avoiding false positives
-     * such as random "2k" substrings inside query tokens or hashes.
-     */
-    fun is2kUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
-        return lower.contains("1440") ||
-            lower.contains("2560x1440") ||
-            lower.contains("2560p") ||
-            lower.contains("2048x1080") ||
-            lower.contains("wqhd") ||
-            lower.contains("qhd") ||
-            TOKEN_2K_REGEX.containsMatchIn(path)
-    }
-
-    /**
-     * Detects muxed video+audio streams such as s1080p-v1-a1.m3u8 / s1080p-v1-a1.mp4
-     * where video and audio share synchronized PTS timestamps inside the same stream.
-     */
-    fun isMuxedVideoAudioUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.contains("-v1-a1") ||
-            lower.contains("_v1_a1") ||
-            lower.contains("-v1a1") ||
-            lower.contains("/v1-a1") ||
-            lower.contains("tracks-v1a1")
-    }
-
     /**
      * Scores candidate stream URLs so master.m3u8 playlists always take top priority,
-     * followed by DASH/master manifests, then HLS and muxed video+audio streams up to 4K/2K/1440p/1080p.
+     * followed by other master/DASH manifests and higher-resolution streams.
      */
     fun streamQualityScore(url: String): Int {
         if (isAudioOnlyUrl(url)) return -100
         val lower = url.lowercase()
-        val isHls = lower.contains(".m3u8") || lower.contains("format=hls")
-        val hlsBonus = if (isHls) 4 else 0
-        val muxedBonus = if (isMuxedVideoAudioUrl(lower)) 2 else 0
         return when {
-            isMainMasterM3u8(lower) -> 200
             lower.contains("master.m3u8") -> 150
             lower.contains("master.txt") -> 110
             lower.contains(".mpd") -> 105
-            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 90 + hlsBonus + muxedBonus
-            is2kUrl(lower) -> 80 + hlsBonus + muxedBonus
-            lower.contains("1080") || lower.contains("fhd") -> 75 + hlsBonus + muxedBonus
-            lower.contains("720") || lower.contains("hd") -> 55 + hlsBonus + muxedBonus
-            lower.contains("480") || lower.contains("sd") -> 30 + hlsBonus + muxedBonus
-            lower.contains("360") -> 15 + hlsBonus + muxedBonus
-            lower.contains("240") -> 10 + hlsBonus + muxedBonus
-            isHls -> 65 + muxedBonus
-            lower.contains(".mkv") -> 70 + muxedBonus
-            lower.contains(".mp4") -> 60 + muxedBonus
-            else -> 50 + muxedBonus
+            lower.contains("2160") || lower.contains("4k") || lower.contains("uhd") -> 90
+            lower.contains("1440") || lower.contains("2k") -> 80
+            lower.contains("1080") || lower.contains("fhd") -> 75
+            lower.contains("720") || lower.contains("hd") -> 55
+            lower.contains("480") || lower.contains("sd") -> 30
+            lower.contains("360") -> 15
+            lower.contains("240") -> 10
+            lower.contains(".m3u8") || lower.contains("format=hls") -> 65
+            lower.contains(".mkv") -> 70
+            lower.contains(".mp4") -> 60
+            else -> 50
         }
     }
 
     fun mergeBetterStream(existing: SniffedStream, incoming: SniffedStream): SniffedStream {
-        val incomingImprovesHeaders = incoming.hasRealRequestHeaders && !existing.hasRealRequestHeaders
-        val incomingImprovesOrigin = incoming.hasExplicitOrigin && !existing.hasExplicitOrigin
-        return if (incomingImprovesHeaders || incomingImprovesOrigin) {
+        return if (incoming.hasRealRequestHeaders && !existing.hasRealRequestHeaders) {
             existing.copy(
                 referer = incoming.referer,
                 origin = incoming.origin,
                 userAgent = incoming.userAgent,
-                hasRealRequestHeaders = existing.hasRealRequestHeaders || incoming.hasRealRequestHeaders,
-                hasExplicitOrigin = existing.hasExplicitOrigin || incoming.hasExplicitOrigin
+                hasRealRequestHeaders = true
             )
         } else {
             existing
-        }
-    }
-
-    const val MAX_HEADER_FALLBACK_LEVEL = 4
-
-    /**
-     * Builds ordered HTTP header strategies for ExoPlayer so CDNs rejecting Origin,
-     * stale cookies, Linux TV User-Agent, or foreign Referers recover quickly instead
-     * of spinning and failing over to another server.
-     */
-    fun buildRequestHeaders(
-        stream: SniffedStream,
-        headerFallbackLevel: Int,
-        cookieHeader: String?,
-        fallbackChromeUa: String
-    ): Map<String, String> {
-        val streamOrigin = extractOrigin(stream.streamUrl)
-        val refererOrigin = extractOrigin(stream.referer)
-        return buildMap {
-            put("Accept", "*/*")
-            // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
-            put("Accept-Encoding", "identity")
-            when (headerFallbackLevel) {
-                0 -> {
-                    put("Referer", stream.referer)
-                    put("User-Agent", stream.userAgent)
-                    if (!stream.origin.isNullOrBlank()) {
-                        put("Origin", stream.origin)
-                    }
-                    if (!cookieHeader.isNullOrBlank()) {
-                        put("Cookie", cookieHeader)
-                    }
-                }
-                1 -> {
-                    // Embed Referer only: avoids CORS Origin mismatches, stale cookies, and Linux TV UA blocks
-                    put("Referer", stream.referer)
-                    put("User-Agent", fallbackChromeUa)
-                }
-                2 -> {
-                    // Clean embed origin + Fetch metadata for strict CORS/anti-hotlink CDNs
-                    put("User-Agent", fallbackChromeUa)
-                    if (!refererOrigin.isNullOrBlank()) {
-                        put("Referer", "$refererOrigin/")
-                        put("Origin", refererOrigin)
-                    }
-                    put("Sec-Fetch-Dest", "empty")
-                    put("Sec-Fetch-Mode", "cors")
-                    put("Sec-Fetch-Site", "cross-site")
-                }
-                3 -> {
-                    // Self-referential CDN origin
-                    put("User-Agent", fallbackChromeUa)
-                    if (!streamOrigin.isNullOrBlank()) {
-                        put("Referer", "$streamOrigin/")
-                        put("Origin", streamOrigin)
-                    }
-                }
-                else -> {
-                    // Bare minimal request without Referer/Origin/Cookie
-                    put("User-Agent", fallbackChromeUa)
-                }
-            }
         }
     }
 
@@ -396,8 +258,7 @@ object NativeStreamSniffer {
             origin = origin,
             userAgent = effectiveUa,
             mimeType = detectMimeType(normalizedStreamUrl),
-            hasRealRequestHeaders = hasRealHeaders,
-            hasExplicitOrigin = headerOrigin != null
+            hasRealRequestHeaders = hasRealHeaders
         )
     }
 }
