@@ -99,8 +99,8 @@ data class StreamServer(
                 id = "vidqueen",
                 name = "VidQueen Server (سيرفر 10)",
                 description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
-                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}",
-                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}"
+                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}?autoplay=true",
+                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}?autoplay=true"
             ),
             StreamServer(
                 id = "movenerds",

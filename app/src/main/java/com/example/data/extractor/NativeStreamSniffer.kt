@@ -197,6 +197,9 @@ object NativeStreamSniffer {
             lower.contains(".mkv") ||
             lower.contains(".webm") ||
             lower.contains("/master.txt") ||
+            lower.contains("/hls.txt") ||
+            lower.contains("/playlist.txt") ||
+            lower.contains("/index.txt") ||
             lower.contains("format=hls") ||
             lower.contains("mime=video")
         if (hasExplicitMediaExt) return true
@@ -226,7 +229,12 @@ object NativeStreamSniffer {
             lower.contains(".mp4") ||
             lower.contains(".mkv") ||
             lower.contains(".webm") ||
-            lower.contains("/master.txt")
+            lower.contains("/master.txt") ||
+            lower.contains("/hls.txt") ||
+            lower.contains("/playlist.txt") ||
+            lower.contains("/index.txt") ||
+            lower.contains("format=hls") ||
+            lower.contains("mime=video")
         val accept = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value
@@ -238,7 +246,7 @@ object NativeStreamSniffer {
         ) {
             return false
         }
-        // Reject ambiguous /playlist API JSON calls, but never drop explicit .m3u8/.mpd/.mp4 fetches
+        // Reject ambiguous /playlist API JSON calls, but never drop explicit media fetches
         // made via axios/fetch (which commonly send Accept: application/json, text/plain, */*).
         if (accept.contains("application/json") && !hasExplicitMediaExt) {
             return false
@@ -270,7 +278,10 @@ object NativeStreamSniffer {
         val path = lower.substringBefore('?').substringBefore('#')
         return when {
             path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ||
-                path.endsWith("/master.txt") || lower.contains("/master.txt") ->
+                path.endsWith("/master.txt") || lower.contains("/master.txt") ||
+                path.endsWith("/hls.txt") || lower.contains("/hls.txt") ||
+                path.endsWith("/playlist.txt") || lower.contains("/playlist.txt") ||
+                path.endsWith("/index.txt") || lower.contains("/index.txt") ->
                 MimeTypes.APPLICATION_M3U8
             path.endsWith(".mpd") || lower.contains(".mpd") ->
                 MimeTypes.APPLICATION_MPD

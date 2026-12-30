@@ -15,6 +15,7 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -228,8 +229,52 @@ private fun isCinezoUrl(url: String): Boolean {
 }
 
 private fun isVidzeeUrl(url: String): Boolean {
-    return url.contains("vidzee.site/", ignoreCase = true) ||
-        url.contains("vidzee.wtf/", ignoreCase = true)
+    return url.contains("vidzee.site", ignoreCase = true) ||
+        url.contains("vidzee.wtf", ignoreCase = true)
+}
+
+private fun isMovenerdsUrl(url: String): Boolean {
+    return url.contains("movenerds.space", ignoreCase = true)
+}
+
+/**
+ * Returns a known active mirror URL for servers that rotate domains or suffer intermittent
+ * edge outages, so Stage 1 retry can recover on the same server before the 35s timer expires.
+ */
+internal fun resolveAlternateServerUrl(url: String): String? {
+    val lower = url.lowercase()
+    return when {
+        lower.contains("vidzee.site") -> url.replace("vidzee.site", "player.vidzee.wtf", ignoreCase = true)
+        lower.contains("player.vidzee.wtf") -> url.replace("player.vidzee.wtf", "vidzee.site", ignoreCase = true)
+        lower.contains("vidzee.wtf") -> url.replace("vidzee.wtf", "vidzee.site", ignoreCase = true)
+        lower.contains("player.vidfast.vc") -> url.replace("player.vidfast.vc", "vidfast.pro", ignoreCase = true)
+        lower.contains("vidfast.vc") -> url.replace("vidfast.vc", "vidfast.pro", ignoreCase = true)
+        lower.contains("vidrock.net") -> url.replace("vidrock.net", "vidrock.to", ignoreCase = true)
+        lower.contains("vidrock.to") -> url.replace("vidrock.to", "vidrock.net", ignoreCase = true)
+        lower.contains("movenerds.space/watch/") -> url.replace("/watch/", "/embed/", ignoreCase = true)
+        lower.contains("movenerds.space/embed/") -> url.replace("/embed/", "/watch/", ignoreCase = true)
+        lower.contains("vidqueen.st") && lower.contains("?autoplay=true") ->
+            url.replace("?autoplay=true", "", ignoreCase = true)
+        else -> null
+    }
+}
+
+private fun dispatchCenterTapToWebView(wv: WebView?) {
+    wv ?: return
+    val w = wv.width
+    val h = wv.height
+    if (w <= 0 || h <= 0) return
+    val x = w * 0.5f
+    val y = h * 0.5f
+    val downTime = SystemClock.uptimeMillis()
+    runCatching {
+        val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+        val up = MotionEvent.obtain(downTime, downTime + 60L, MotionEvent.ACTION_UP, x, y, 0)
+        wv.dispatchTouchEvent(down)
+        wv.dispatchTouchEvent(up)
+        down.recycle()
+        up.recycle()
+    }
 }
 
 internal const val MIN_AUTO_SWITCH_WAIT_MS = 35_000L
@@ -537,6 +582,7 @@ fun PlayerScreen(
     var isLoading by remember { mutableStateOf(true) }
     var webViewInstance by remember { mutableStateOf<WebView?>(null) }
     var lastLoadedWebUrl by remember { mutableStateOf<String?>(null) }
+    var lastLoadedSourceServerUrl by remember { mutableStateOf<String?>(null) }
     var customView by remember { mutableStateOf<View?>(null) }
 
     // Integrated Built-in ExoPlayer vs Web TV Mode State
@@ -721,17 +767,23 @@ fun PlayerScreen(
     val currentIsVidlyProActive by rememberUpdatedState(isVidlyProActive)
     val currentWebModeTv by rememberUpdatedState(webModeTv)
 
-    fun loadUrlInWebView(wv: WebView, url: String, useDirectMode: Boolean? = null) {
+    fun loadUrlInWebView(
+        wv: WebView,
+        url: String,
+        useDirectMode: Boolean? = null,
+        sourceServerUrl: String = activeUrl
+    ) {
         lastLoadedWebUrl = url
+        lastLoadedSourceServerUrl = sourceServerUrl
         val baseDomain = NativeStreamSniffer.extractOrigin(url)?.let { "$it/" }
-        val effectiveDirect = useDirectMode ?: false
+        val effectiveDirect = useDirectMode ?: (isMovenerdsUrl(url) && url.contains("/watch/", ignoreCase = true))
         serverDirectWebAttempt = effectiveDirect
 
-        // Use desktop Chrome UA for Vidly Pro so anti-bot/CDN handshakes don't stall on Linux TV UA
-        wv.settings.userAgentString = if (isVidlyProUrl(url) || !webModeTv) STANDARD_CHROME_UA else WEB_TV_USER_AGENT
+        // Use desktop Chrome UA across all servers so Cloudflare/bot checks don't stall on Linux TV UA
+        wv.settings.userAgentString = STANDARD_CHROME_UA
 
         // Default to the proven full-viewport iframe wrapper (width/height 100%, frameborder=0, allowfullscreen)
-        // for all servers including VidZee, and alternate Iframe <-> Direct automatically on retry.
+        // for all servers, and alternate Iframe <-> Direct automatically on retry (plus mirror fallback).
         if (effectiveDirect) {
             val referer = baseDomain ?: url
             wv.loadUrl(url, mapOf("Referer" to referer))
@@ -754,6 +806,7 @@ fun PlayerScreen(
             if (blankPage && !backgroundWebViewBlanked[0]) {
                 backgroundWebViewBlanked[0] = true
                 lastLoadedWebUrl = null
+                lastLoadedSourceServerUrl = null
                 wv.stopLoading()
                 wv.loadUrl("about:blank")
                 wv.clearHistory()
@@ -794,6 +847,7 @@ fun PlayerScreen(
             if (backgroundWebViewBlanked[0]) {
                 backgroundWebViewBlanked[0] = false
                 lastLoadedWebUrl = null
+                lastLoadedSourceServerUrl = null
             } else {
                 wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
             }
@@ -987,7 +1041,9 @@ fun PlayerScreen(
             sniffedStream = null
             webViewInstance?.let { wv ->
                 resumeBackgroundWebView(wv)
-                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
+                val altUrl = resolveAlternateServerUrl(activeUrl)
+                val retryUrl = if (altUrl != null && lastLoadedWebUrl == activeUrl) altUrl else activeUrl
+                loadUrlInWebView(wv, retryUrl, useDirectMode = !serverDirectWebAttempt, sourceServerUrl = activeUrl)
             }
             triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
             return true
@@ -1105,16 +1161,16 @@ fun PlayerScreen(
                 streamUrl = activeUrl,
                 pageUrl = activeUrl,
                 requestHeaders = null,
-                userAgent = WEB_TV_USER_AGENT
+                userAgent = STANDARD_CHROME_UA
             )
             sniffedStream = direct
             discoveredStreams = listOf(direct)
         } else {
             sniffedStream = null
-            if (lastLoadedWebUrl != activeUrl) {
+            if (lastLoadedSourceServerUrl != activeUrl) {
                 webViewInstance?.let { wv ->
                     resumeBackgroundWebView(wv)
-                    loadUrlInWebView(wv, activeUrl)
+                    loadUrlInWebView(wv, activeUrl, sourceServerUrl = activeUrl)
                 }
             }
         }
@@ -1181,18 +1237,27 @@ fun PlayerScreen(
                     // Never switch away while the embedded server is actively reporting real playback
                     val hasRealWebPlayback = hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
                     if (!hasRealWebPlayback) {
+                        // Send a real centered touch gesture to trigger click-to-play overlays inside cross-origin iframes
+                        if (stageElapsedMs == 6_000L || (serverReloadRetryDone && stageElapsedMs == 16_500L)) {
+                            dispatchCenterTapToWebView(webViewInstance)
+                        }
                         val hasConfirmedDeadMainFrame = mainFrameFatalErrorCode != 0
-                        if (!serverReloadRetryDone && (stageElapsedMs >= 17_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 8_000L))) {
-                            // Stage 1 (17s or 8s on confirmed document error): Reload and re-verify the current server once
+                        if (!serverReloadRetryDone && (stageElapsedMs >= 12_000L || (hasConfirmedDeadMainFrame && stageElapsedMs >= 6_000L))) {
+                            // Stage 1 (12s or 6s on confirmed document error): Reload with alternate mode and mirror (if known)
                             serverReloadRetryDone = true
                             mainFrameFatalErrorCode = 0
                             mainFrameFatalErrorUrl = null
                             stageElapsedMs = 0L
+                            val altUrl = resolveAlternateServerUrl(activeUrl)
+                            val retryUrl = if (altUrl != null && lastLoadedWebUrl == activeUrl) altUrl else activeUrl
                             webViewInstance?.let { wv ->
                                 resumeBackgroundWebView(wv)
-                                loadUrlInWebView(wv, activeUrl, useDirectMode = !serverDirectWebAttempt)
+                                loadUrlInWebView(wv, retryUrl, useDirectMode = !serverDirectWebAttempt, sourceServerUrl = activeUrl)
                             }
-                            triggerHudBanner("🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال...")
+                            triggerHudBanner(
+                                if (retryUrl != activeUrl) "🔄 تجربة نطاق بديل لنفس السيرفر..."
+                                else "🔄 إعادة التحقق من رابط السيرفر الحالي قبل الانتقال..."
+                            )
                             continue
                         }
 
@@ -1983,7 +2048,7 @@ fun PlayerScreen(
                         val currentHeaderLevel = streamHeaderFallbackLevel[failedUrl] ?: 0
                         val isDefinitiveNotFound = httpStatusCode == 404 || httpStatusCode == 410
                         val isHeaderSensitiveError = !isDefinitiveNotFound && (
-                            httpStatusCode in setOf(400, 401, 403, 405, 406, 412, 415, 429, 503) ||
+                            httpStatusCode in setOf(400, 401, 403, 405, 406, 412, 415, 418, 429, 451, 500, 502, 503, 520, 521, 522, 524) ||
                                 code == PlaybackException.ERROR_CODE_IO_INVALID_HTTP_CONTENT_TYPE
                             )
 
@@ -3276,7 +3341,7 @@ fun PlayerScreen(
                         javaScriptCanOpenWindowsAutomatically = false
                         setSupportMultipleWindows(false)
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
-                        userAgentString = if (webModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                        userAgentString = STANDARD_CHROME_UA
                         allowContentAccess = true
                         allowFileAccess = true
                         setSupportZoom(false)
@@ -3300,11 +3365,12 @@ fun PlayerScreen(
                                 if (!NativeStreamSniffer.isAudioOnlyUrl(detectedUrl) &&
                                     NativeStreamSniffer.isDirectMediaUrl(detectedUrl)
                                 ) {
+                                    val effectivePageUrl = lastLoadedWebUrl ?: currentActiveUrl
                                     val captured = NativeStreamSniffer.buildSniffedStream(
                                         streamUrl = detectedUrl,
-                                        pageUrl = lastLoadedWebUrl ?: currentActiveUrl,
+                                        pageUrl = effectivePageUrl,
                                         requestHeaders = null,
-                                        userAgent = if (currentWebModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                        userAgent = STANDARD_CHROME_UA
                                     )
                                     mainHandler.post {
                                         registerCapturedStream(captured)
@@ -3359,6 +3425,7 @@ fun PlayerScreen(
                                 if (!isUsingNativePlayer) {
                                     // Recreate WebView on the SAME server without skipping before the 35-second window
                                     lastLoadedWebUrl = null
+                                    lastLoadedSourceServerUrl = null
                                     backgroundWebViewBlanked[0] = false
                                     webViewRecreateKey += 1
                                     triggerHudBanner("🔄 تم استرداد مشغل الصفحة على نفس السيرفر...")
@@ -3389,7 +3456,8 @@ fun PlayerScreen(
                                 accept.contains("text/css") || accept.contains("javascript")
                             ) return
                             val matchesServerDocument = request.isForMainFrame ||
-                                isExactServerDocumentUrl(reqUrl, expectedUrl)
+                                isExactServerDocumentUrl(reqUrl, expectedUrl) ||
+                                (lastLoadedWebUrl != null && isExactServerDocumentUrl(reqUrl, lastLoadedWebUrl!!))
                             if (!matchesServerDocument) return
                             val code = error.errorCode
                             val isFatalLinkError = code == WebViewClient.ERROR_HOST_LOOKUP ||
@@ -3400,8 +3468,7 @@ fun PlayerScreen(
                             if (isFatalLinkError) {
                                 mainHandler.post {
                                     if (!isUsingNativePlayer && !hasBridgeTime &&
-                                        currentActiveUrl == expectedUrl &&
-                                        lastLoadedWebUrl == expectedUrl
+                                        currentActiveUrl == expectedUrl
                                     ) {
                                         mainFrameFatalErrorCode = code
                                         mainFrameFatalErrorUrl = reqUrl
@@ -3426,15 +3493,15 @@ fun PlayerScreen(
                                 accept.contains("text/css") || accept.contains("javascript")
                             ) return
                             val matchesServerDocument = request.isForMainFrame ||
-                                isExactServerDocumentUrl(reqUrl, expectedUrl)
+                                isExactServerDocumentUrl(reqUrl, expectedUrl) ||
+                                (lastLoadedWebUrl != null && isExactServerDocumentUrl(reqUrl, lastLoadedWebUrl!!))
                             if (!matchesServerDocument) return
                             // Only treat definitive dead-link HTTP codes on the exact document URL as fatal; exclude 403/503
                             val status = errorResponse.statusCode
                             if (status == 404 || status == 410 || status == 502 || status == 504) {
                                 mainHandler.post {
                                     if (!isUsingNativePlayer && !hasBridgeTime &&
-                                        currentActiveUrl == expectedUrl &&
-                                        lastLoadedWebUrl == expectedUrl
+                                        currentActiveUrl == expectedUrl
                                     ) {
                                         mainFrameFatalErrorCode = status
                                         mainFrameFatalErrorUrl = reqUrl
@@ -3450,11 +3517,12 @@ fun PlayerScreen(
                             val reqUrl = request?.url?.toString() ?: return null
                             // Intercept real video HLS (.m3u8) / DASH (.mpd) / MP4 streams, strictly rejecting audio-only URLs
                             if (!NativeStreamSniffer.isAudioOnlyUrl(reqUrl) && NativeStreamSniffer.shouldSniffRequest(reqUrl, request.method, request.requestHeaders)) {
+                                val effectivePageUrl = lastLoadedWebUrl ?: currentActiveUrl
                                 val captured = NativeStreamSniffer.buildSniffedStream(
                                     streamUrl = reqUrl,
-                                    pageUrl = lastLoadedWebUrl ?: currentActiveUrl,
+                                    pageUrl = effectivePageUrl,
                                     requestHeaders = request.requestHeaders,
-                                    userAgent = if (currentWebModeTv) WEB_TV_USER_AGENT else STANDARD_CHROME_UA
+                                    userAgent = STANDARD_CHROME_UA
                                 )
                                 mainHandler.post {
                                     registerCapturedStream(captured)
@@ -3524,6 +3592,9 @@ fun PlayerScreen(
                                                 lower.indexOf('.mkv') !== -1 ||
                                                 lower.indexOf('.webm') !== -1 ||
                                                 lower.indexOf('/master.txt') !== -1 ||
+                                                lower.indexOf('/hls.txt') !== -1 ||
+                                                lower.indexOf('/playlist.txt') !== -1 ||
+                                                lower.indexOf('/index.txt') !== -1 ||
                                                 lower.indexOf('format=hls') !== -1 ||
                                                 lower.indexOf('mime=video') !== -1 ||
                                                 lower.indexOf('/playlist') !== -1
@@ -3642,13 +3713,35 @@ fun PlayerScreen(
                                         });
                                     }
 
+                                    function scanPerfResources(win) {
+                                        try {
+                                            if (!win || !win.performance || typeof win.performance.getEntriesByType !== 'function') return;
+                                            var entries = win.performance.getEntriesByType('resource');
+                                            for (var i = 0; i < entries.length; i++) {
+                                                if (entries[i] && entries[i].name) {
+                                                    reportIfMediaUrl(entries[i].name, win);
+                                                }
+                                            }
+                                        } catch (_) {}
+                                    }
+
                                     function nudgeAll() {
                                         if (window.__cinemaNativeActive) return;
                                         hookNetworkInDoc(window);
+                                        scanPerfResources(window);
                                         nudgeDoc(document);
                                         document.querySelectorAll('iframe').forEach(function(fr) {
                                             try {
-                                                if (fr.contentWindow) hookNetworkInDoc(fr.contentWindow);
+                                                if (!fr.__cinemaLoadHooked) {
+                                                    fr.__cinemaLoadHooked = true;
+                                                    fr.addEventListener('load', function() {
+                                                        setTimeout(nudgeAll, 250);
+                                                    });
+                                                }
+                                                if (fr.contentWindow) {
+                                                    hookNetworkInDoc(fr.contentWindow);
+                                                    scanPerfResources(fr.contentWindow);
+                                                }
                                                 if (fr.contentDocument) nudgeDoc(fr.contentDocument);
                                             } catch (_) {}
                                         });
@@ -3708,10 +3801,10 @@ fun PlayerScreen(
                 if (wv.visibility != targetVis) {
                     wv.visibility = targetVis
                 }
-                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedWebUrl != activeUrl && !isUsingNativePlayer) {
+                if (!NativeStreamSniffer.isDirectMediaUrl(activeUrl) && lastLoadedSourceServerUrl != activeUrl && !isUsingNativePlayer) {
                     isLoading = true
                     resumeBackgroundWebView(wv)
-                    loadUrlInWebView(wv, activeUrl)
+                    loadUrlInWebView(wv, activeUrl, sourceServerUrl = activeUrl)
                 }
             }
         )

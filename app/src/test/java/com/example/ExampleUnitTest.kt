@@ -838,6 +838,67 @@ class ExampleUnitTest {
                 mapOf("Accept" to "text/html")
             )
         )
+        assertTrue(
+            NativeStreamSniffer.shouldSniffRequest(
+                "https://cdn.example.com/stream?format=hls&id=1",
+                "GET",
+                jsonAccept
+            )
+        )
+    }
+
+    @Test
+    fun testAlternateMirrorResolutionAndHlsTxtDetection() {
+        assertEquals(
+            "https://player.vidzee.wtf/embed/movie/12345",
+            com.example.ui.screens.resolveAlternateServerUrl("https://vidzee.site/embed/movie/12345")
+        )
+        assertEquals(
+            "https://vidzee.site/embed/tv/94605/2/5",
+            com.example.ui.screens.resolveAlternateServerUrl("https://player.vidzee.wtf/embed/tv/94605/2/5")
+        )
+        assertEquals(
+            "https://vidfast.pro/movie/12345",
+            com.example.ui.screens.resolveAlternateServerUrl("https://player.vidfast.vc/movie/12345")
+        )
+        assertEquals(
+            "https://vidrock.to/tv/94605/2/5",
+            com.example.ui.screens.resolveAlternateServerUrl("https://vidrock.net/tv/94605/2/5")
+        )
+        assertEquals(
+            "https://vidrock.net/movie/12345",
+            com.example.ui.screens.resolveAlternateServerUrl("https://vidrock.to/movie/12345")
+        )
+        assertEquals(
+            "https://movenerds.space/embed/movie/12345",
+            com.example.ui.screens.resolveAlternateServerUrl("https://movenerds.space/watch/movie/12345")
+        )
+        assertEquals(
+            "https://movenerds.space/watch/tv/94605/2/5",
+            com.example.ui.screens.resolveAlternateServerUrl("https://movenerds.space/embed/tv/94605/2/5")
+        )
+        assertEquals(
+            "https://vidqueen.st/embed/movie/12345",
+            com.example.ui.screens.resolveAlternateServerUrl("https://vidqueen.st/embed/movie/12345?autoplay=true")
+        )
+        val vidqueen = com.example.data.model.StreamServer.findById("vidqueen")
+        assertEquals(
+            "https://vidqueen.st/embed/movie/12345?autoplay=true",
+            vidqueen?.getStreamUrl(tmdbId = 12345, isTv = false)
+        )
+        assertEquals(
+            "https://vidqueen.st/embed/tv/94605/2/5?autoplay=true",
+            vidqueen?.getStreamUrl(tmdbId = 94605, season = 2, episode = 5, isTv = true)
+        )
+        assertNull(com.example.ui.screens.resolveAlternateServerUrl("https://vidly.pro/movie/12345"))
+
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/hls.txt"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/playlist.txt?t=1"))
+        assertEquals(
+            MimeTypes.APPLICATION_M3U8,
+            NativeStreamSniffer.detectMimeType("https://cdn.example.com/stream/hls.txt")
+        )
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://example.com/robots.txt"))
     }
 }
 
