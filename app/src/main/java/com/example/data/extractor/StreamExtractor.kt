@@ -4,6 +4,7 @@ import com.example.data.model.ExtractedStreamLink
 import com.example.data.model.StreamServer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
@@ -12,14 +13,15 @@ import java.util.regex.Pattern
 object StreamExtractor {
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(15, TimeUnit.SECONDS)
+        .connectionPool(ConnectionPool(20, 5, TimeUnit.MINUTES))
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(10, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
 
     private const val BROWSER_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 12; Chromecast) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.6099.230 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
     /**
      * Extracts and generates all available streaming server links for a movie or TV episode
@@ -48,7 +50,7 @@ object StreamExtractor {
     }
 
     /**
-     * Inspects a streaming page and attempts to sniff direct .m3u8 or .mp4 streams
+     * Inspects a streaming page and attempts to sniff direct .m3u8, .mpd, .mp4, or master playlists with high precision
      */
     suspend fun sniffDirectStream(embedUrl: String): String? = withContext(Dispatchers.IO) {
         runCatching {
@@ -63,26 +65,35 @@ object StreamExtractor {
             val response = httpClient.newCall(request).execute()
             val body = response.body?.string()?.replace("\\/", "/") ?: return@runCatching null
 
-            // Look for video .m3u8 or .mp4 in page source, ignoring audio-only URLs
-            val m3u8Pattern = Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*")
-            val m3u8Matcher = m3u8Pattern.matcher(body)
-            while (m3u8Matcher.find()) {
-                val candidate = m3u8Matcher.group(0)?.let { NativeStreamSniffer.normalizeStreamUrl(it) }
-                if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
-                    return@runCatching candidate
+            // Comprehensive patterns for difficult and hidden stream URLs
+            val patterns = listOf(
+                Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("https?://[^\"'\\s]+/master\\.txt[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("https?://[^\"'\\s]+/hls\\.txt[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("https?://[^\"'\\s]+/playlist\\.txt[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("https?://[^\"'\\s]+\\.mpd[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("https?://[^\"'\\s]+\\.mp4[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
+                Pattern.compile("https?://[^\"'\\s]+\\.mkv[^\"'\\s]*", Pattern.CASE_INSENSITIVE)
+            )
+
+            val candidates = mutableSetOf<String>()
+            for (p in patterns) {
+                val matcher = p.matcher(body)
+                while (matcher.find()) {
+                    matcher.group(0)?.let { raw ->
+                        val normalized = NativeStreamSniffer.normalizeStreamUrl(raw)
+                        if (NativeStreamSniffer.isDirectMediaUrl(normalized) &&
+                            !NativeStreamSniffer.isAudioOnlyUrl(normalized) &&
+                            !NativeStreamSniffer.isSubtitlePlaylistUrl(normalized)
+                        ) {
+                            candidates.add(normalized)
+                        }
+                    }
                 }
             }
 
-            val mp4Pattern = Pattern.compile("https?://[^\"'\\s]+\\.mp4[^\"'\\s]*")
-            val mp4Matcher = mp4Pattern.matcher(body)
-            while (mp4Matcher.find()) {
-                val candidate = mp4Matcher.group(0)?.let { NativeStreamSniffer.normalizeStreamUrl(it) }
-                if (candidate != null && !NativeStreamSniffer.isAudioOnlyUrl(candidate)) {
-                    return@runCatching candidate
-                }
-            }
-
-            null
+            // Return the highest scoring stream candidate
+            candidates.maxByOrNull { NativeStreamSniffer.streamQualityScore(it) }
         }.getOrNull()
     }
 }

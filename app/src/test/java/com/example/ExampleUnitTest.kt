@@ -792,8 +792,8 @@ class ExampleUnitTest {
             )
         )
 
-        val otherServerFiltered = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = false)
-        assertEquals(4, otherServerFiltered.size)
+        val forcedMainMaster = NativeStreamSniffer.filterStreamsForServer(all, onlyMainMaster = false)
+        assertEquals(listOf(mainMasterWithHeaders), forcedMainMaster)
         assertTrue(
             NativeStreamSniffer.streamQualityScore(mainMasterWithHeaders.streamUrl) >
                 NativeStreamSniffer.streamQualityScore(otherHostMaster.streamUrl)

@@ -1632,15 +1632,15 @@ fun PlayerScreen(
                 (activityManager?.memoryClass ?: 256) <= 128
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isLowRamDevice) 20_000 else 35_000,
-                    /* maxBufferMs = */ if (isLowRamDevice) 38_000 else 65_000,
-                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 2_000 else 2_500,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 4_500 else 5_500
+                    /* minBufferMs = */ if (isLowRamDevice) 20_000 else 45_000,
+                    /* maxBufferMs = */ if (isLowRamDevice) 40_000 else 90_000,
+                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 2_000 else 2_000,
+                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 4_000 else 4_500
                 )
-                .setTargetBufferBytes(if (isLowRamDevice) 36 * 1024 * 1024 else 72 * 1024 * 1024)
+                .setTargetBufferBytes(if (isLowRamDevice) 48 * 1024 * 1024 else 96 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(
-                    if (isLowRamDevice) 8_000 else 15_000,
+                    if (isLowRamDevice) 10_000 else 20_000,
                     /* retainBackBufferFromKeyframe = */ true
                 )
                 .build()
@@ -1693,6 +1693,17 @@ fun PlayerScreen(
                 ) {
                     // Store in a non-Compose counter so dropping 1 frame never triggers a full-screen recomposition snowball
                     droppedVideoFramesCounter[0] += droppedFrames
+                    if (droppedVideoFramesCounter[0] > 40 && hwAccelMode != HardwareAccelMode.SW && activePlayerStreamUrl != null) {
+                        mainHandler.post {
+                            if (hwAccelMode != HardwareAccelMode.SW && !streamForceSoftwareDecoder.contains(activePlayerStreamUrl!!)) {
+                                streamForceSoftwareDecoder = streamForceSoftwareDecoder + activePlayerStreamUrl!!
+                                hwAccelMode = HardwareAccelMode.SW // software safe mode
+                                streamRetryNonce += 1
+                                triggerHudBanner("⚙️ تحويل مؤقت إلى فك التشفير البرمجي لمنع التهنيج عند دقة 1080p...")
+                            }
+                        }
+                        droppedVideoFramesCounter[0] = 0
+                    }
                 }
 
                 override fun onVideoInputFormatChanged(
@@ -4895,12 +4906,13 @@ fun PlayerScreen(
                                         tint = if (isServersBoxFocused) Color.White else CinemaGold,
                                         modifier = Modifier.size(15.dp)
                                     )
-                                    Text(
-                                        text = "السيرفرات: ${currentServer.name} (${serverIndex + 1}/${orderedServers.size})",
-                                        color = if (isServersBoxFocused) Color.White else TextWhite,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                        val serverNumLabel = currentServer.name.substringAfter("(").substringBefore(")").trim().ifBlank { "سيرفر ${serverIndex + 1}" }
+                                        Text(
+                                            text = "السيرفرات: $serverNumLabel (${serverIndex + 1}/${orderedServers.size})",
+                                            color = if (isServersBoxFocused) Color.White else TextWhite,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                 }
                             }
                         }
@@ -5210,8 +5222,9 @@ fun PlayerScreen(
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
+                        val serverNumLabelInfo = currentServer.name.substringAfter('(').substringBefore(')').trim().ifBlank { "سيرفر ${serverIndex + 1}" }
                         Text(
-                            text = "السيرفر: ${currentServer.name}",
+                            text = "السيرفر: $serverNumLabelInfo",
                             color = TextWhite,
                             fontSize = 12.sp
                         )

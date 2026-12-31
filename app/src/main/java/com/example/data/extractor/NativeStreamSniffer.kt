@@ -166,20 +166,18 @@ object NativeStreamSniffer {
             val url = candidate.streamUrl
             !isAudioOnlyUrl(url) && !isSubtitlePlaylistUrl(url)
         }
-        if (!onlyMainMaster) return validVideo
-
         val mainMasters = validVideo.filter { isMainMasterM3u8(it.streamUrl) }
-        if (mainMasters.isEmpty()) {
-            return validVideo.sortedByDescending { streamQualityScore(it.streamUrl) }
+        if (mainMasters.isNotEmpty()) {
+            return listOf(
+                mainMasters.sortedWith(
+                    compareByDescending<SniffedStream> { it.streamUrl.contains("api.rousav.tech", ignoreCase = true) }
+                        .thenByDescending { it.hasRealRequestHeaders }
+                        .thenByDescending { it.hasExplicitOrigin }
+                ).first()
+            )
         }
-        if (mainMasters.size == 1) return mainMasters
-        return listOf(
-            mainMasters.sortedWith(
-                compareByDescending<SniffedStream> { it.streamUrl.contains("api.rousav.tech", ignoreCase = true) }
-                    .thenByDescending { it.hasRealRequestHeaders }
-                    .thenByDescending { it.hasExplicitOrigin }
-            ).first()
-        )
+        if (!onlyMainMaster) return validVideo
+        return validVideo.sortedByDescending { streamQualityScore(it.streamUrl) }
     }
 
     fun isDirectMediaUrl(url: String): Boolean {
