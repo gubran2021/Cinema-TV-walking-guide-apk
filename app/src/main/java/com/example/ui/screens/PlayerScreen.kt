@@ -204,8 +204,10 @@ import com.example.ui.theme.TextWhite
 import com.example.ui.video.HdrColorEngine
 import com.example.ui.video.HdrColorPreset
 import com.example.util.NetworkErrorFormatter
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import okhttp3.ConnectionPool
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -700,7 +702,6 @@ fun PlayerScreen(
     val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     val mediaCodecDecoder = remember { MediaCodecHardwareDecoder() }
     val sshfeEngine = remember { SmartSecureHlsFastStartEngine() }
-    val sshfeTelemetry by sshfeEngine.telemetry.collectAsStateWithLifecycle()
     val audioCaptureProcessor = remember { StreamAudioCaptureProcessor() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -954,6 +955,20 @@ fun PlayerScreen(
                 lastLoadedSourceServerUrl = null
             } else {
                 wv.evaluateJavascript("window.__cinemaNativeActive = false;", null)
+            }
+        }
+    }
+
+    fun releaseCurrentExoPlayerSafely() {
+        val previous = exoPlayerInstance
+        exoPlayerInstance = null
+        runCatching { nativePlayerView?.player = null }
+        if (previous != null) {
+            runCatching {
+                previous.stop()
+                previous.clearMediaItems()
+                previous.clearVideoSurface()
+                previous.release()
             }
         }
     }
@@ -1552,8 +1567,7 @@ fun PlayerScreen(
                     )
                     .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 if (nextDiscovered == null) {
-                    exoPlayerInstance?.release()
-                    exoPlayerInstance = null
+                    releaseCurrentExoPlayerSafely()
                     isUsingNativePlayer = false
                     nativePlaybackStarted = false
                     nativeIsBuffering = false
@@ -1588,15 +1602,19 @@ fun PlayerScreen(
             webFallbackRevealed = false
             nativeIsBuffering = true
 
-            // Keep background WebView timers/observers warm until ExoPlayer hits STATE_READY so master playlists
-            // aren't cut off mid-handshake on any server; mute WebView videos immediately to prevent audio overlap.
-            webViewInstance?.evaluateJavascript(
-                "document.querySelectorAll('video').forEach(function(v){ v.muted = true; });",
-                null
-            )
+            // Stop hidden WebView video/timers immediately on Vidly Pro (or once real headers exist)
+            // so Chromium does not hold a competing hardware decoder or download the same 1080p stream.
+            if (currentIsVidlyProActive || stream.hasRealRequestHeaders) {
+                pauseBackgroundWebView(webViewInstance, blankPage = false)
+            } else {
+                webViewInstance?.evaluateJavascript(
+                    "document.querySelectorAll('video').forEach(function(v){ v.muted = true; v.pause(); });",
+                    null
+                )
+            }
 
-            // Release previous player and build fresh ExoPlayer reusing shared OkHttp connection pool
-            exoPlayerInstance?.release()
+            // Detach PlayerView surface before releasing previous ExoPlayer to prevent TV MediaCodec deadlocks
+            releaseCurrentExoPlayerSafely()
 
             if (!SmartSecureHlsFastStartEngine.isSafeStreamUrl(stream.streamUrl)) {
                 tryNextCandidateOrFailover(
@@ -1608,20 +1626,22 @@ fun PlayerScreen(
 
             val headerFallbackLevel = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
             val cookieHeader = if (headerFallbackLevel == 0) {
-                runCatching {
-                    val cm = CookieManager.getInstance()
-                    val cookieSources = SmartSecureHlsFastStartEngine.selectCookieSourceUrls(
-                        streamUrl = stream.streamUrl,
-                        refererUrl = stream.referer
-                    )
-                    cookieSources
-                        .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
-                        .flatMap { it.split(';').map(String::trim) }
-                        .filter { it.contains('=') }
-                        .distinctBy { it.substringBefore('=').trim().lowercase() }
-                        .joinToString("; ")
-                        .takeIf { it.isNotBlank() }
-                }.getOrNull()
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val cm = CookieManager.getInstance()
+                        val cookieSources = SmartSecureHlsFastStartEngine.selectCookieSourceUrls(
+                            streamUrl = stream.streamUrl,
+                            refererUrl = stream.referer
+                        )
+                        cookieSources
+                            .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
+                            .flatMap { it.split(';').map(String::trim) }
+                            .filter { it.contains('=') }
+                            .distinctBy { it.substringBefore('=').trim().lowercase() }
+                            .joinToString("; ")
+                            .takeIf { it.isNotBlank() }
+                    }.getOrNull()
+                }
             } else {
                 null
             }
@@ -1668,14 +1688,17 @@ fun PlayerScreen(
                 .setLoadErrorHandlingPolicy(loadErrorPolicy)
 
             // Dedicated Android MediaCodec Hardware Decoder (backed by android.media.MediaCodecList)
-            // Media3's built-in fallback seamlessly selects the next supported codec when needed.
+            // Disable async codec queueing on Vidly Pro and low-RAM devices to prevent TV SoC decoder deadlocks.
+            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val isLowRamDevice = activityManager?.isLowRamDevice == true ||
+                (activityManager?.memoryClass ?: 256) <= 128
             val forceSoftware = hwAccelMode.preferSoftwareCodec || stream.streamUrl in streamForceSoftwareDecoder
             val renderersFactory = mediaCodecDecoder.createRenderersFactory(
                 context = context,
                 extensionMode = hwAccelMode.extensionMode,
                 preferSoftware = forceSoftware,
                 preferAdaptiveHardware = !forceSoftware,
-                enableAsyncQueueing = hwAccelMode.asyncQueueing && !forceSoftware,
+                enableAsyncQueueing = hwAccelMode.asyncQueueing && !forceSoftware && !isLowRamDevice && !currentIsVidlyProActive,
                 audioProcessor = audioCaptureProcessor
             )
 
@@ -1706,10 +1729,7 @@ fun PlayerScreen(
             }
 
             // SSHFE RAM-aware + TTFB-adaptive FastStart LoadControl:
-            // Starts playback rapidly (1.1s–2.0s) while keeping a deep 1080p/2K steady-state cushion.
-            val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val isLowRamDevice = activityManager?.isLowRamDevice == true ||
-                (activityManager?.memoryClass ?: 256) <= 128
+            // Starts playback rapidly (1.1s–2.0s) while keeping a TV-safe steady-state cushion.
             val disableChunklessForItem = stream.streamUrl in streamDisableChunklessHls
             val fastStartPlan = sshfeEngine.buildFastStartPlan(
                 streamUrl = stream.streamUrl,
@@ -1736,20 +1756,28 @@ fun PlayerScreen(
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .build()
 
-            val player = ExoPlayer.Builder(context, renderersFactory)
-                .setTrackSelector(trackSelector)
-                .setLoadControl(loadControl)
-                .setMediaSourceFactory(mediaSourceFactory)
-                .setAudioAttributes(audioAttributes, true)
-                .setHandleAudioBecomingNoisy(true)
-                .setWakeMode(C.WAKE_MODE_NETWORK)
-                .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
-                .setUsePlatformDiagnostics(false)
-                .build()
-                .apply {
-                    // Use exact/default seeking so streams with sparse keyframes never jump back toward 0:00
-                    setSeekParameters(SeekParameters.DEFAULT)
-                }
+            val player = try {
+                ExoPlayer.Builder(context, renderersFactory)
+                    .setTrackSelector(trackSelector)
+                    .setLoadControl(loadControl)
+                    .setMediaSourceFactory(mediaSourceFactory)
+                    .setAudioAttributes(audioAttributes, true)
+                    .setHandleAudioBecomingNoisy(true)
+                    .setWakeMode(C.WAKE_MODE_NETWORK)
+                    .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+                    .setUsePlatformDiagnostics(false)
+                    .build()
+                    .apply {
+                        // Use exact/default seeking so streams with sparse keyframes never jump back toward 0:00
+                        setSeekParameters(SeekParameters.DEFAULT)
+                    }
+            } catch (_: Throwable) {
+                tryNextCandidateOrFailover(
+                    failedUrl = stream.streamUrl,
+                    confirmBannerPrefix = "⚠️ تعذر تهيئة المشغل لهذا الرابط — انتقال تلقائي إلى:"
+                )
+                return@LaunchedEffect
+            }
 
             droppedVideoFramesCounter[0] = 0
             player.addAnalyticsListener(object : AnalyticsListener {
@@ -1781,8 +1809,9 @@ fun PlayerScreen(
                     droppedVideoFramesCounter[0] += droppedFrames
                     if (droppedVideoFramesCounter[0] > 40 && hwAccelMode != HardwareAccelMode.SW && activePlayerStreamUrl != null) {
                         mainHandler.post {
-                            if (hwAccelMode != HardwareAccelMode.SW && !streamForceSoftwareDecoder.contains(activePlayerStreamUrl!!)) {
-                                streamForceSoftwareDecoder = streamForceSoftwareDecoder + activePlayerStreamUrl!!
+                            val targetUrl = activePlayerStreamUrl ?: return@post
+                            if (hwAccelMode != HardwareAccelMode.SW && !streamForceSoftwareDecoder.contains(targetUrl)) {
+                                streamForceSoftwareDecoder = streamForceSoftwareDecoder + targetUrl
                                 hwAccelMode = HardwareAccelMode.SW // software safe mode
                                 streamRetryNonce += 1
                                 triggerHudBanner("⚙️ تحويل مؤقت إلى فك التشفير البرمجي لمنع التهنيج عند دقة 1080p...")
@@ -2156,7 +2185,8 @@ fun PlayerScreen(
                         if (!NativeStreamSniffer.isPrimaryRousavMainMaster(currentUrl)) {
                             val waitingPrimaryRousav = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isPrimaryRousavMainMaster(it.streamUrl) &&
-                                    it.streamUrl !in failedStreamUrlsForServer
+                                    it.streamUrl !in failedStreamUrlsForServer &&
+                                    NativeStreamSniffer.isAllowedDiscoveredStream(it.streamUrl, discoveredStreams, currentIsVidlyProActive, failedStreamUrlsForServer)
                             }
                             if (waitingPrimaryRousav != null) {
                                 nativePlaybackStarted = false
@@ -2167,7 +2197,8 @@ fun PlayerScreen(
                         if (!NativeStreamSniffer.isMainMasterM3u8(currentUrl)) {
                             val waitingMainMaster = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) &&
-                                    it.streamUrl !in failedStreamUrlsForServer
+                                    it.streamUrl !in failedStreamUrlsForServer &&
+                                    NativeStreamSniffer.isAllowedDiscoveredStream(it.streamUrl, discoveredStreams, currentIsVidlyProActive, failedStreamUrlsForServer)
                             }
                             if (waitingMainMaster != null) {
                                 nativePlaybackStarted = false
@@ -2178,7 +2209,8 @@ fun PlayerScreen(
                         if (!NativeStreamSniffer.isMasterM3u8(currentUrl) && !NativeStreamSniffer.isMainMasterM3u8(currentUrl)) {
                             val waitingMaster = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isMasterM3u8(it.streamUrl) &&
-                                    it.streamUrl !in failedStreamUrlsForServer
+                                    it.streamUrl !in failedStreamUrlsForServer &&
+                                    NativeStreamSniffer.isAllowedDiscoveredStream(it.streamUrl, discoveredStreams, currentIsVidlyProActive, failedStreamUrlsForServer)
                             }
                             if (waitingMaster != null) {
                                 nativePlaybackStarted = false
@@ -2344,7 +2376,7 @@ fun PlayerScreen(
                                 triggerHudBanner("🔄 إعادة قراءة قائمة البث بوضع متوافق...")
                                 return
                             }
-                            if (failedUrl !in streamDisableForcedMime && !currentStreamSnapshot?.mimeType.isNullOrBlank()) {
+                            if (failedUrl !in streamDisableForcedMime && !currentStreamSnapshot.mimeType.isNullOrBlank()) {
                                 streamDisableForcedMime = streamDisableForcedMime + failedUrl
                                 nativePlaybackStarted = false
                                 nativeIsBuffering = true
@@ -2423,11 +2455,27 @@ fun PlayerScreen(
                     mediaSourceFactory.createMediaSource(mediaItem)
             }
 
-            player.setMediaSource(mediaSource)
-            player.playWhenReady = true
-            player.prepare()
-            exoPlayerInstance = player
-            nativePlayerView?.player = player
+            val started = runCatching {
+                player.setMediaSource(mediaSource)
+                player.playWhenReady = true
+                player.prepare()
+            }.isSuccess
+            if (started) {
+                exoPlayerInstance = player
+                nativePlayerView?.player = player
+            } else {
+                runCatching {
+                    player.stop()
+                    player.clearMediaItems()
+                    player.clearVideoSurface()
+                    player.release()
+                }
+                tryNextCandidateOrFailover(
+                    failedUrl = stream.streamUrl,
+                    confirmBannerPrefix = "⚠️ تعذر بدء تشغيل الرابط — انتقال تلقائي إلى:"
+                )
+                return@LaunchedEffect
+            }
         } else if (!preferBuiltInPlayer) {
             preferBuiltInPlayer = true
             webFallbackRevealed = false
@@ -5374,6 +5422,7 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        val sshfeTelemetry by sshfeEngine.telemetry.collectAsStateWithLifecycle()
                         Text(
                             text = "محرك SSHFE: ${sshfeTelemetry.statusLabelAr} • ${sshfeTelemetry.networkTier.labelAr}",
                             color = CinemaGold,
@@ -5523,11 +5572,7 @@ fun PlayerScreen(
                 onSaveProgress(season, episode, finalPos, finalDur, currentServer.id)
             }
             runCatching { CookieManager.getInstance().flush() }
-            runCatching {
-                exoPlayerInstance?.stop()
-                exoPlayerInstance?.release()
-            }
-            exoPlayerInstance = null
+            releaseCurrentExoPlayerSafely()
             runCatching {
                 val wv = webViewInstance
                 wv?.resumeTimers()

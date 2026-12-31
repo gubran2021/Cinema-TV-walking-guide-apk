@@ -2,6 +2,7 @@ package com.example.player
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -122,9 +123,14 @@ class SmartSecureHlsFastStartEngine {
     @Volatile
     private var activeStreamFingerprint: String = ""
 
+    @Volatile
+    private var activePrewarmJob: Job? = null
+
     fun reset() {
         activeStreamFingerprint = ""
         activeHeadersProvider = null
+        activePrewarmJob?.cancel()
+        activePrewarmJob = null
         _telemetry.value = SshfeTelemetry()
     }
 
@@ -177,20 +183,20 @@ class SmartSecureHlsFastStartEngine {
             SshfeNetworkTier.SLOW -> if (isLowRamDevice) 4_800 else 5_500
         }
         val minBufferMs = when {
-            isLowRamDevice -> 22_000
-            tier == SshfeNetworkTier.SLOW -> 55_000
-            else -> 45_000
+            isLowRamDevice -> 18_000
+            tier == SshfeNetworkTier.SLOW -> 35_000
+            else -> 30_000
         }
         val maxBufferMs = when {
-            isLowRamDevice -> 42_000
-            tier == SshfeNetworkTier.SLOW -> 105_000
-            else -> 90_000
+            isLowRamDevice -> 32_000
+            tier == SshfeNetworkTier.SLOW -> 65_000
+            else -> 55_000
         }
         val targetBytes = when {
-            isLowRamDevice -> 48 * 1024 * 1024
-            else -> 96 * 1024 * 1024
+            isLowRamDevice -> 24 * 1024 * 1024
+            else -> 48 * 1024 * 1024
         }
-        val backBufferMs = if (isLowRamDevice) 10_000 else 20_000
+        val backBufferMs = if (isLowRamDevice) 8_000 else 12_000
 
         return SshfeFastStartPlan(
             streamFingerprint = fingerprint,
@@ -260,9 +266,17 @@ class SmartSecureHlsFastStartEngine {
             throw java.io.IOException("SSHFE blocked unsafe redirect destination")
         }
 
-        // 4. Inspect HLS manifests non-destructively (zero extra manifest requests)
+        // 4. Inspect HLS manifests non-destructively (zero extra manifest requests, skip binary/range/large bodies)
         val contentType = response.header("Content-Type")?.lowercase().orEmpty()
-        val looksLikeManifest = isLikelyHlsManifestRequest(finalUrl, contentType)
+        val contentLength = response.header("Content-Length")?.toLongOrNull() ?: -1L
+        val isBinaryOrMediaChunk = contentType.startsWith("video/") ||
+            contentType.startsWith("audio/") ||
+            contentType.startsWith("image/") ||
+            contentType.contains("octet-stream")
+        val looksLikeManifest = !isBinaryOrMediaChunk &&
+            response.code != 206 &&
+            (contentLength < 0L || contentLength <= MAX_INSPECTABLE_CONTENT_LENGTH) &&
+            isLikelyHlsManifestRequest(finalUrl, contentType)
         if (looksLikeManifest && response.isSuccessful) {
             val host = extractHost(finalUrl)
             if (host != null) {
@@ -318,6 +332,7 @@ class SmartSecureHlsFastStartEngine {
     }
 
     private fun schedulePrewarm(targetUrl: String, manifestUrl: String) {
+        if (activePrewarmJob?.isActive == true) return
         val client = activeOkHttpClient ?: return
         val normalized = runCatching { resolveUrlSafely(manifestUrl, targetUrl) }.getOrNull() ?: return
         if (!isSafeStreamUrl(normalized)) return
@@ -331,12 +346,12 @@ class SmartSecureHlsFastStartEngine {
         }
 
         val headersSnapshot = sanitizeHeaders(activeHeadersProvider?.invoke().orEmpty())
-        engineScope.launch {
+        activePrewarmJob = engineScope.launch {
             runCatching {
                 val reqBuilder = Request.Builder()
                     .url(normalized)
                     .get()
-                    .header("Range", "bytes=0-65535")
+                    .header("Range", "bytes=0-16383")
                     .header("Accept-Encoding", "identity")
                 headersSnapshot.forEach { (k, v) ->
                     if (!k.equals("Range", ignoreCase = true) && !k.equals("Accept-Encoding", ignoreCase = true)) {
@@ -344,8 +359,8 @@ class SmartSecureHlsFastStartEngine {
                     }
                 }
                 val warmClient = client.newBuilder()
-                    .connectTimeout(4, TimeUnit.SECONDS)
-                    .readTimeout(4, TimeUnit.SECONDS)
+                    .connectTimeout(3, TimeUnit.SECONDS)
+                    .readTimeout(3, TimeUnit.SECONDS)
                     .build()
                 warmClient.newCall(reqBuilder.build()).execute().use { resp ->
                     if (resp.isSuccessful) {
@@ -357,11 +372,16 @@ class SmartSecureHlsFastStartEngine {
     }
 
     private fun updateTelemetry(transform: (SshfeTelemetry) -> SshfeTelemetry) {
-        _telemetry.value = transform(_telemetry.value)
+        val current = _telemetry.value
+        val next = transform(current)
+        if (next != current) {
+            _telemetry.value = next
+        }
     }
 
     companion object {
-        private const val MAX_MANIFEST_PEEK_BYTES = 128L * 1024L
+        private const val MAX_MANIFEST_PEEK_BYTES = 32L * 1024L
+        private const val MAX_INSPECTABLE_CONTENT_LENGTH = 256L * 1024L
         private const val MAX_PREWARMED_CACHE = 64
 
         private val FORBIDDEN_OUTBOUND_HEADERS = setOf(
