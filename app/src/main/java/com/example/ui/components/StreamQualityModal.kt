@@ -226,8 +226,11 @@ fun StreamQualityModal(
                 discoveredStreams.any { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
             )
     }
-    val displayActiveStream = remember(activeStream, hasMainMasterInModal) {
-        activeStream?.takeIf { !hasMainMasterInModal || NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+    val displayActiveStream = remember(activeStream, discoveredStreams, hasMainMasterInModal, onlyMainMaster) {
+        activeStream?.takeIf { candidate ->
+            val inDiscovered = !onlyMainMaster || discoveredStreams.any { it.streamUrl == candidate.streamUrl }
+            inDiscovered && (!hasMainMasterInModal || NativeStreamSniffer.isMainMasterM3u8(candidate.streamUrl))
+        }
     }
     val activeProtocol = displayActiveStream?.let { formatStreamProtocolBadge(it.streamUrl, it.mimeType) }
     val activeHeaderBadge = buildList {
@@ -241,7 +244,7 @@ fun StreamQualityModal(
     }.joinToString(" • ").ifBlank { if (isUsingNativePlayer) "مباشر" else "جاري الالتقاط" }
 
     val orderedStreams = remember(discoveredStreams, displayActiveStream, onlyMainMaster) {
-        val combined = if (displayActiveStream == null) {
+        val combined = if (displayActiveStream == null || onlyMainMaster) {
             discoveredStreams
         } else {
             listOf(displayActiveStream) + discoveredStreams

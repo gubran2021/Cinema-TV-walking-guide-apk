@@ -823,6 +823,110 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun testVidlyProAllowsOnlyDiscoveredStreams() {
+        val primaryRousav = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/master.m3u8?token=fresh",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = mapOf("Referer" to "https://vidly.pro/"),
+            userAgent = "TestUA"
+        )
+        val secondaryVariant = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/1080p/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val audioOnly = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/audio/en/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val subtitleOnly = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://api.rousav.tech/main/subs/er-cc-1/index.m3u8",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = null,
+            userAgent = "TestUA"
+        )
+        val undiscoveredUrl = "https://vidly.pro/movie/12345"
+
+        // Empty discovered list blocks everything on Vidly Pro
+        assertFalse(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = primaryRousav.streamUrl,
+                discoveredStreams = emptyList(),
+                vidlyProOnly = true
+            )
+        )
+
+        val discovered = listOf(primaryRousav, secondaryVariant, audioOnly, subtitleOnly)
+
+        // Primary discovered link is allowed; secondary, audio, subtitle, and undiscovered links are rejected
+        assertTrue(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = primaryRousav.streamUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = secondaryVariant.streamUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = audioOnly.streamUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = subtitleOnly.streamUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = undiscoveredUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true
+            )
+        )
+
+        // After primary fails, fallback discovered video stream is allowed, while undiscovered stays rejected
+        assertTrue(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = secondaryVariant.streamUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true,
+                failedUrls = setOf(primaryRousav.streamUrl)
+            )
+        )
+        assertFalse(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = undiscoveredUrl,
+                discoveredStreams = discovered,
+                vidlyProOnly = true,
+                failedUrls = setOf(primaryRousav.streamUrl)
+            )
+        )
+
+        // Non-Vidly Pro servers still allow non-audio/non-subtitle streams
+        assertTrue(
+            NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = undiscoveredUrl,
+                discoveredStreams = emptyList(),
+                vidlyProOnly = false
+            )
+        )
+    }
+
+    @Test
     fun testShouldSniffRequestAcceptsExplicitMediaWithJsonAcceptHeader() {
         val jsonAccept = mapOf("Accept" to "application/json, text/plain, */*")
         assertTrue(

@@ -192,6 +192,27 @@ object NativeStreamSniffer {
         return validVideo.sortedByDescending { streamQualityScore(it.streamUrl) }
     }
 
+    /**
+     * Verifies that a stream URL is allowed to play for the current server.
+     * Always rejects audio-only and subtitle playlists. When [vidlyProOnly] is true,
+     * playback is strictly restricted to eligible links present in [discoveredStreams]
+     * (excluding [failedUrls] and prioritizing `api.rousav.tech` `main/master.m3u8`).
+     */
+    fun isAllowedDiscoveredStream(
+        streamUrl: String,
+        discoveredStreams: List<SniffedStream>,
+        vidlyProOnly: Boolean,
+        failedUrls: Set<String> = emptySet()
+    ): Boolean {
+        if (isAudioOnlyUrl(streamUrl) || isSubtitlePlaylistUrl(streamUrl)) return false
+        if (!vidlyProOnly) return true
+        val eligible = filterStreamsForServer(
+            discoveredStreams.filter { it.streamUrl !in failedUrls },
+            onlyMainMaster = true
+        )
+        return eligible.any { it.streamUrl == streamUrl }
+    }
+
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false

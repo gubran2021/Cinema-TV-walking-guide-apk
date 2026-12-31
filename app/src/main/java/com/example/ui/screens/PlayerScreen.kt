@@ -1001,7 +1001,19 @@ fun PlayerScreen(
                 .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .take(20)
         }
-        if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
+        val persistedInDiscovered = discoveredStreams.firstOrNull { it.streamUrl == captured.streamUrl }
+        if (preferBuiltInPlayer &&
+            captured.streamUrl !in failedStreamUrlsForServer &&
+            (!currentIsVidlyProActive || (
+                persistedInDiscovered != null &&
+                    NativeStreamSniffer.isAllowedDiscoveredStream(
+                        streamUrl = persistedInDiscovered.streamUrl,
+                        discoveredStreams = discoveredStreams,
+                        vidlyProOnly = true,
+                        failedUrls = failedStreamUrlsForServer
+                    )
+                ))
+        ) {
             val latest = sniffedStream
             val latestIsPrimaryRousav = latest != null && NativeStreamSniffer.isPrimaryRousavMainMaster(latest.streamUrl)
             val capturedIsPrimaryRousav = NativeStreamSniffer.isPrimaryRousavMainMaster(captured.streamUrl)
@@ -1364,7 +1376,7 @@ fun PlayerScreen(
         while (true) {
             delay(1_000L)
             val isVideoVisible = (isUsingNativePlayer && nativePlaybackStarted) ||
-                (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
+                (!currentIsVidlyProActive && webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
             if (isVideoVisible) {
                 return@LaunchedEffect
             }
@@ -1382,7 +1394,7 @@ fun PlayerScreen(
             graceMs += 1_000L
         }
         val isVideoVisibleAfterWait = (isUsingNativePlayer && nativePlaybackStarted) ||
-            (webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
+            (!currentIsVidlyProActive && webFallbackRevealed && hasBridgeTime && playbackPosMs > 0L)
         if (!isVideoVisibleAfterWait) {
             val switched = tryAdvanceToNextServerConfirmed("⏱️ مرّت 35 ثانية دون ظهور الفيديو — انتقال تلقائي إلى:")
             if (!switched) {
@@ -1414,7 +1426,7 @@ fun PlayerScreen(
                     }
 
                     // Never switch away while the embedded server is actively reporting real playback
-                    val hasRealWebPlayback = hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
+                    val hasRealWebPlayback = !currentIsVidlyProActive && hasBridgeTime && playbackPosMs > 0L && webFallbackRevealed
                     if (!hasRealWebPlayback) {
                         // Send a real centered touch gesture to trigger click-to-play overlays inside cross-origin iframes
                         if (stageElapsedMs == 6_000L || (serverReloadRetryDone && stageElapsedMs == 16_500L)) {
@@ -1525,6 +1537,30 @@ fun PlayerScreen(
     LaunchedEffect(sniffedStream, preferBuiltInPlayer, hwAccelMode, streamRetryNonce) {
         val stream = sniffedStream
         if (stream != null && preferBuiltInPlayer) {
+            if (currentIsVidlyProActive &&
+                !NativeStreamSniffer.isAllowedDiscoveredStream(
+                    streamUrl = stream.streamUrl,
+                    discoveredStreams = discoveredStreams,
+                    vidlyProOnly = true,
+                    failedUrls = failedStreamUrlsForServer
+                )
+            ) {
+                val nextDiscovered = NativeStreamSniffer
+                    .filterStreamsForServer(
+                        discoveredStreams.filter { it.streamUrl !in failedStreamUrlsForServer },
+                        onlyMainMaster = true
+                    )
+                    .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+                if (nextDiscovered == null) {
+                    exoPlayerInstance?.release()
+                    exoPlayerInstance = null
+                    isUsingNativePlayer = false
+                    nativePlaybackStarted = false
+                    nativeIsBuffering = false
+                }
+                sniffedStream = nextDiscovered
+                return@LaunchedEffect
+            }
             // Brief 350ms window for headerless JS-hook captures so shouldInterceptRequest can supply real
             // Referer/Origin/User-Agent headers before ExoPlayer launches its first request.
             val currentHeaderLevelForStream = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
@@ -2638,6 +2674,18 @@ fun PlayerScreen(
     }
 
     fun switchToDiscoveredStream(stream: SniffedStream) {
+        if (currentIsVidlyProActive &&
+            !NativeStreamSniffer.isAllowedDiscoveredStream(
+                streamUrl = stream.streamUrl,
+                discoveredStreams = discoveredStreams,
+                vidlyProOnly = true,
+                failedUrls = failedStreamUrlsForServer
+            )
+        ) {
+            showStreamQualityModal = false
+            triggerHudBanner("⚠️ في Vidly Pro يتم تشغيل روابط البث المكتشفة فقط")
+            return
+        }
         if (sniffedStream?.streamUrl == stream.streamUrl) {
             showStreamQualityModal = false
             return
@@ -3580,7 +3628,7 @@ fun PlayerScreen(
                     addJavascriptInterface(
                         PlayerJsBridge(
                             onTimeUpdate = { timeMs, playing ->
-                                if (!isUsingNativePlayer) {
+                                if (!isUsingNativePlayer && !currentIsVidlyProActive) {
                                     hasBridgeTime = true
                                     playbackPosMs = timeMs
                                     isVideoPlaying = playing
@@ -3588,6 +3636,7 @@ fun PlayerScreen(
                             },
                             onStreamUrlDetected = { detectedUrl ->
                                 if (!NativeStreamSniffer.isAudioOnlyUrl(detectedUrl) &&
+                                    !NativeStreamSniffer.isSubtitlePlaylistUrl(detectedUrl) &&
                                     NativeStreamSniffer.isDirectMediaUrl(detectedUrl)
                                 ) {
                                     val effectivePageUrl = lastLoadedWebUrl ?: currentActiveUrl
@@ -3610,6 +3659,10 @@ fun PlayerScreen(
 
                     webChromeClient = object : WebChromeClient() {
                         override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                            if (currentIsVidlyProActive) {
+                                callback?.onCustomViewHidden()
+                                return
+                            }
                             customView = view
                         }
 
@@ -4080,8 +4133,8 @@ fun PlayerScreen(
             )
         }
 
-        // Custom HTML5 Fullscreen view
-        if (!isUsingNativePlayer && customView != null) {
+        // Custom HTML5 Fullscreen view (never shown for Vidly Pro — discovered streams only)
+        if (!isUsingNativePlayer && !isVidlyProActive && customView != null) {
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { customView!! }
