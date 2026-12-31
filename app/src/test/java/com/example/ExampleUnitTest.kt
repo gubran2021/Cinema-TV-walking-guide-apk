@@ -41,9 +41,10 @@ class ExampleUnitTest {
         })
 
         assertEquals("vidly", links[0].serverId)
-        assertEquals("cinezo", links[1].serverId)
-        assertEquals("vidup", links[2].serverId)
-        assertEquals("vidqueen", links[9].serverId)
+        assertEquals("vidqueen", links[1].serverId)
+        assertEquals("cinezo", links[2].serverId)
+        assertEquals("vidup", links[3].serverId)
+        assertEquals("vidlink", links.last().serverId)
 
         val vidfast = links.find { it.serverName.contains("VidFast", ignoreCase = true) }
         assertTrue(vidfast != null)

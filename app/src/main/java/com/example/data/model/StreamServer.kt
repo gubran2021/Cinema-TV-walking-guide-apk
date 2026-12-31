@@ -39,8 +39,15 @@ data class StreamServer(
                 tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
+                id = "vidqueen",
+                name = "VidQueen Server (سيرفر 2)",
+                description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
+                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}?autoplay=true",
+                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}?autoplay=true"
+            ),
+            StreamServer(
                 id = "cinezo",
-                name = "Cinezo Server (سيرفر 2)",
+                name = "Cinezo Server (سيرفر 3)",
                 description = "مشغل حديث يدعم الأفلام والمسلسلات والأنمي بدقة ممتازة",
                 movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}",
                 tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}",
@@ -48,38 +55,31 @@ data class StreamServer(
             ),
             StreamServer(
                 id = "vidup",
-                name = "VidUp Server (سيرفر 3)",
+                name = "VidUp Server (سيرفر 4)",
                 description = "سيرفر سريع استجابة عالية وبدون تقطيع",
                 movieUrlPattern = "https://vidup.to/movie/{id}",
                 tvUrlPattern = "https://vidup.to/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidfast",
-                name = "VidFast Server (سيرفر 4)",
+                name = "VidFast Server (سيرفر 5)",
                 description = "سيرفر سريع عالي السرعة يدعم الأفلام والمسلسلات",
                 movieUrlPattern = "https://player.vidfast.vc/movie/{id}",
                 tvUrlPattern = "https://player.vidfast.vc/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidy",
-                name = "Vidy Server (سيرفر 5)",
+                name = "Vidy Server (سيرفر 6)",
                 description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
                 movieUrlPattern = "https://www.vidy.st/movie/{id}",
                 tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidzee",
-                name = "VidZee (سيرفر 6)",
+                name = "VidZee (سيرفر 7)",
                 description = "مشغل حديث مخصص للأجهزة والشاشات التلفزيونية الذكية",
                 movieUrlPattern = "https://vidzee.site/embed/movie/{id}?autoplay=true",
                 tvUrlPattern = "https://vidzee.site/embed/tv/{id}/{s}/{e}?autoplay=true"
-            ),
-            StreamServer(
-                id = "vidlink",
-                name = "VidLink Pro (سيرفر 7)",
-                description = "السيرفر البديل فائق السرعة - يدعم الترجمة والتشغيل المباشر",
-                movieUrlPattern = "https://vidlink.pro/movie/{id}",
-                tvUrlPattern = "https://vidlink.pro/tv/{id}/{s}/{e}"
             ),
             StreamServer(
                 id = "vidrock_net",
@@ -96,18 +96,18 @@ data class StreamServer(
                 tvUrlPattern = "https://vidrock.to/tv/{id}/{s}/{e}"
             ),
             StreamServer(
-                id = "vidqueen",
-                name = "VidQueen Server (سيرفر 10)",
-                description = "سيرفر مميز وبث مستقر للأجهزة الذكية والشاشات",
-                movieUrlPattern = "https://vidqueen.st/embed/movie/{id}?autoplay=true",
-                tvUrlPattern = "https://vidqueen.st/embed/tv/{id}/{s}/{e}?autoplay=true"
-            ),
-            StreamServer(
                 id = "movenerds",
-                name = "MoveNerds Server (سيرفر 11)",
+                name = "MoveNerds Server (سيرفر 10)",
                 description = "سيرفر بديل متوافق مع كافة المشغلات والشاشات",
                 movieUrlPattern = "https://movenerds.space/watch/movie/{id}",
                 tvUrlPattern = "https://movenerds.space/watch/tv/{id}/{s}/{e}"
+            ),
+            StreamServer(
+                id = "vidlink",
+                name = "VidLink Pro (سيرفر 11)",
+                description = "السيرفر البديل فائق السرعة - يدعم الترجمة والتشغيل المباشر",
+                movieUrlPattern = "https://vidlink.pro/movie/{id}",
+                tvUrlPattern = "https://vidlink.pro/tv/{id}/{s}/{e}"
             )
         )
 

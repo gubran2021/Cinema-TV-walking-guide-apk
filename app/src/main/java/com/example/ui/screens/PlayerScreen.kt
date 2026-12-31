@@ -161,6 +161,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -729,6 +730,15 @@ fun PlayerScreen(
     val sshfeOkHttpClient = remember(sharedOkHttpClient, sshfeEngine) {
         sharedOkHttpClient.newBuilder()
             .addInterceptor(sshfeEngine.createInterceptor())
+            .build()
+    }
+    val sharedBandwidthMeter = remember(context) {
+        val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+        val isLowRam = activityManager?.isLowRamDevice == true ||
+            (activityManager?.memoryClass ?: 256) <= 128
+        val initialBps = if (isLowRam) 4_000_000L else 6_500_000L
+        DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(initialBps)
             .build()
     }
 
@@ -1702,12 +1712,12 @@ fun PlayerScreen(
                 audioProcessor = audioCaptureProcessor
             )
 
-            // Quality Auto ABR: calm hysteresis so high-res playback locks smoothly without ping-pong stalls
+            // Quality Auto ABR: fast ramp-up from 720p to 1080p while holding steady without ping-pong stalls
             val adaptiveSelectionFactory = AdaptiveTrackSelection.Factory(
-                /* minDurationForQualityIncreaseMs = */ 15_000,
+                /* minDurationForQualityIncreaseMs = */ 2_000,
                 /* maxDurationForQualityDecreaseMs = */ 15_000,
-                /* minDurationToRetainAfterDiscardMs = */ 25_000,
-                /* bandwidthFraction = */ 0.65f
+                /* minDurationToRetainAfterDiscardMs = */ 8_000,
+                /* bandwidthFraction = */ 0.85f
             )
             val trackSelector = DefaultTrackSelector(context, adaptiveSelectionFactory).apply {
                 setParameters(
@@ -1758,6 +1768,7 @@ fun PlayerScreen(
 
             val player = try {
                 ExoPlayer.Builder(context, renderersFactory)
+                    .setBandwidthMeter(sharedBandwidthMeter)
                     .setTrackSelector(trackSelector)
                     .setLoadControl(loadControl)
                     .setMediaSourceFactory(mediaSourceFactory)
@@ -2103,9 +2114,13 @@ fun PlayerScreen(
                         activeVideoBitrateBps = selectedBitrate
                     }
 
-                    // Restore previously saved exact video quality track height once per stream
+                    // Restore previously saved exact video quality track height once per stream (never override Auto ABR)
                     val targetHeight = preferredQualityHeight
-                    if (!appliedSavedTrackQuality && targetHeight > 0 && sortedTracks.isNotEmpty()) {
+                    if (videoQualityMode != VideoQualityMode.AUTO &&
+                        !appliedSavedTrackQuality &&
+                        targetHeight > 0 &&
+                        sortedTracks.isNotEmpty()
+                    ) {
                         val supported = sortedTracks.filter { it.isSupported && it.height > 0 }
                         val matched = supported.firstOrNull { it.height == targetHeight }
                             ?: supported.filter { it.height <= targetHeight }.maxByOrNull { it.height }
