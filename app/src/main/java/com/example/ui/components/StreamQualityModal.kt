@@ -251,7 +251,8 @@ fun StreamQualityModal(
             onlyMainMaster
         )
         filtered.sortedWith(
-            compareByDescending<SniffedStream> { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
+            compareByDescending<SniffedStream> { NativeStreamSniffer.isPrimaryRousavMainMaster(it.streamUrl) }
+                .thenByDescending { NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) }
                 .thenByDescending { NativeStreamSniffer.isMasterM3u8(it.streamUrl) }
                 .thenByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
                 .thenByDescending { it.streamUrl == displayActiveStream?.streamUrl }

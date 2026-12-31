@@ -798,6 +798,28 @@ class ExampleUnitTest {
             NativeStreamSniffer.streamQualityScore(mainMasterWithHeaders.streamUrl) >
                 NativeStreamSniffer.streamQualityScore(otherHostMaster.streamUrl)
         )
+
+        val nonRousavMainMaster = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://other.cdn.example/main/master.m3u8?token=fresh",
+            pageUrl = "https://vidly.pro/movie/12345",
+            requestHeaders = mapOf("Referer" to "https://vidly.pro/", "Origin" to "https://vidly.pro"),
+            userAgent = "TestUA"
+        )
+        assertTrue(NativeStreamSniffer.isPrimaryRousavMainMaster(mainMasterNoHeaders.streamUrl))
+        assertFalse(NativeStreamSniffer.isPrimaryRousavMainMaster(nonRousavMainMaster.streamUrl))
+        assertTrue(
+            NativeStreamSniffer.isPrimaryRousavMainMaster(
+                "https://vidly.pro/proxy?url=https%3A%2F%2Fapi.rousav.tech%2Fmain%2Fmaster.m3u8%3Ftoken%3Dabc"
+            )
+        )
+        assertEquals(
+            listOf(mainMasterNoHeaders),
+            NativeStreamSniffer.filterStreamsForServer(listOf(nonRousavMainMaster, mainMasterNoHeaders), onlyMainMaster = false)
+        )
+        assertTrue(
+            NativeStreamSniffer.streamQualityScore(mainMasterNoHeaders.streamUrl) >
+                NativeStreamSniffer.streamQualityScore(nonRousavMainMaster.streamUrl)
+        )
     }
 
     @Test

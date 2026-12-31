@@ -150,13 +150,25 @@ object NativeStreamSniffer {
     }
 
     /**
+     * Strictly matches the primary `api.rousav.tech` `main/master.m3u8` stream (including
+     * URL-encoded proxy wrappers) so it stays locked as the primary link and is never
+     * replaced by secondary links.
+     */
+    fun isPrimaryRousavMainMaster(url: String): Boolean {
+        if (!isMainMasterM3u8(url)) return false
+        val decoded = url.lowercase()
+            .replace("%2f", "/")
+            .replace("%3a", ":")
+        return decoded.contains("api.rousav.tech")
+    }
+
+    /**
      * Filters discovered streams for the active server:
      * - Always drops audio-only and subtitle playlists.
-     * - When [onlyMainMaster] is true (Vidly Pro):
-     *   - If any main/master.m3u8 stream exists, returns strictly ONE main/master.m3u8 entry
-     *     (preferring api.rousav.tech and streams with real captured headers/origin).
-     *   - If no main/master.m3u8 exists yet (or it already failed), returns the valid video
-     *     fallback streams instead of leaving the server empty and spinning out to another server.
+     * - When any `main/master.m3u8` stream exists, returns strictly ONE entry
+     *   (strictly locking onto `api.rousav.tech` `main/master.m3u8` first, then streams with real headers/origin).
+     * - If no `main/master.m3u8` exists yet (or it already failed), returns the valid video
+     *   fallback streams instead of leaving the server empty.
      */
     fun filterStreamsForServer(
         streams: List<SniffedStream>,
@@ -170,7 +182,7 @@ object NativeStreamSniffer {
         if (mainMasters.isNotEmpty()) {
             return listOf(
                 mainMasters.sortedWith(
-                    compareByDescending<SniffedStream> { it.streamUrl.contains("api.rousav.tech", ignoreCase = true) }
+                    compareByDescending<SniffedStream> { isPrimaryRousavMainMaster(it.streamUrl) }
                         .thenByDescending { it.hasRealRequestHeaders }
                         .thenByDescending { it.hasExplicitOrigin }
                 ).first()
@@ -345,6 +357,7 @@ object NativeStreamSniffer {
         val hlsBonus = if (isHls) 4 else 0
         val muxedBonus = if (isMuxedVideoAudioUrl(lower)) 2 else 0
         return when {
+            isPrimaryRousavMainMaster(url) -> 250
             isMainMasterM3u8(url) -> 200
             lower.contains("master.m3u8") -> 150
             lower.contains("master.txt") -> 110

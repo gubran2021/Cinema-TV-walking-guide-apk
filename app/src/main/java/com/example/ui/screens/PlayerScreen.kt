@@ -1003,27 +1003,40 @@ fun PlayerScreen(
         }
         if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
             val latest = sniffedStream
-            val isNewMainMaster = NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl) &&
-                (latest == null || !NativeStreamSniffer.isMainMasterM3u8(latest.streamUrl) || latest.streamUrl != captured.streamUrl)
-
-            if (isNewMainMaster) {
-                nativePlaybackStarted = false
-                sniffedStream = upgradedStream ?: captured
-                return
-            }
+            val latestIsPrimaryRousav = latest != null && NativeStreamSniffer.isPrimaryRousavMainMaster(latest.streamUrl)
+            val capturedIsPrimaryRousav = NativeStreamSniffer.isPrimaryRousavMainMaster(captured.streamUrl)
+            val latestIsMainMaster = latest != null && NativeStreamSniffer.isMainMasterM3u8(latest.streamUrl)
+            val capturedIsMainMaster = NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl)
 
             // Upgrade the active sniffed URL in place if real request headers arrived before playback started
             if (upgradedStream != null && latest?.streamUrl == upgradedStream.streamUrl && !nativePlaybackStarted) {
                 sniffedStream = upgradedStream
                 return
             }
-            val isMainMasterUpgrade = latest != null &&
-                NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl) &&
-                !NativeStreamSniffer.isMainMasterM3u8(latest.streamUrl)
+
+            // Once locked onto api.rousav.tech main/master.m3u8, NEVER switch it to any other link
+            if (latestIsPrimaryRousav) {
+                return
+            }
+
+            // If api.rousav.tech main/master.m3u8 arrives, promote and lock it immediately as the primary stream
+            if (capturedIsPrimaryRousav) {
+                if (nativePlaybackStarted) {
+                    nativePlaybackStarted = false
+                }
+                sniffedStream = upgradedStream ?: captured
+                return
+            }
+
+            // Once on another main/master.m3u8, do not flip-flop to a different non-rousav link
+            if (latestIsMainMaster) {
+                return
+            }
+
             val isMasterUpgrade = latest != null &&
                 NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
                 !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
-            val canUpgradeToMaster = (isMainMasterUpgrade || isMasterUpgrade)
+            val canUpgradeToMaster = capturedIsMainMaster || isMasterUpgrade
             if (latest == null ||
                 canUpgradeToMaster ||
                 (!nativePlaybackStarted && !isUsingNativePlayer &&
@@ -1078,13 +1091,22 @@ fun PlayerScreen(
         }
         failedStreamUrlsForServer = updatedFailed
 
-        // 1. Try any other untried captured stream on the exact same server first (excluding failed, audio-only & subtitle links; Vidly Pro prefers main/master.m3u8 first)
-        val nextCandidate = NativeStreamSniffer
-            .filterStreamsForServer(
-                discoveredStreams.filter { it.streamUrl !in updatedFailed },
-                currentIsVidlyProActive
-            )
-            .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+        val failedIsPrimaryRousav = !failedUrl.isNullOrBlank() &&
+            NativeStreamSniffer.isPrimaryRousavMainMaster(failedUrl)
+
+        // 1. Try any other untried captured stream on the exact same server first (excluding failed, audio-only & subtitle links).
+        // When api.rousav.tech main/master.m3u8 fails for the first time, do NOT switch to a secondary link — reload the
+        // server page once to refresh its token/headers so it stays the primary link.
+        val nextCandidate = if (failedIsPrimaryRousav && !serverReloadRetryDone) {
+            null
+        } else {
+            NativeStreamSniffer
+                .filterStreamsForServer(
+                    discoveredStreams.filter { it.streamUrl !in updatedFailed },
+                    currentIsVidlyProActive
+                )
+                .maxByOrNull { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
+        }
         if (nextCandidate != null) {
             exoPlayerInstance?.stop()
             exoPlayerInstance?.clearMediaItems()
@@ -1986,8 +2008,15 @@ fun PlayerScreen(
                     }
 
                     // Guard against audio-only streams: only reject when there is NO video track group at all
-                    // (HLS/DASH streams can briefly report a video group before width/height/bitrate metadata parses)
-                    if (player.playbackState == Player.STATE_READY && !hasAnyVideoTrackGroup && extractedAudioTracks.isNotEmpty() && isUsingNativePlayer) {
+                    // and never reject a primary main/master.m3u8 playlist prematurely before video tracks parse.
+                    val currentTrackUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl.orEmpty()
+                    if (player.playbackState == Player.STATE_READY &&
+                        !hasAnyVideoTrackGroup &&
+                        extractedAudioTracks.isNotEmpty() &&
+                        isUsingNativePlayer &&
+                        !NativeStreamSniffer.isPrimaryRousavMainMaster(currentTrackUrl) &&
+                        !NativeStreamSniffer.isMainMasterM3u8(currentTrackUrl)
+                    ) {
                         val failedUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl
                         if (!failedUrl.isNullOrBlank()) {
                             failedStreamUrlsForServer = failedStreamUrlsForServer + failedUrl
@@ -2088,6 +2117,17 @@ fun PlayerScreen(
                     }
                     if (playbackState == Player.STATE_READY) {
                         val currentUrl = activePlayerStreamUrl ?: sniffedStream?.streamUrl.orEmpty()
+                        if (!NativeStreamSniffer.isPrimaryRousavMainMaster(currentUrl)) {
+                            val waitingPrimaryRousav = discoveredStreams.firstOrNull {
+                                NativeStreamSniffer.isPrimaryRousavMainMaster(it.streamUrl) &&
+                                    it.streamUrl !in failedStreamUrlsForServer
+                            }
+                            if (waitingPrimaryRousav != null) {
+                                nativePlaybackStarted = false
+                                sniffedStream = waitingPrimaryRousav
+                                return
+                            }
+                        }
                         if (!NativeStreamSniffer.isMainMasterM3u8(currentUrl)) {
                             val waitingMainMaster = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isMainMasterM3u8(it.streamUrl) &&
@@ -2099,7 +2139,7 @@ fun PlayerScreen(
                                 return
                             }
                         }
-                        if (!NativeStreamSniffer.isMasterM3u8(currentUrl)) {
+                        if (!NativeStreamSniffer.isMasterM3u8(currentUrl) && !NativeStreamSniffer.isMainMasterM3u8(currentUrl)) {
                             val waitingMaster = discoveredStreams.firstOrNull {
                                 NativeStreamSniffer.isMasterM3u8(it.streamUrl) &&
                                     it.streamUrl !in failedStreamUrlsForServer
