@@ -986,6 +986,107 @@ class ExampleUnitTest {
         assertEquals("https://vidzee.wtf/", lvl3["Referer"])
         assertEquals("https://vidzee.wtf/", lvl4["Referer"])
     }
+
+    @Test
+    fun testSmartSecureHlsFastStartEngineSecurityAndManifestAnalysis() {
+        val engine = com.example.player.SmartSecureHlsFastStartEngine
+
+        // 1. URL & SSRF validation
+        assertTrue(engine.isSafeStreamUrl("https://cdn.example.com/hls/master.m3u8?token=abc"))
+        assertTrue(engine.isSafeStreamUrl("http://cdn.example.com/stream.m3u8"))
+        assertFalse(engine.isSafeStreamUrl("file:///etc/passwd"))
+        assertFalse(engine.isSafeStreamUrl("javascript:alert(1)"))
+        assertFalse(engine.isSafeStreamUrl("http://localhost/stream.m3u8"))
+        assertFalse(engine.isSafeStreamUrl("http://127.0.0.1:8080/live.m3u8"))
+        assertFalse(engine.isSafeStreamUrl("http://10.0.0.5/internal.m3u8"))
+        assertFalse(engine.isSafeStreamUrl("http://192.168.1.10/video.m3u8"))
+        assertFalse(engine.isSafeStreamUrl("http://169.254.169.254/latest/meta-data/"))
+        assertFalse(engine.isSafeStreamUrl("http://[::1]/local.m3u8"))
+        assertFalse(engine.isSafeStreamUrl("https://cdn.example.com/a\r\nX-Injected: 1"))
+
+        // 2. Header hygiene (drop hop-by-hop & CRLF headers)
+        val cleanHeaders = engine.sanitizeHeaders(
+            mapOf(
+                "Referer" to "https://vidly.pro/",
+                "Host" to "evil.example",
+                "Connection" to "keep-alive",
+                "X-Bad" to "value\r\ninjected",
+                "User-Agent" to "Chrome-UA"
+            )
+        )
+        assertEquals(2, cleanHeaders.size)
+        assertEquals("https://vidly.pro/", cleanHeaders["Referer"])
+        assertEquals("Chrome-UA", cleanHeaders["User-Agent"])
+
+        // 3. Host-scoped cookie selection
+        assertEquals(
+            listOf("https://cdn.example.com/master.m3u8"),
+            engine.selectCookieSourceUrls("https://cdn.example.com/master.m3u8", "https://vidly.pro/")
+        )
+        assertEquals(
+            listOf("https://cdn.example.com/master.m3u8", "https://cdn.example.com/embed/1"),
+            engine.selectCookieSourceUrls("https://cdn.example.com/master.m3u8", "https://cdn.example.com/embed/1")
+        )
+
+        // 4. Master HLS manifest analysis & relative URL resolution
+        val masterManifest = """
+            #EXTM3U
+            #EXT-X-VERSION:4
+            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
+            720p/index.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080
+            1080p/index.m3u8
+        """.trimIndent()
+        val masterInfo = engine.analyzeManifest(masterManifest, "https://cdn.example.com/hls/master.m3u8")
+        assertTrue(masterInfo.isMasterPlaylist)
+        assertFalse(masterInfo.isHtmlChallenge)
+        assertEquals(2, masterInfo.variantCount)
+        assertEquals(5_500_000, masterInfo.maxBandwidthBps)
+        assertEquals("1920x1080", masterInfo.maxResolution)
+        assertEquals("https://cdn.example.com/hls/720p/index.m3u8", masterInfo.firstChildOrSegmentUrl)
+
+        // 5. Encrypted VOD media playlist analysis
+        val vodManifest = """
+            #EXTM3U
+            #EXT-X-TARGETDURATION:6
+            #EXT-X-PLAYLIST-TYPE:VOD
+            #EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/keys/k1.key"
+            #EXTINF:6.0,
+            seg_000.ts
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val vodInfo = engine.analyzeManifest(vodManifest, "https://cdn.example.com/hls/1080p/index.m3u8")
+        assertFalse(vodInfo.isMasterPlaylist)
+        assertTrue(vodInfo.isVod)
+        assertTrue(vodInfo.isEncrypted)
+        assertEquals("AES-128", vodInfo.encryptionMethod)
+        assertEquals(6, vodInfo.targetDurationSec)
+        assertEquals("https://cdn.example.com/hls/1080p/seg_000.ts", vodInfo.firstChildOrSegmentUrl)
+
+        // 6. Cloudflare / HTML challenge detection
+        val htmlChallenge = "<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>"
+        assertTrue(engine.analyzeManifest(htmlChallenge, "https://cdn.example.com/master.m3u8").isHtmlChallenge)
+
+        // 7. FastStart plan & SHA-256 fingerprint
+        val instance = com.example.player.SmartSecureHlsFastStartEngine()
+        val planStandard = instance.buildFastStartPlan(
+            streamUrl = "https://cdn.example.com/hls/master.m3u8?token=secret",
+            isLowRamDevice = false,
+            disableChunklessHls = false
+        )
+        val planLowRam = instance.buildFastStartPlan(
+            streamUrl = "https://cdn.example.com/hls/master.m3u8?token=secret",
+            isLowRamDevice = true,
+            disableChunklessHls = true
+        )
+        assertTrue(planStandard.isHttps)
+        assertTrue(planStandard.allowChunklessPreparation)
+        assertFalse(planLowRam.allowChunklessPreparation)
+        assertTrue(planStandard.bufferForPlaybackMs <= 2_000)
+        assertTrue(planLowRam.maxBufferMs < planStandard.maxBufferMs)
+        assertEquals(12, planStandard.streamFingerprint.length)
+        assertFalse(planStandard.streamFingerprint.contains("secret"))
+    }
 }
 
 

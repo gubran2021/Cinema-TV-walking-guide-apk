@@ -171,8 +171,10 @@ import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.SniffedStream
 import com.example.data.extractor.VidzeeApiExtractor
 import com.example.data.model.StreamServer
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.player.MediaCodecHardwareDecoder
 import com.example.player.MediaCodecHardwareHelper
+import com.example.player.SmartSecureHlsFastStartEngine
 import com.example.player.StreamAudioCaptureProcessor
 import com.example.data.subtitles.RemoteSubtitleTrack
 import com.example.data.subtitles.SpokenAnchor
@@ -697,6 +699,8 @@ fun PlayerScreen(
     val backgroundWebViewBlanked = remember { BooleanArray(1) }
     val deviceHardwareCodecs = remember { MediaCodecHardwareHelper.queryDeviceHardwareCodecs() }
     val mediaCodecDecoder = remember { MediaCodecHardwareDecoder() }
+    val sshfeEngine = remember { SmartSecureHlsFastStartEngine() }
+    val sshfeTelemetry by sshfeEngine.telemetry.collectAsStateWithLifecycle()
     val audioCaptureProcessor = remember { StreamAudioCaptureProcessor() }
     var pendingModeSwitchPosMs by remember { mutableLongStateOf(0L) }
     var pendingSeekTargetMs by remember { mutableStateOf<Long?>(null) }
@@ -719,6 +723,11 @@ fun PlayerScreen(
             .followRedirects(true)
             .followSslRedirects(true)
             .connectionPool(ConnectionPool(12, 5, TimeUnit.MINUTES))
+            .build()
+    }
+    val sshfeOkHttpClient = remember(sharedOkHttpClient, sshfeEngine) {
+        sharedOkHttpClient.newBuilder()
+            .addInterceptor(sshfeEngine.createInterceptor())
             .build()
     }
 
@@ -957,6 +966,7 @@ fun PlayerScreen(
         streamForceHls = emptySet()
         streamForceSoftwareDecoder = emptySet()
         sessionCookieJar.clear()
+        sshfeEngine.reset()
         serverReloadRetryDone = false
         directStreamRetryDone = false
         mainFrameFatalErrorCode = 0
@@ -1530,19 +1540,23 @@ fun PlayerScreen(
             // Release previous player and build fresh ExoPlayer reusing shared OkHttp connection pool
             exoPlayerInstance?.release()
 
+            if (!SmartSecureHlsFastStartEngine.isSafeStreamUrl(stream.streamUrl)) {
+                tryNextCandidateOrFailover(
+                    failedUrl = stream.streamUrl,
+                    confirmBannerPrefix = "🛡️ تم حظر رابط غير آمن بواسطة SSHFE — انتقال إلى:"
+                )
+                return@LaunchedEffect
+            }
+
             val headerFallbackLevel = streamHeaderFallbackLevel[stream.streamUrl] ?: 0
             val cookieHeader = if (headerFallbackLevel == 0) {
                 runCatching {
                     val cm = CookieManager.getInstance()
-                    val refererHost = runCatching { Uri.parse(stream.referer).host?.lowercase() }.getOrNull()
-                    val streamHost = runCatching { Uri.parse(stream.streamUrl).host?.lowercase() }.getOrNull()
-                    val cookieSources = if (!streamHost.isNullOrBlank() && streamHost == refererHost) {
-                        listOf(stream.streamUrl, stream.referer)
-                    } else {
-                        listOf(stream.streamUrl)
-                    }
+                    val cookieSources = SmartSecureHlsFastStartEngine.selectCookieSourceUrls(
+                        streamUrl = stream.streamUrl,
+                        refererUrl = stream.referer
+                    )
                     cookieSources
-                        .distinct()
                         .mapNotNull { url -> cm.getCookie(url)?.trim()?.takeIf { it.isNotBlank() } }
                         .flatMap { it.split(';').map(String::trim) }
                         .filter { it.contains('=') }
@@ -1554,13 +1568,20 @@ fun PlayerScreen(
                 null
             }
 
-            val headers = NativeStreamSniffer.buildRequestHeaders(
-                stream = stream,
-                headerFallbackLevel = headerFallbackLevel,
-                cookieHeader = cookieHeader,
-                fallbackChromeUa = STANDARD_CHROME_UA
+            val headers = SmartSecureHlsFastStartEngine.sanitizeHeaders(
+                NativeStreamSniffer.buildRequestHeaders(
+                    stream = stream,
+                    headerFallbackLevel = headerFallbackLevel,
+                    cookieHeader = cookieHeader,
+                    fallbackChromeUa = STANDARD_CHROME_UA
+                )
             )
-            val dataSourceFactory = OkHttpDataSource.Factory(sharedOkHttpClient)
+            sshfeEngine.bindClient(
+                client = sharedOkHttpClient,
+                streamUrl = stream.streamUrl,
+                headersProvider = { headers }
+            )
+            val dataSourceFactory = OkHttpDataSource.Factory(sshfeOkHttpClient)
                 .setDefaultRequestProperties(headers)
             val extractorsFactory = DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
@@ -1626,21 +1647,28 @@ fun PlayerScreen(
                 )
             }
 
-            // RAM-aware LoadControl with deeper steady-state cushion to eliminate micro-stutters
+            // SSHFE RAM-aware + TTFB-adaptive FastStart LoadControl:
+            // Starts playback rapidly (1.1s–2.0s) while keeping a deep 1080p/2K steady-state cushion.
             val activityManager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val isLowRamDevice = activityManager?.isLowRamDevice == true ||
                 (activityManager?.memoryClass ?: 256) <= 128
+            val disableChunklessForItem = stream.streamUrl in streamDisableChunklessHls
+            val fastStartPlan = sshfeEngine.buildFastStartPlan(
+                streamUrl = stream.streamUrl,
+                isLowRamDevice = isLowRamDevice,
+                disableChunklessHls = disableChunklessForItem
+            )
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    /* minBufferMs = */ if (isLowRamDevice) 20_000 else 45_000,
-                    /* maxBufferMs = */ if (isLowRamDevice) 40_000 else 90_000,
-                    /* bufferForPlaybackMs = */ if (isLowRamDevice) 2_000 else 2_000,
-                    /* bufferForPlaybackAfterRebufferMs = */ if (isLowRamDevice) 4_000 else 4_500
+                    /* minBufferMs = */ fastStartPlan.minBufferMs,
+                    /* maxBufferMs = */ fastStartPlan.maxBufferMs,
+                    /* bufferForPlaybackMs = */ fastStartPlan.bufferForPlaybackMs,
+                    /* bufferForPlaybackAfterRebufferMs = */ fastStartPlan.bufferForPlaybackAfterRebufferMs
                 )
-                .setTargetBufferBytes(if (isLowRamDevice) 48 * 1024 * 1024 else 96 * 1024 * 1024)
+                .setTargetBufferBytes(fastStartPlan.targetBufferBytes)
                 .setPrioritizeTimeOverSizeThresholds(true)
                 .setBackBuffer(
-                    if (isLowRamDevice) 10_000 else 20_000,
+                    fastStartPlan.backBufferMs,
                     /* retainBackBufferFromKeyframe = */ true
                 )
                 .build()
@@ -1728,7 +1756,6 @@ fun PlayerScreen(
 
             val disableForcedMimeForItem = stream.streamUrl in streamDisableForcedMime
             val forceHlsForItem = stream.streamUrl in streamForceHls
-            val disableChunklessForItem = stream.streamUrl in streamDisableChunklessHls
             val effectiveMimeForItem = when {
                 forceHlsForItem -> MimeTypes.APPLICATION_M3U8
                 disableForcedMimeForItem -> null
@@ -2306,7 +2333,7 @@ fun PlayerScreen(
             val mediaSource = when {
                 effectiveMimeForItem == MimeTypes.APPLICATION_M3U8 ->
                     HlsMediaSource.Factory(dataSourceFactory)
-                        .setAllowChunklessPreparation(!disableChunklessForItem)
+                        .setAllowChunklessPreparation(fastStartPlan.allowChunklessPreparation)
                         .setLoadErrorHandlingPolicy(loadErrorPolicy)
                         .createMediaSource(mediaItem)
                 effectiveMimeForItem == MimeTypes.VIDEO_MP4 ||
@@ -5254,6 +5281,20 @@ fun PlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = "محرك SSHFE: ${sshfeTelemetry.statusLabelAr} • ${sshfeTelemetry.networkTier.labelAr}",
+                            color = CinemaGold,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        if (sshfeTelemetry.active) {
+                            Text(
+                                text = "تفاصيل SSHFE: ${sshfeTelemetry.manifestTypeLabel} • ${sshfeTelemetry.encryptionLabel} • تمهيد مسبق: ${sshfeTelemetry.prewarmedCount}" +
+                                    if (sshfeTelemetry.blockedUnsafeRequests > 0) " • محظور: ${sshfeTelemetry.blockedUnsafeRequests}" else "",
+                                color = TextGray,
+                                fontSize = 11.sp
+                            )
+                        }
                         val decoderStatus = mediaCodecDecoder.snapshot()
                         Text(
                             text = "محرك فك الترميز: ${hwAccelMode.labelAr}",
@@ -5403,6 +5444,7 @@ fun PlayerScreen(
             }
             webViewInstance = null
             runCatching {
+                sshfeEngine.reset()
                 sharedOkHttpClient.connectionPool.evictAll()
             }
         }
