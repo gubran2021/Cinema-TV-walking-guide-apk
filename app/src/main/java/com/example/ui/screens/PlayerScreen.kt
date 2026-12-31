@@ -993,6 +993,15 @@ fun PlayerScreen(
         }
         if (preferBuiltInPlayer && captured.streamUrl !in failedStreamUrlsForServer) {
             val latest = sniffedStream
+            val isNewMainMaster = NativeStreamSniffer.isMainMasterM3u8(captured.streamUrl) &&
+                (latest == null || !NativeStreamSniffer.isMainMasterM3u8(latest.streamUrl) || latest.streamUrl != captured.streamUrl)
+
+            if (isNewMainMaster) {
+                nativePlaybackStarted = false
+                sniffedStream = upgradedStream ?: captured
+                return
+            }
+
             // Upgrade the active sniffed URL in place if real request headers arrived before playback started
             if (upgradedStream != null && latest?.streamUrl == upgradedStream.streamUrl && !nativePlaybackStarted) {
                 sniffedStream = upgradedStream
@@ -1004,8 +1013,7 @@ fun PlayerScreen(
             val isMasterUpgrade = latest != null &&
                 NativeStreamSniffer.isMasterM3u8(captured.streamUrl) &&
                 !NativeStreamSniffer.isMasterM3u8(latest.streamUrl)
-            val canUpgradeToMaster = (isMainMasterUpgrade || isMasterUpgrade) &&
-                (!nativePlaybackStarted || playbackPosMs < 10_000L)
+            val canUpgradeToMaster = (isMainMasterUpgrade || isMasterUpgrade)
             if (latest == null ||
                 canUpgradeToMaster ||
                 (!nativePlaybackStarted && !isUsingNativePlayer &&
