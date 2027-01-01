@@ -665,15 +665,20 @@ fun CinemaApp() {
                             activeServerIndex = serverIdx,
                             isResolving = true,
                             resolution = null,
-                            failedDirectUrls = emptySet()
+                            failedDirectUrls = emptySet(),
+                            failedDirectServerIds = emptySet()
                         )
                         resolveNonce++
                     }
                 },
                 onStreamIntercepted = { directResolution ->
                     val current = playerSession ?: return@PlayerScreen
+                    val activeServerId = current.activeServer?.id.orEmpty()
+                    val baseUrl = ServerStreamResolver.stripQueryParams(directResolution.streamUrl)
                     if (current.resolution is com.example.data.model.StreamResolution.WebEmbed &&
-                        directResolution.streamUrl !in current.failedDirectUrls
+                        activeServerId !in current.failedDirectServerIds &&
+                        directResolution.streamUrl !in current.failedDirectUrls &&
+                        baseUrl !in current.failedDirectUrls
                     ) {
                         playerSession = current.copy(
                             isResolving = false,
@@ -684,15 +689,22 @@ fun CinemaApp() {
                 onFallbackToWeb = { failedUrl ->
                     val current = playerSession ?: return@PlayerScreen
                     val updatedFailed = if (!failedUrl.isNullOrBlank()) {
-                        current.failedDirectUrls + failedUrl
+                        current.failedDirectUrls + failedUrl + ServerStreamResolver.stripQueryParams(failedUrl)
                     } else {
                         current.failedDirectUrls
+                    }
+                    val activeServerId = current.activeServer?.id
+                    val updatedFailedServers = if (!activeServerId.isNullOrBlank()) {
+                        current.failedDirectServerIds + activeServerId
+                    } else {
+                        current.failedDirectServerIds
                     }
                     val webFallback = ServerStreamResolver.buildFallbackWebResolution(current)
                     playerSession = current.copy(
                         isResolving = false,
                         resolution = webFallback,
-                        failedDirectUrls = updatedFailed
+                        failedDirectUrls = updatedFailed,
+                        failedDirectServerIds = updatedFailedServers
                     )
                 },
                 onNextEpisode = {
@@ -708,7 +720,8 @@ fun CinemaApp() {
                         resumePositionMs = nextResume,
                         isResolving = true,
                         resolution = null,
-                        failedDirectUrls = emptySet()
+                        failedDirectUrls = emptySet(),
+                        failedDirectServerIds = emptySet()
                     )
                     resolveNonce++
                     true
@@ -730,6 +743,9 @@ fun CinemaApp() {
                             emitUiUpdate = false
                         )
                     }
+                },
+                onResolveImdbId = { tmdbId, isTv ->
+                    repository.getImdbId(tmdbId, isTv)
                 }
             )
         }

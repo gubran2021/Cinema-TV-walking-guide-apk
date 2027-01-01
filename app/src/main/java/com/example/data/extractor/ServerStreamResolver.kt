@@ -14,11 +14,17 @@ object ServerStreamResolver {
     const val USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
-    private val BLOCKED_AD_DOMAINS = listOf(
-        "doubleclick", "googlesyndication", "googleadservices", "adservice",
-        "popads", "popcash", "propellerads", "histats", "analytics",
-        "yandex", "facebook.com/tr", "mc.yandex", "vast", "vmap", "adserver",
-        "adsterra", "onclickalgo", "monetag", "exoclick", "juicyads"
+    private val BLOCKED_AD_HOSTS = listOf(
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com",
+        "adservice.google.com", "popads.net", "popcash.net", "propellerads.com",
+        "histats.com", "mc.yandex.ru", "adserver.", "adsterra.com",
+        "onclickalgo.com", "monetag.com", "exoclick.com", "juicyads.com",
+        "effectivegatecpm.com", "highperformanceformat.com", "profitabledisplaynetwork.com"
+    )
+
+    private val SPA_EMBED_SERVERS = setOf(
+        "vidly", "vidqueen", "cinezo", "vidy", "vidup",
+        "vidfast", "vidrock_net", "vidrock_to", "movenerds", "vidlink"
     )
 
     val httpClient: OkHttpClient by lazy {
@@ -47,11 +53,90 @@ object ServerStreamResolver {
 
     fun isBlockedAdUrl(url: String): Boolean {
         val lower = url.lowercase()
-        return BLOCKED_AD_DOMAINS.any { lower.contains(it) }
+        val host = runCatching { URI(url.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (host.isNotEmpty()) {
+            if (BLOCKED_AD_HOSTS.any { blocked ->
+                    val b = blocked.trimEnd('.')
+                    if (blocked.endsWith(".")) host.startsWith(blocked) || host.contains(".$blocked")
+                    else host == b || host.endsWith(".$b")
+                }
+            ) {
+                return true
+            }
+        }
+        val path = lower.substringBefore('?').substringBefore('#')
+        return path.contains("/vast/") ||
+            path.endsWith("/vast.xml") ||
+            path.contains("/vmap/") ||
+            path.endsWith("/vmap.xml") ||
+            lower.contains("facebook.com/tr")
+    }
+
+    fun stripQueryParams(url: String): String {
+        return url.trim().substringBefore('?').substringBefore('#')
     }
 
     fun cleanRefererFor(url: String): String {
         return NativeStreamSniffer.extractOrigin(url)?.let { "$it/" } ?: url
+    }
+
+    fun requiresIframeWrapper(serverId: String, embedUrl: String): Boolean {
+        if (serverId == "vidly" || serverId == "vidy") return true
+        val host = runCatching { URI(embedUrl.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+        return host == "vidly.pro" || host.endsWith(".vidly.pro") ||
+            host == "vidy.st" || host.endsWith(".vidy.st")
+    }
+
+    fun iframeWrapperBaseUrl(embedUrl: String): String {
+        return cleanRefererFor(embedUrl).ifBlank { "https://localhost/" }
+    }
+
+    fun buildIframeWrapperHtml(embedUrl: String): String {
+        if (!isSafeHttpUrl(embedUrl)) return ""
+        val escapedUrl = embedUrl.trim()
+            .replace("&", "&amp;")
+            .replace("\"", "&quot;")
+            .replace("'", "&#39;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+        return """
+            <!DOCTYPE html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+              <style>
+                html, body {
+                  margin: 0;
+                  padding: 0;
+                  width: 100%;
+                  height: 100%;
+                  background: #000000;
+                  overflow: hidden;
+                }
+                iframe {
+                  display: block;
+                  width: 100%;
+                  height: 100%;
+                  border: 0;
+                  margin: 0;
+                  padding: 0;
+                  background: #000000;
+                }
+              </style>
+            </head>
+            <body>
+              <iframe
+                src="$escapedUrl"
+                width="100%"
+                height="100%"
+                frameborder="0"
+                allowfullscreen
+                allow="autoplay; encrypted-media; picture-in-picture"
+              ></iframe>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     suspend fun resolve(session: PlayerSession): StreamResolution = withContext(Dispatchers.IO) {
@@ -134,8 +219,9 @@ object ServerStreamResolver {
             }
         }
 
-        // Vidly Pro and modern SPA servers load streams dynamically inside WebView
-        if (server.id != "vidly" && server.id != "vidqueen" && server.id != "cinezo") {
+        // Skip slow HTML scraping for SPA embed players (including Vidly Pro & Vidy Server)
+        // so they open immediately in WebEmbed and intercept real authenticated stream URLs.
+        if (server.id !in SPA_EMBED_SERVERS) {
             val sniffed = StreamExtractor.sniffDirectStream(embedUrl)
             if (sniffed != null &&
                 isSafeHttpUrl(sniffed) &&
@@ -195,11 +281,14 @@ object ServerStreamResolver {
         serverName: String,
         serverId: String,
         userAgent: String,
-        failedDirectUrls: Set<String>
+        failedDirectUrls: Set<String>,
+        failedDirectServerIds: Set<String> = emptySet()
     ): StreamResolution.DirectStream? {
+        if (serverId.isNotBlank() && serverId in failedDirectServerIds) return null
         val normalized = NativeStreamSniffer.normalizeStreamUrl(rawUrl)
         if (!isSafeHttpUrl(normalized)) return null
-        if (normalized in failedDirectUrls) return null
+        val baseNormalized = stripQueryParams(normalized)
+        if (normalized in failedDirectUrls || baseNormalized in failedDirectUrls) return null
         if (!NativeStreamSniffer.isDirectMediaUrl(normalized)) return null
         if (NativeStreamSniffer.isAudioOnlyUrl(normalized) ||
             NativeStreamSniffer.isSubtitlePlaylistUrl(normalized)
@@ -212,10 +301,10 @@ object ServerStreamResolver {
         val isLowQualityVariant = Regex("""\b(240|360|480)p?\.m3u8""").containsMatchIn(lower)
         if (isChunklist || isLowQualityVariant) return null
 
-        // For Vidly Pro, prefer master playlist (main/master.m3u8) over variant playlists
+        // For Vidly Pro, only intercept main/master.m3u8 or master.m3u8 so secondary playlists
+        // never prematurely tear down the WebView before the real master stream loads.
         if (serverId == "vidly" && !NativeStreamSniffer.isMainMasterM3u8(normalized)) {
-            val isExplicitHls = lower.contains("master.m3u8") || lower.contains(".m3u8")
-            if (!isExplicitHls) return null
+            if (!lower.contains("master.m3u8")) return null
         }
 
         val sniffed = NativeStreamSniffer.buildSniffedStream(

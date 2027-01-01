@@ -36,7 +36,8 @@ data class StreamServer(
                 name = "Vidly Pro (سيرفر 1)",
                 description = "سيرفر احترافي سريع يدعم الأفلام والمسلسلات والأنمي",
                 movieUrlPattern = "https://vidly.pro/movie/{id}",
-                tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}"
+                tvUrlPattern = "https://vidly.pro/tv/{id}/{s}/{e}",
+                animeUrlPattern = "https://vidly.pro/anime/mal/{id}/{e}/sub"
             ),
             StreamServer(
                 id = "vidqueen",
@@ -71,8 +72,8 @@ data class StreamServer(
                 id = "vidy",
                 name = "Vidy Server (سيرفر 6)",
                 description = "مشغل حديث وخفيف يدعم الأفلام والمسلسلات والأنمي",
-                movieUrlPattern = "https://www.vidy.st/movie/{id}",
-                tvUrlPattern = "https://www.vidy.st/tv/{id}/{s}/{e}"
+                movieUrlPattern = "https://vidy.st/movie/{id}?autoplay=true",
+                tvUrlPattern = "https://vidy.st/tv/{id}/{s}/{e}?autoplay=true"
             ),
             StreamServer(
                 id = "vidzee",

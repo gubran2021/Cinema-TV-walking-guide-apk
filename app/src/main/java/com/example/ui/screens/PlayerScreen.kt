@@ -10,11 +10,13 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import java.io.ByteArrayInputStream
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -36,12 +38,15 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
@@ -52,6 +57,7 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -103,6 +109,13 @@ import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.ServerStreamResolver
 import com.example.data.model.PlayerSession
 import com.example.data.model.StreamResolution
+import com.example.data.subtitle.OnlineSubtitleService
+import com.example.data.subtitle.OnlineSubtitleTrack
+import com.example.data.subtitle.SubtitleCue
+import com.example.data.subtitle.SubtitleStylePrefs
+import com.example.data.subtitle.SubtitleStyleStorage
+import com.example.ui.components.OnlineSubtitlesModal
+import com.example.ui.components.SubtitleOverlayView
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.CinemaCardBorder
 import com.example.ui.theme.CinemaDark
@@ -128,9 +141,100 @@ fun PlayerScreen(
     onFallbackToWeb: (failedStreamUrl: String?) -> Unit,
     onNextEpisode: () -> Boolean,
     onSaveProgress: (Long, Long) -> Unit,
+    onResolveImdbId: (suspend (tmdbId: Int, isTv: Boolean) -> String?)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var subtitleStyle by remember { mutableStateOf(SubtitleStyleStorage.load(context)) }
+    var subtitleTracks by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf<List<OnlineSubtitleTrack>>(emptyList())
+    }
+    var selectedSubtitleTrack by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf<OnlineSubtitleTrack?>(null)
+    }
+    var activeSubtitleCues by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf<List<SubtitleCue>>(emptyList())
+    }
+    var isLoadingSubtitles by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf(false)
+    }
+    var subtitleStatusMessage by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf<String?>(null)
+    }
+    var showSubtitlesModal by remember { mutableStateOf(false) }
+    var subtitleRefreshNonce by remember { mutableIntStateOf(0) }
+
+    fun updateSubtitleStyle(next: SubtitleStylePrefs) {
+        subtitleStyle = next
+        SubtitleStyleStorage.save(context, next)
+    }
+
+    fun selectAndLoadTrack(track: OnlineSubtitleTrack?) {
+        selectedSubtitleTrack = track
+        if (track == null) {
+            activeSubtitleCues = emptyList()
+            return
+        }
+        scope.launch {
+            isLoadingSubtitles = true
+            val cues = OnlineSubtitleService.downloadAndParse(track)
+            if (selectedSubtitleTrack?.url == track.url) {
+                activeSubtitleCues = cues
+                if (cues.isEmpty()) {
+                    subtitleStatusMessage = "تعذّر تحميل ملف الترجمة المحدد."
+                }
+            }
+            isLoadingSubtitles = false
+        }
+    }
+
+    LaunchedEffect(
+        session?.tmdbId,
+        session?.isTv,
+        session?.season,
+        session?.episode,
+        subtitleRefreshNonce
+    ) {
+        val current = session ?: return@LaunchedEffect
+        val resolver = onResolveImdbId ?: return@LaunchedEffect
+        if (current.tmdbId <= 0) {
+            subtitleStatusMessage = "لا تتوفر ترجمة أون لاين للروابط المخصصة."
+            return@LaunchedEffect
+        }
+        isLoadingSubtitles = true
+        subtitleStatusMessage = null
+        val imdbId = runCatching { resolver(current.tmdbId, current.isTv) }.getOrNull()
+        if (imdbId.isNullOrBlank()) {
+            subtitleTracks = emptyList()
+            subtitleStatusMessage = "لم يتم العثور على معرّف IMDb لهذا العمل."
+            isLoadingSubtitles = false
+            return@LaunchedEffect
+        }
+        val fetched = OnlineSubtitleService.fetchTracks(
+            imdbId = imdbId,
+            isTv = current.isTv,
+            season = current.season,
+            episode = current.episode
+        )
+        subtitleTracks = fetched
+        if (fetched.isEmpty()) {
+            subtitleStatusMessage = "لا توجد ترجمات متاحة لهذا العمل حالياً."
+            isLoadingSubtitles = false
+            return@LaunchedEffect
+        }
+        // Auto-load the first Arabic track (or top track) when subtitles are enabled
+        if (subtitleStyle.enabled && selectedSubtitleTrack == null) {
+            val preferred = fetched.firstOrNull { it.isArabic } ?: fetched.first()
+            selectedSubtitleTrack = preferred
+            val cues = OnlineSubtitleService.downloadAndParse(preferred)
+            if (selectedSubtitleTrack?.url == preferred.url) {
+                activeSubtitleCues = cues
+            }
+        }
+        isLoadingSubtitles = false
+    }
 
     DisposableEffect(Unit) {
         val window = (context as? Activity)?.window
@@ -141,7 +245,11 @@ fun PlayerScreen(
     }
 
     BackHandler {
-        onBack()
+        if (showSubtitlesModal) {
+            showSubtitlesModal = false
+        } else {
+            onBack()
+        }
     }
 
     if (session == null || session.isResolving || session.resolution == null) {
@@ -192,6 +300,9 @@ fun PlayerScreen(
                 session = session,
                 resolution = resolution,
                 autoPlayNext = autoPlayNext,
+                subtitleCues = activeSubtitleCues,
+                subtitleStyle = subtitleStyle,
+                onOpenSubtitles = { showSubtitlesModal = true },
                 onBack = onBack,
                 onSwitchServer = onSwitchServer,
                 onFallbackToWeb = { onFallbackToWeb(resolution.streamUrl) },
@@ -205,6 +316,9 @@ fun PlayerScreen(
             WebEmbedPlayerView(
                 session = session,
                 resolution = resolution,
+                subtitleCues = activeSubtitleCues,
+                subtitleStyle = subtitleStyle,
+                onOpenSubtitles = { showSubtitlesModal = true },
                 onBack = onBack,
                 onSwitchServer = onSwitchServer,
                 onStreamIntercepted = onStreamIntercepted,
@@ -213,6 +327,20 @@ fun PlayerScreen(
                 modifier = modifier
             )
         }
+    }
+
+    if (showSubtitlesModal) {
+        OnlineSubtitlesModal(
+            tracks = subtitleTracks,
+            selectedTrack = selectedSubtitleTrack,
+            isLoading = isLoadingSubtitles,
+            statusMessage = subtitleStatusMessage,
+            style = subtitleStyle,
+            onSelectTrack = { selectAndLoadTrack(it) },
+            onRefresh = { subtitleRefreshNonce++ },
+            onStyleChange = { updateSubtitleStyle(it) },
+            onDismiss = { showSubtitlesModal = false }
+        )
     }
 }
 
@@ -223,6 +351,9 @@ private fun NativeExoPlayerView(
     session: PlayerSession,
     resolution: StreamResolution.DirectStream,
     autoPlayNext: Boolean,
+    subtitleCues: List<SubtitleCue>,
+    subtitleStyle: SubtitleStylePrefs,
+    onOpenSubtitles: () -> Unit,
     onBack: () -> Unit,
     onSwitchServer: (Int) -> Unit,
     onFallbackToWeb: () -> Unit,
@@ -384,13 +515,15 @@ private fun NativeExoPlayerView(
     }
 
     LaunchedEffect(exoPlayer) {
+        var tick = 0
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
-            if (exoPlayer.isPlaying && currentPosMs > 5_000L) {
+            if (tick % 2 == 0 && exoPlayer.isPlaying && currentPosMs > 5_000L) {
                 onSaveProgress(currentPosMs, durationMs)
             }
-            delay(500)
+            tick++
+            delay(250)
         }
     }
 
@@ -514,6 +647,16 @@ private fun NativeExoPlayerView(
             )
         }
 
+        val activeNativeCue = if (subtitleStyle.enabled) {
+            OnlineSubtitleService.findActiveCue(subtitleCues, currentPosMs, subtitleStyle.offsetMs)
+        } else null
+        SubtitleOverlayView(
+            text = activeNativeCue?.text,
+            style = subtitleStyle,
+            controlsVisible = showControls,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+
         AnimatedVisibility(
             visible = seekFeedbackText != null,
             enter = fadeIn(),
@@ -601,6 +744,15 @@ private fun NativeExoPlayerView(
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         PlayerPillButton(
+                            text = "الترجمة",
+                            icon = Icons.Filled.Subtitles,
+                            onClick = {
+                                showControls = false
+                                onOpenSubtitles()
+                            },
+                            modifier = Modifier.testTag("player_subtitles_button")
+                        )
+                        PlayerPillButton(
                             text = "وضع الويب",
                             icon = Icons.Filled.Language,
                             onClick = onFallbackToWeb,
@@ -640,7 +792,10 @@ private fun NativeExoPlayerView(
                         )
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .heightIn(max = 260.dp)
+                                .verticalScroll(rememberScrollState())
                         ) {
                             session.servers.forEachIndexed { idx, srv ->
                                 ServerChip(
@@ -945,6 +1100,9 @@ private fun ServerChip(
 private fun WebEmbedPlayerView(
     session: PlayerSession,
     resolution: StreamResolution.WebEmbed,
+    subtitleCues: List<SubtitleCue>,
+    subtitleStyle: SubtitleStylePrefs,
+    onOpenSubtitles: () -> Unit,
     onBack: () -> Unit,
     onSwitchServer: (Int) -> Unit,
     onStreamIntercepted: (StreamResolution.DirectStream) -> Unit,
@@ -955,8 +1113,14 @@ private fun WebEmbedPlayerView(
     val scope = rememberCoroutineScope()
     var showControls by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
+    var webCurrentPosMs by remember(resolution.embedUrl) { mutableLongStateOf(0L) }
     var isWebLoading by remember(resolution.embedUrl) { mutableStateOf(true) }
-    var hasInterceptedStream by remember(resolution.embedUrl, session.failedDirectUrls) { mutableStateOf(false) }
+    var webErrorMessage by remember(resolution.embedUrl) { mutableStateOf<String?>(null) }
+    var hasInterceptedStream by remember(
+        resolution.embedUrl,
+        session.failedDirectUrls,
+        session.failedDirectServerIds
+    ) { mutableStateOf(false) }
     var loadedEmbedUrl by remember { mutableStateOf<String?>(null) }
     var isWebPlaying by remember { mutableStateOf(true) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
@@ -987,6 +1151,24 @@ private fun WebEmbedPlayerView(
         }
     }
 
+    fun loadResolutionInWebView(webView: WebView, target: StreamResolution.WebEmbed) {
+        if (!ServerStreamResolver.isSafeHttpUrl(target.embedUrl)) return
+        if (ServerStreamResolver.requiresIframeWrapper(target.serverId, target.embedUrl)) {
+            val html = ServerStreamResolver.buildIframeWrapperHtml(target.embedUrl)
+            if (html.isNotBlank()) {
+                webView.loadDataWithBaseURL(
+                    ServerStreamResolver.iframeWrapperBaseUrl(target.embedUrl),
+                    html,
+                    "text/html",
+                    "UTF-8",
+                    null
+                )
+                return
+            }
+        }
+        webView.loadUrl(target.embedUrl)
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             hideJob?.cancel()
@@ -1001,9 +1183,12 @@ private fun WebEmbedPlayerView(
         }
     }
 
-    LaunchedEffect(webViewRef, resolution.embedUrl, session.resumePositionMs) {
+    val hasActiveWebSubtitles = subtitleStyle.enabled && subtitleCues.isNotEmpty()
+    LaunchedEffect(webViewRef, resolution.embedUrl, session.resumePositionMs, hasActiveWebSubtitles) {
+        var tick = 0
         while (true) {
-            delay(3000)
+            delay(if (hasActiveWebSubtitles) 500 else 3000)
+            tick++
             val wv = webViewRef ?: continue
             val resumeSec = if (!didApplyInitialResume && session.resumePositionMs > 5_000L) {
                 session.resumePositionMs / 1000.0
@@ -1024,7 +1209,7 @@ private fun WebEmbedPlayerView(
                             p.seek($resumeSec);
                             return 'SEEKED|' + Math.round($resumeSec * 1000) + '|' + Math.round(dur * 1000);
                           }
-                          if (pos > 2) {
+                          if (pos > 0.2) {
                             return Math.round(pos * 1000) + '|' + Math.round(dur * 1000);
                           }
                         }
@@ -1038,7 +1223,7 @@ private fun WebEmbedPlayerView(
                           v.currentTime = $resumeSec;
                           return 'SEEKED|' + Math.round($resumeSec * 1000) + '|' + Math.round(vDur * 1000);
                         }
-                        if (v.currentTime > 2) {
+                        if (v.currentTime > 0.2) {
                           return Math.round(v.currentTime * 1000) + '|' + Math.round(vDur * 1000);
                         }
                       }
@@ -1068,12 +1253,16 @@ private fun WebEmbedPlayerView(
                     val parts = cleaned.removePrefix("SEEKED|").split("|")
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
                     val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
+                    if (pos > 0L) webCurrentPosMs = pos
                     if (pos > 1_000L) onSaveProgress(pos, dur)
                 } else if (cleaned.contains("|")) {
                     val parts = cleaned.split("|")
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
                     val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
-                    if (pos > 1_000L) onSaveProgress(pos, dur)
+                    if (pos > 0L) webCurrentPosMs = pos
+                    if (pos > 1_000L && (!hasActiveWebSubtitles || tick % 6 == 0)) {
+                        onSaveProgress(pos, dur)
+                    }
                 }
             }
         }
@@ -1263,7 +1452,7 @@ private fun WebEmbedPlayerView(
                         if (!document.getElementById(styleId)) {
                           var st = document.createElement('style');
                           st.id = styleId;
-                          st.textContent = 'html, body { background: #000000 !important; background-color: #000000 !important; margin: 0 !important; padding: 0 !important; overflow: hidden !important; } *, video, iframe { cursor: none !important; -webkit-tap-highlight-color: transparent !important; outline: none !important; }';
+                          st.textContent = 'html, body { background: #000000 !important; background-color: #000000 !important; margin: 0 !important; padding: 0 !important; width: 100% !important; height: 100% !important; } iframe, video { max-width: 100% !important; } *, video, iframe { cursor: none !important; -webkit-tap-highlight-color: transparent !important; outline: none !important; }';
                           (document.head || document.documentElement).appendChild(st);
                         }
                         if (document.documentElement) document.documentElement.style.backgroundColor = '#000000';
@@ -1275,6 +1464,7 @@ private fun WebEmbedPlayerView(
                 WebView(ctx).apply {
                     keepScreenOn = true
                     setBackgroundColor(android.graphics.Color.BLACK)
+                    setLayerType(View.LAYER_TYPE_HARDWARE, null)
                     isVerticalScrollBarEnabled = false
                     isHorizontalScrollBarEnabled = false
                     overScrollMode = View.OVER_SCROLL_NEVER
@@ -1291,12 +1481,19 @@ private fun WebEmbedPlayerView(
 
                     settings.javaScriptEnabled = true
                     settings.domStorageEnabled = true
-                    settings.databaseEnabled = true
+                    settings.loadWithOverviewMode = true
+                    settings.useWideViewPort = true
+                    settings.allowContentAccess = true
+                    settings.cacheMode = WebSettings.LOAD_DEFAULT
+                    settings.builtInZoomControls = false
+                    settings.displayZoomControls = false
                     settings.javaScriptCanOpenWindowsAutomatically = false
                     settings.setSupportMultipleWindows(false)
                     settings.mediaPlaybackRequiresUserGesture = false
                     settings.userAgentString = ServerStreamResolver.USER_AGENT
                     settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                    onResume()
+                    resumeTimers()
 
                     webChromeClient = object : WebChromeClient() {
                         override fun getDefaultVideoPoster(): Bitmap = darkPosterBitmap
@@ -1329,15 +1526,32 @@ private fun WebEmbedPlayerView(
                             return false
                         }
 
+                        override fun onReceivedError(
+                            view: WebView?,
+                            request: WebResourceRequest?,
+                            error: WebResourceError?
+                        ) {
+                            super.onReceivedError(view, request, error)
+                            if (request?.isForMainFrame == true) {
+                                isWebLoading = false
+                                webErrorMessage = "تعذّر تحميل السيرفر (${resolution.serverName})."
+                            }
+                        }
+
                         override fun shouldInterceptRequest(
                             view: WebView?,
                             request: WebResourceRequest?
                         ): WebResourceResponse? {
                             val reqUrl = request?.url?.toString().orEmpty()
                             if (ServerStreamResolver.isBlockedAdUrl(reqUrl)) {
-                                return WebResourceResponse("text/plain", "utf-8", null)
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    ByteArrayInputStream(ByteArray(0))
+                                )
                             }
                             if (!hasInterceptedStream &&
+                                resolution.serverId !in session.failedDirectServerIds &&
                                 NativeStreamSniffer.shouldSniffRequest(
                                     url = reqUrl,
                                     method = request?.method,
@@ -1355,7 +1569,8 @@ private fun WebEmbedPlayerView(
                                     serverName = resolution.serverName,
                                     serverId = resolution.serverId,
                                     userAgent = ServerStreamResolver.USER_AGENT,
-                                    failedDirectUrls = session.failedDirectUrls
+                                    failedDirectUrls = session.failedDirectUrls,
+                                    failedDirectServerIds = session.failedDirectServerIds
                                 )
                                 if (intercepted != null) {
                                     hasInterceptedStream = true
@@ -1370,10 +1585,10 @@ private fun WebEmbedPlayerView(
                             view?.evaluateJavascript(darkAndNoCursorCssJs, null)
                             val enforceAutoJs = """
                                 (function() {
-                                  function applyAuto() {
+                                  function applyInWin(w) {
                                     try {
-                                      if (typeof jwplayer === 'function') {
-                                        var p = jwplayer();
+                                      if (typeof w.jwplayer === 'function') {
+                                        var p = w.jwplayer();
                                         if (p && typeof p.getQualityLevels === 'function') {
                                           var levels = p.getQualityLevels() || [];
                                           var autoIdx = 0;
@@ -1392,25 +1607,32 @@ private fun WebEmbedPlayerView(
                                       }
                                     } catch(e) {}
                                     try {
-                                      var els = document.querySelectorAll('.hd_btn, .quality, button, li, a, span');
-                                      for (var j = 0; j < els.length; j++) {
-                                        var txt = (els[j].textContent || '').trim().toLowerCase();
-                                        if (txt === 'auto' || txt === 'تلقائي') {
-                                          if (!els[j].classList.contains('active')) {
-                                            els[j].click();
-                                          }
-                                          break;
-                                        }
+                                      var v = w.document.querySelector('video');
+                                      if (v && v.paused) {
+                                        var pr = v.play();
+                                        if (pr && typeof pr.catch === 'function') { pr.catch(function(){}); }
                                       }
                                     } catch(e) {}
                                     try {
-                                      var v = document.querySelector('video');
-                                      if (v && v.paused) { v.play(); }
+                                      var playBtn = w.document.querySelector('.jw-icon-display, .vjs-big-play-button, .plyr__control--overlaid, .play-btn, button[aria-label*="Play" i]');
+                                      if (playBtn) { playBtn.click(); }
+                                    } catch(e) {}
+                                  }
+                                  function applyAuto() {
+                                    applyInWin(window);
+                                    try {
+                                      var frames = document.querySelectorAll('iframe');
+                                      for (var i = 0; i < frames.length; i++) {
+                                        try {
+                                          if (frames[i].contentWindow) applyInWin(frames[i].contentWindow);
+                                        } catch(e) {}
+                                      }
                                     } catch(e) {}
                                   }
                                   applyAuto();
                                   setTimeout(applyAuto, 1000);
                                   setTimeout(applyAuto, 2500);
+                                  setTimeout(applyAuto, 4500);
                                 })();
                             """.trimIndent()
                             view?.evaluateJavascript(enforceAutoJs, null)
@@ -1422,26 +1644,19 @@ private fun WebEmbedPlayerView(
                     }
 
                     loadedEmbedUrl = resolution.embedUrl
-                    if (ServerStreamResolver.isSafeHttpUrl(resolution.embedUrl)) {
-                        loadUrl(
-                            resolution.embedUrl,
-                            if (resolution.referer.isNotBlank()) mapOf("Referer" to resolution.referer) else emptyMap()
-                        )
-                    }
+                    loadResolutionInWebView(this, resolution)
                     webViewRef = this
                 }
             },
             update = { webView ->
+                webView.onResume()
+                webView.resumeTimers()
                 if (loadedEmbedUrl != resolution.embedUrl) {
                     loadedEmbedUrl = resolution.embedUrl
                     isWebLoading = true
+                    webErrorMessage = null
                     hasInterceptedStream = false
-                    if (ServerStreamResolver.isSafeHttpUrl(resolution.embedUrl)) {
-                        webView.loadUrl(
-                            resolution.embedUrl,
-                            if (resolution.referer.isNotBlank()) mapOf("Referer" to resolution.referer) else emptyMap()
-                        )
-                    }
+                    loadResolutionInWebView(webView, resolution)
                 }
             },
             modifier = Modifier
@@ -1467,6 +1682,63 @@ private fun WebEmbedPlayerView(
                 )
             }
         }
+
+        if (webErrorMessage != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinemaBlack.copy(alpha = 0.94f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.padding(24.dp)
+                ) {
+                    Text(
+                        text = webErrorMessage.orEmpty(),
+                        color = TextWhite,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PlayerPillButton(
+                            text = "إعادة المحاولة",
+                            icon = Icons.Filled.PlayArrow,
+                            onClick = {
+                                webErrorMessage = null
+                                isWebLoading = true
+                                hasInterceptedStream = false
+                                webViewRef?.let { loadResolutionInWebView(it, resolution) }
+                            },
+                            modifier = Modifier.testTag("web_player_retry_button")
+                        )
+                        if (session.servers.size > 1) {
+                            PlayerPillButton(
+                                text = "تغيير السيرفر",
+                                icon = Icons.Filled.Dns,
+                                onClick = {
+                                    showControls = true
+                                    showServers = true
+                                    scheduleAutoHide()
+                                },
+                                modifier = Modifier.testTag("web_player_error_servers_button")
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val activeWebCue = if (subtitleStyle.enabled) {
+            OnlineSubtitleService.findActiveCue(subtitleCues, webCurrentPosMs, subtitleStyle.offsetMs)
+        } else null
+        SubtitleOverlayView(
+            text = activeWebCue?.text,
+            style = subtitleStyle,
+            controlsVisible = showControls,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
 
         AnimatedVisibility(
             visible = seekFeedbackText != null,
@@ -1541,6 +1813,15 @@ private fun WebEmbedPlayerView(
                         }
 
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            PlayerPillButton(
+                                text = "الترجمة",
+                                icon = Icons.Filled.Subtitles,
+                                onClick = {
+                                    showControls = false
+                                    onOpenSubtitles()
+                                },
+                                modifier = Modifier.testTag("web_player_subtitles_button")
+                            )
                             if (session.servers.size > 1) {
                                 PlayerPillButton(
                                     text = "السيرفرات",
@@ -1568,7 +1849,10 @@ private fun WebEmbedPlayerView(
                     if (showServers) {
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState())
                         ) {
                             session.servers.forEachIndexed { idx, srv ->
                                 ServerChip(

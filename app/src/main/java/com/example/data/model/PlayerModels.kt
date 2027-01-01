@@ -44,7 +44,8 @@ data class PlayerSession(
     val resumePositionMs: Long = 0L,
     val isResolving: Boolean = true,
     val resolution: StreamResolution? = null,
-    val failedDirectUrls: Set<String> = emptySet()
+    val failedDirectUrls: Set<String> = emptySet(),
+    val failedDirectServerIds: Set<String> = emptySet()
 ) {
     val activeServer: StreamServer?
         get() = servers.getOrNull(activeServerIndex)

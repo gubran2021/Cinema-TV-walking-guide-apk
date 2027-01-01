@@ -752,6 +752,207 @@ class ExampleUnitTest {
         assertEquals("https://vidly.pro", valid?.headers?.get("Origin"))
         assertEquals("cf=ok", valid?.headers?.get("Cookie"))
         assertEquals("application/x-mpegURL", valid?.mimeType)
+
+        // Legitimate URLs with substrings like "vast" or "analytics" in tokens/paths must NOT be blocked
+        assertFalse(resolver.isBlockedAdUrl("https://cdn.example.com/hls/master.m3u8?token=abc_vast_123"))
+        assertFalse(resolver.isBlockedAdUrl("https://vidy.st/api/analytics_state?id=550"))
+        assertTrue(resolver.isBlockedAdUrl("https://ads.example.com/vast/preroll.xml"))
+        assertTrue(resolver.isBlockedAdUrl("https://sub.popads.net/ad.js"))
+
+        // Tokenized URLs sharing the same base path as a failed URL must be rejected
+        val failedBase = resolver.stripQueryParams(failedUrl)
+        assertNull(
+            resolver.buildInterceptedDirectResolution(
+                rawUrl = "$failedBase?token=brand_new_token",
+                requestHeaders = null,
+                cookieHeader = null,
+                pageUrl = "https://vidly.pro/movie/12345",
+                serverName = "Vidly Pro",
+                serverId = "vidly",
+                userAgent = "Chrome-UA",
+                failedDirectUrls = setOf(failedBase)
+            )
+        )
+
+        // Once a server fails direct ExoPlayer playback, keep it in WebEmbed instead of looping
+        assertNull(
+            resolver.buildInterceptedDirectResolution(
+                rawUrl = "https://cdn.example.com/vidy/master.m3u8?t=1",
+                requestHeaders = null,
+                cookieHeader = null,
+                pageUrl = "https://vidy.st/movie/12345?autoplay=true",
+                serverName = "Vidy Server",
+                serverId = "vidy",
+                userAgent = "Chrome-UA",
+                failedDirectUrls = emptySet(),
+                failedDirectServerIds = setOf("vidy")
+            )
+        )
+
+        // Vidy Server uses official vidy.st embed URLs with autoplay=true
+        val vidy = com.example.data.model.StreamServer.findById("vidy")
+        assertEquals(
+            "https://vidy.st/movie/12345?autoplay=true",
+            vidy?.getStreamUrl(tmdbId = 12345, isTv = false)
+        )
+        assertEquals(
+            "https://vidy.st/tv/94605/2/5?autoplay=true",
+            vidy?.getStreamUrl(tmdbId = 94605, season = 2, episode = 5, isTv = true)
+        )
+    }
+
+    @Test
+    fun testIframeWrapperForVidlyAndVidy() {
+        val resolver = com.example.data.extractor.ServerStreamResolver
+        assertTrue(resolver.requiresIframeWrapper("vidly", "https://vidly.pro/movie/550"))
+        assertTrue(resolver.requiresIframeWrapper("vidy", "https://vidy.st/movie/550?autoplay=true"))
+        assertTrue(resolver.requiresIframeWrapper("custom", "https://vidly.pro/tv/1399/1/1"))
+        assertFalse(resolver.requiresIframeWrapper("vidzee", "https://vidzee.site/embed/movie/550"))
+
+        assertEquals("https://vidly.pro/", resolver.iframeWrapperBaseUrl("https://vidly.pro/movie/550"))
+        assertEquals("https://vidy.st/", resolver.iframeWrapperBaseUrl("https://vidy.st/movie/550?autoplay=true"))
+
+        val html = resolver.buildIframeWrapperHtml("https://vidly.pro/movie/550?a=1&b=2")
+        assertTrue(html.contains("<iframe"))
+        assertTrue(html.contains("src=\"https://vidly.pro/movie/550?a=1&amp;b=2\""))
+        assertTrue(html.contains("width=\"100%\""))
+        assertTrue(html.contains("height=\"100%\""))
+        assertTrue(html.contains("frameborder=\"0\""))
+        assertTrue(html.contains("allowfullscreen"))
+        assertTrue(html.contains("allow=\"autoplay; encrypted-media; picture-in-picture\""))
+
+        val vidly = com.example.data.model.StreamServer.findById("vidly")
+        assertEquals(
+            "https://vidly.pro/anime/mal/12345/2/sub",
+            vidly?.getStreamUrl(tmdbId = 12345, season = 1, episode = 2, isTv = true, isAnime = true)
+        )
+
+        val unsafe = resolver.buildIframeWrapperHtml("javascript:alert(1)")
+        assertEquals("", unsafe)
+    }
+
+    @Test
+    fun testOnlineSubtitleUrlBuilding() {
+        val service = com.example.data.subtitle.OnlineSubtitleService
+        assertEquals(
+            "https://opensubtitles-v3.strem.io/subtitles/movie/tt0137523.json",
+            service.buildOpenSubtitlesUrl("tt0137523", isTv = false)
+        )
+        assertEquals(
+            "https://opensubtitles-v3.strem.io/subtitles/series/tt0944947:2:5.json",
+            service.buildOpenSubtitlesUrl("  tt0944947  ", isTv = true, season = 2, episode = 5)
+        )
+        assertEquals(
+            "https://opensubtitles-v3.strem.io/subtitles/series/tt0944947:1:1.json",
+            service.buildOpenSubtitlesUrl("tt0944947", isTv = true, season = 0, episode = -1)
+        )
+        assertNull(service.buildOpenSubtitlesUrl("12345", isTv = false))
+        assertNull(service.buildOpenSubtitlesUrl("ttabc", isTv = false))
+        assertNull(service.buildOpenSubtitlesUrl("", isTv = true))
+    }
+
+    @Test
+    fun testOnlineSubtitleJsonParsingAndSorting() {
+        val service = com.example.data.subtitle.OnlineSubtitleService
+        val json = """
+            {
+              "subtitles": [
+                {
+                  "id": "fr1",
+                  "url": "https://subs.example.com/fr.srt",
+                  "lang": "fra",
+                  "label": "French BluRay"
+                },
+                {
+                  "id": "en1",
+                  "url": "https://subs.example.com/en.srt",
+                  "lang": "eng",
+                  "label": "English HI"
+                },
+                {
+                  "id": "ar1",
+                  "url": "https://subs.example.com/ar1.srt",
+                  "lang": "ara",
+                  "label": "Arabic Sync"
+                },
+                {
+                  "id": "ar_dup",
+                  "url": "https://subs.example.com/ar1.srt",
+                  "lang": "ar",
+                  "label": "Duplicate URL"
+                },
+                {
+                  "id": "unsafe",
+                  "url": "javascript:alert(1)",
+                  "lang": "ara"
+                },
+                {
+                  "id": "ar2",
+                  "url": "https://subs.example.com/ar2.srt",
+                  "lang": "ar-SA"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val tracks = service.parseOpenSubtitlesJson(json)
+        assertEquals(4, tracks.size)
+        assertTrue(tracks[0].isArabic)
+        assertTrue(tracks[1].isArabic)
+        assertEquals("العربية (1) • Arabic Sync", tracks[0].label)
+        assertEquals("العربية (2) • OpenSubtitles", tracks[1].label)
+        assertEquals("eng", tracks[2].language)
+        assertEquals("fra", tracks[3].language)
+    }
+
+    @Test
+    fun testSubtitleSrtAndVttParsingAndActiveCueLookup() {
+        val service = com.example.data.subtitle.OnlineSubtitleService
+        val srt = "\uFEFF" + """
+            1
+            00:00:01,500 --> 00:00:04,000
+            <i>مرحبا</i> {\an8}بكم
+            في &quot;السينما&quot;
+
+            2
+            00:00:05,000 --> 00:00:07,250
+            السطر الثاني &amp; الأخير
+        """.trimIndent()
+
+        val srtCues = service.parseSubtitleContent(srt)
+        assertEquals(2, srtCues.size)
+        assertEquals(1500L, srtCues[0].startMs)
+        assertEquals(4000L, srtCues[0].endMs)
+        assertEquals("مرحبا بكم\nفي \"السينما\"", srtCues[0].text)
+        assertEquals("السطر الثاني & الأخير", srtCues[1].text)
+
+        val vtt = """
+            WEBVTT
+
+            NOTE header comment
+
+            00:02.100 --> 00:04.500 align:start
+            <b>First VTT line</b>
+            Second line
+        """.trimIndent()
+
+        val vttCues = service.parseSubtitleContent(vtt)
+        assertEquals(1, vttCues.size)
+        assertEquals(2100L, vttCues[0].startMs)
+        assertEquals(4500L, vttCues[0].endMs)
+        assertEquals("First VTT line\nSecond line", vttCues[0].text)
+
+        // Binary search lookup with gaps and sync offset
+        assertEquals(srtCues[0], service.findActiveCue(srtCues, 2000L))
+        assertNull(service.findActiveCue(srtCues, 4500L))
+        assertEquals(srtCues[1], service.findActiveCue(srtCues, 6000L))
+        // Offset +1000ms delays subtitle display (at 2000ms targetMs is 1000ms -> null; at 3000ms targetMs is 2000ms -> cue 0)
+        assertNull(service.findActiveCue(srtCues, 2000L, offsetMs = 1000L))
+        assertEquals(srtCues[0], service.findActiveCue(srtCues, 3000L, offsetMs = 1000L))
+        // Offset -500ms advances subtitle display (at 4500ms targetMs is 5000ms -> cue 1)
+        assertEquals(srtCues[1], service.findActiveCue(srtCues, 4500L, offsetMs = -500L))
     }
 
 }
+
+
