@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.os.SystemClock
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
