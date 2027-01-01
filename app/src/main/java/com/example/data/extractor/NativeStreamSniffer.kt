@@ -1,9 +1,6 @@
 package com.example.data.extractor
 
 import android.net.Uri
-import androidx.annotation.OptIn
-import androidx.media3.common.MimeTypes
-import androidx.media3.common.util.UnstableApi
 
 data class SniffedStream(
     val streamUrl: String,
@@ -303,7 +300,12 @@ object NativeStreamSniffer {
         }.getOrNull()
     }
 
-    @OptIn(UnstableApi::class)
+    private const val MIME_APPLICATION_M3U8 = "application/x-mpegURL"
+    private const val MIME_APPLICATION_MPD = "application/dash+xml"
+    private const val MIME_VIDEO_MP4 = "video/mp4"
+    private const val MIME_VIDEO_WEBM = "video/webm"
+    private const val MIME_VIDEO_MATROSKA = "video/x-matroska"
+
     fun detectMimeType(url: String): String? {
         val lower = url.lowercase()
         val path = lower.substringBefore('?').substringBefore('#')
@@ -313,21 +315,21 @@ object NativeStreamSniffer {
                 path.endsWith("/hls.txt") || lower.contains("/hls.txt") ||
                 path.endsWith("/playlist.txt") || lower.contains("/playlist.txt") ||
                 path.endsWith("/index.txt") || lower.contains("/index.txt") ->
-                MimeTypes.APPLICATION_M3U8
+                MIME_APPLICATION_M3U8
             path.endsWith(".mpd") || lower.contains(".mpd") ->
-                MimeTypes.APPLICATION_MPD
+                MIME_APPLICATION_MPD
             path.endsWith(".mp4") ->
-                MimeTypes.VIDEO_MP4
+                MIME_VIDEO_MP4
             path.endsWith(".webm") ->
-                MimeTypes.VIDEO_WEBM
+                MIME_VIDEO_WEBM
             path.endsWith(".mkv") ->
-                MimeTypes.VIDEO_MATROSKA
+                MIME_VIDEO_MATROSKA
             lower.contains(".mp4") ->
-                MimeTypes.VIDEO_MP4
+                MIME_VIDEO_MP4
             lower.contains(".webm") ->
-                MimeTypes.VIDEO_WEBM
+                MIME_VIDEO_WEBM
             lower.contains(".mkv") ->
-                MimeTypes.VIDEO_MATROSKA
+                MIME_VIDEO_MATROSKA
             else -> null
         }
     }

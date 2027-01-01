@@ -26,8 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
@@ -82,7 +80,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun ExtractorScreen(
     onPlayCustomUrl: (url: String, title: String) -> Unit,
-    onPlayTmdb: (tmdbId: Int, isTv: Boolean, season: Int, episode: Int, title: String) -> Unit,
+    onPlayTmdb: (tmdbId: Int, isTv: Boolean, season: Int, episode: Int, title: String, serverId: String?) -> Unit,
     favoriteServerId: String? = null,
     onSaveFavoriteServer: (StreamServer) -> Unit = {},
     modifier: Modifier = Modifier
@@ -90,7 +88,7 @@ fun ExtractorScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
 
-    // Section 1: Server Link Extractor State
+    // Server Link Extractor State
     var tmdbIdInput by remember { mutableStateOf("1515392") } // Default test movie ID (Bad Day)
     var isTvSelected by remember { mutableStateOf(false) }
     var seasonNum by remember { mutableIntStateOf(1) }
@@ -98,11 +96,8 @@ fun ExtractorScreen(
     var contentTitle by remember { mutableStateOf("فيلم سينمائي") }
     var extractedLinks by remember { mutableStateOf<List<ExtractedStreamLink>>(emptyList()) }
     var showFavoriteServerPicker by remember { mutableStateOf(false) }
-
-    // Section 2: Video Stream Receiver State
     var receiverUrlInput by remember { mutableStateOf("") }
     var sniffingUrl by remember { mutableStateOf<String?>(null) }
-    var directStreamResult by remember { mutableStateOf<String?>(null) }
 
     val scrollState = rememberScrollState()
     val preferredServer = remember(favoriteServerId) {
@@ -155,13 +150,13 @@ fun ExtractorScreen(
             Spacer(modifier = Modifier.width(12.dp))
             Column {
                 Text(
-                    text = "إعداد السيرفرات ومستقبل البث",
+                    text = "إعداد السيرفرات وتشغيل الروابط",
                     color = TextWhite,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.Black
                 )
                 Text(
-                    text = "استخرج روابط جميع السيرفرات الـ ${StreamServer.ALL_SERVERS.size} وشغّلها مباشرة في مشغل التطبيق",
+                    text = "استخرج روابط جميع السيرفرات الـ ${StreamServer.ALL_SERVERS.size} أو شغّل أي رابط مباشر في المشغل المدمج",
                     color = TextGray,
                     fontSize = 12.sp
                 )
@@ -170,7 +165,7 @@ fun ExtractorScreen(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // CARD 1: STREAM RECEIVER (مستقبل روابط الفيديو)
+        // STREAM RECEIVER CARD
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -189,7 +184,7 @@ fun ExtractorScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "مستقبل روابط الفيديو (Video Stream Receiver)",
+                        text = "مستقبل روابط البث (Stream Receiver)",
                         color = TextWhite,
                         fontSize = 16.sp,
                         fontWeight = FontWeight.Bold
@@ -198,18 +193,17 @@ fun ExtractorScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "ألصق أي رابط بث مباشر (.m3u8, .mp4, أو رابط سيرفر خارجي) وسيتم استقباله وتشغيله مباشرة داخل مشغل التطبيق مع حجب الإعلانات:",
+                    text = "ألصق أي رابط بث مباشر (.m3u8 أو .mp4 أو .mpd) أو رابط سيرفر خارجي لتشغيله مباشرة داخل المشغل المدمج:",
                     color = TextGray,
                     fontSize = 12.sp
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Input Box
                 OutlinedTextField(
                     value = receiverUrlInput,
                     onValueChange = { receiverUrlInput = it },
-                    placeholder = { Text("https://player.vidfast.vc/movie/... أو رابط m3u8", color = TextGray, fontSize = 12.sp) },
+                    placeholder = { Text("https://... (.m3u8 / .mp4 / embed)", color = TextGray, fontSize = 12.sp) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = CinemaSurface,
@@ -236,17 +230,18 @@ fun ExtractorScreen(
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("extractor_play_custom_button")
                     ) {
                         Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("تشغيل في فيديو التطبيق", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text("تشغيل في المشغل المدمج", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
 
-                    // Test Sample Stream Button
                     OutlinedButton(
                         onClick = {
-                            receiverUrlInput = "https://player.vidfast.vc/movie/1515392"
+                            receiverUrlInput = "https://vidly.pro/movie/1515392"
                             Toast.makeText(context, "تم إدراج رابط تجريبي", Toast.LENGTH_SHORT).show()
                         },
                         shape = RoundedCornerShape(8.dp),
@@ -260,7 +255,7 @@ fun ExtractorScreen(
 
         Spacer(modifier = Modifier.height(24.dp))
 
-        // CARD 2: SERVERS EXTRACTOR (مستخرج روابط السيرفرات التسعة)
+        // SERVERS EXTRACTOR (مستخرج روابط السيرفرات)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -288,7 +283,7 @@ fun ExtractorScreen(
 
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "أدخل كود TMDB ID الخاص بالفيلم أو المسلسل لاستخراج روابط السيرفرات الـ ${StreamServer.ALL_SERVERS.size}، أو احفظ سيرفرك المفضل ليظهر أول فيديو تلقائياً:",
+                    text = "أدخل كود TMDB ID الخاص بالفيلم أو المسلسل لاستخراج روابط السيرفرات الـ ${StreamServer.ALL_SERVERS.size}، أو احفظ سيرفرك المفضل ليظهر أولاً دائماً:",
                     color = TextGray,
                     fontSize = 12.sp
                 )
@@ -329,7 +324,7 @@ fun ExtractorScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "يظهر هذا السيرفر أول فيديو تلقائياً عند تشغيل الأفلام والمسلسلات",
+                            text = "يظهر هذا السيرفر أولاً دائماً في قائمة روابط الأفلام والمسلسلات",
                             color = TextGray,
                             fontSize = 11.sp
                         )
@@ -587,11 +582,18 @@ fun ExtractorScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            // Play in App Video Button
+                            // Play in Built-in Player Button
                             var isPlayFocused by remember { mutableStateOf(false) }
                             Button(
                                 onClick = {
-                                    onPlayCustomUrl(link.embedUrl, "${link.title} - ${link.serverName}")
+                                    onPlayTmdb(
+                                        link.tmdbId,
+                                        link.isTv,
+                                        link.season,
+                                        link.episode,
+                                        link.title,
+                                        link.serverId.ifBlank { null }
+                                    )
                                 },
                                 colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
                                 shape = RoundedCornerShape(6.dp),
@@ -606,7 +608,7 @@ fun ExtractorScreen(
                             ) {
                                 Icon(Icons.Default.PlayCircle, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("تشغيل في الفيديو", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                Text("تشغيل", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                             }
 
                             // Save Favorite Server Button
@@ -617,7 +619,7 @@ fun ExtractorScreen(
                                         onSaveFavoriteServer(matchingServer)
                                         Toast.makeText(
                                             context,
-                                            "تم حفظ ${matchingServer.name} كسيرفر مفضل — سيظهر أول فيديو",
+                                            "تم حفظ ${matchingServer.name} كسيرفر مفضل — سيظهر أولاً دائماً",
                                             Toast.LENGTH_SHORT
                                         ).show()
                                     },
@@ -672,10 +674,11 @@ fun ExtractorScreen(
                                         val sniffed = StreamExtractor.sniffDirectStream(link.embedUrl)
                                         sniffingUrl = null
                                         if (sniffed != null) {
-                                            directStreamResult = sniffed
-                                            Toast.makeText(context, "تم استخراج رابط البث المباشر!", Toast.LENGTH_SHORT).show()
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("Direct Stream Link", sniffed))
+                                            Toast.makeText(context, "تم استخراج ونسخ رابط البث المباشر!", Toast.LENGTH_SHORT).show()
                                         } else {
-                                            Toast.makeText(context, "السيرفر جاهز للتشغيل التلقائي عبر مشغل التطبيق", Toast.LENGTH_SHORT).show()
+                                            Toast.makeText(context, "لم يُعثر على رابط مباشر، يمكنك نسخ رابط السيرفر", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },
@@ -704,7 +707,7 @@ fun ExtractorScreen(
                     onSaveFavoriteServer(server)
                     Toast.makeText(
                         context,
-                        "تم حفظ ${server.name} كسيرفر مفضل — سيظهر أول فيديو",
+                        "تم حفظ ${server.name} كسيرفر مفضل — سيظهر أولاً دائماً",
                         Toast.LENGTH_SHORT
                     ).show()
                 },

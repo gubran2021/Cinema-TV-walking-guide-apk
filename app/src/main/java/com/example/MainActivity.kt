@@ -31,7 +31,11 @@ import coil.Coil
 import coil.ImageLoader
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.example.data.extractor.ServerStreamResolver
 import com.example.data.model.MediaCategory
+import com.example.data.model.PlayerEpisodeRef
+import com.example.data.model.PlayerSession
+import com.example.data.model.StreamServer
 import com.example.data.model.TmdbItem
 import com.example.data.repository.TmdbRepository
 import com.example.data.storage.FavoritesStorage
@@ -58,19 +62,6 @@ import com.example.ui.state.TvShowsScreenState
 import com.example.ui.theme.CinemaBlack
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.launch
-
-data class PlayerLaunchData(
-    val tmdbId: Int = 0,
-    val title: String,
-    val isTv: Boolean = false,
-    val season: Int = 1,
-    val episode: Int = 1,
-    val customUrl: String? = null,
-    val initialServerId: String? = null,
-    val posterPath: String? = null,
-    val backdropPath: String? = null,
-    val initialPositionMs: Long = 0L
-)
 
 data class CategoryAllLaunchData(
     val category: MediaCategory,
@@ -185,12 +176,83 @@ fun CinemaApp() {
     var visitedDestinations by remember { mutableStateOf(setOf(AppDestination.HOME)) }
     var selectedCategoryForAll by remember { mutableStateOf<CategoryAllLaunchData?>(null) }
     var selectedItemForDetails by remember { mutableStateOf<TmdbItem?>(null) }
-    var playerData by remember { mutableStateOf<PlayerLaunchData?>(null) }
+    var playerSession by remember { mutableStateOf<PlayerSession?>(null) }
+    var resolveNonce by remember { mutableStateOf(0) }
 
-    val isMainObscured = selectedCategoryForAll != null || selectedItemForDetails != null || playerData != null
+    val isMainObscured = selectedCategoryForAll != null || selectedItemForDetails != null || playerSession != null
 
-    LaunchedEffect(playerData != null) {
-        NavigationSoundPlayer.isInVideoPlayer = (playerData != null)
+    LaunchedEffect(playerSession != null) {
+        NavigationSoundPlayer.isInVideoPlayer = (playerSession != null)
+    }
+
+    // Resolve stream whenever a new session starts or server/episode changes
+    LaunchedEffect(
+        resolveNonce,
+        playerSession?.tmdbId,
+        playerSession?.season,
+        playerSession?.episode,
+        playerSession?.activeServerIndex,
+        playerSession?.customUrl
+    ) {
+        val current = playerSession ?: return@LaunchedEffect
+        if (!current.isResolving) return@LaunchedEffect
+        val resolved = ServerStreamResolver.resolve(current)
+        if (playerSession?.tmdbId == current.tmdbId &&
+            playerSession?.season == current.season &&
+            playerSession?.episode == current.episode &&
+            playerSession?.activeServerIndex == current.activeServerIndex &&
+            playerSession?.customUrl == current.customUrl
+        ) {
+            playerSession = playerSession?.copy(
+                isResolving = false,
+                resolution = resolved
+            )
+        }
+    }
+
+    fun launchPlayer(
+        tmdbId: Int,
+        title: String,
+        isTv: Boolean,
+        season: Int = 1,
+        episode: Int = 1,
+        customUrl: String? = null,
+        initialServerId: String? = null,
+        posterPath: String? = null,
+        backdropPath: String? = null,
+        episodes: List<PlayerEpisodeRef> = emptyList(),
+        initialPositionMs: Long = 0L
+    ) {
+        val orderedServers = StreamServer.orderedWithFavorite(favoriteServerId)
+        val initialIdx = initialServerId?.let { id ->
+            orderedServers.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+        } ?: 0
+        val epIndex = if (isTv && episodes.isNotEmpty()) {
+            episodes.indexOfFirst { it.season == season && it.episode == episode }
+        } else {
+            -1
+        }
+        val subtitle = if (isTv) "الموسم $season • الحلقة $episode" else ""
+        playerSession = PlayerSession(
+            tmdbId = tmdbId,
+            title = title,
+            subtitle = subtitle,
+            isTv = isTv,
+            season = season,
+            episode = episode,
+            posterPath = posterPath,
+            backdropPath = backdropPath,
+            customUrl = customUrl,
+            servers = orderedServers,
+            activeServerIndex = initialIdx,
+            episodes = episodes,
+            currentEpisodeIndex = epIndex,
+            resumePositionMs = initialPositionMs,
+            isResolving = true,
+            resolution = null,
+            failedDirectUrls = emptySet()
+        )
+        resolveNonce++
     }
 
     // Preserved screen states & D-Pad focus memory across navigation
@@ -315,7 +377,7 @@ fun CinemaApp() {
                                 onPlayItem = { item ->
                                     val resumePos = storage.getSavedPosition(item.id, item.isTvShow, 1, 1)
                                     storage.addToHistory(item, 1, 1)
-                                    playerData = PlayerLaunchData(
+                                    launchPlayer(
                                         tmdbId = item.id,
                                         title = item.displayTitle,
                                         isTv = item.isTvShow,
@@ -333,7 +395,7 @@ fun CinemaApp() {
                                 continueWatching = history,
                                 onContinueWatchingClick = { h ->
                                     val resumePos = storage.getSavedPosition(h.id, h.isTv, h.season, h.episode)
-                                    playerData = PlayerLaunchData(
+                                    launchPlayer(
                                         tmdbId = h.id,
                                         title = h.title,
                                         isTv = h.isTv,
@@ -366,7 +428,7 @@ fun CinemaApp() {
                                 onPlayItem = { item ->
                                     val resumePos = storage.getSavedPosition(item.id, false, 1, 1)
                                     storage.addToHistory(item, 1, 1)
-                                    playerData = PlayerLaunchData(
+                                    launchPlayer(
                                         tmdbId = item.id,
                                         title = item.displayTitle,
                                         isTv = false,
@@ -398,7 +460,7 @@ fun CinemaApp() {
                                 onPlayItem = { item ->
                                     val resumePos = storage.getSavedPosition(item.id, true, 1, 1)
                                     storage.addToHistory(item, 1, 1)
-                                    playerData = PlayerLaunchData(
+                                    launchPlayer(
                                         tmdbId = item.id,
                                         title = item.displayTitle,
                                         isTv = true,
@@ -449,18 +511,23 @@ fun CinemaApp() {
                     if (currentDestination == AppDestination.EXTRACTOR) {
                         ExtractorScreen(
                             onPlayCustomUrl = { url, title ->
-                                playerData = PlayerLaunchData(
+                                launchPlayer(
+                                    tmdbId = 0,
                                     title = title,
+                                    isTv = false,
                                     customUrl = url
                                 )
                             },
-                            onPlayTmdb = { tmdbId, isTv, season, episode, title ->
-                                playerData = PlayerLaunchData(
+                            onPlayTmdb = { tmdbId, isTv, season, episode, title, serverId ->
+                                val resumePos = storage.getSavedPosition(tmdbId, isTv, season, episode)
+                                launchPlayer(
                                     tmdbId = tmdbId,
                                     title = title,
                                     isTv = isTv,
                                     season = season,
-                                    episode = episode
+                                    episode = episode,
+                                    initialServerId = serverId,
+                                    initialPositionMs = resumePos
                                 )
                             },
                             favoriteServerId = favoriteServerId,
@@ -493,7 +560,7 @@ fun CinemaApp() {
         // Layer 2: CategoryAllScreen (kept alive when MediaDetailsScreen or PlayerScreen opens on top)
         val catData = selectedCategoryForAll
         if (catData != null) {
-            val isCatVisible = selectedItemForDetails == null && playerData == null
+            val isCatVisible = selectedItemForDetails == null && playerSession == null
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -520,7 +587,7 @@ fun CinemaApp() {
         // Layer 3: MediaDetailsScreen (kept alive when PlayerScreen opens on top)
         val detailsItem = selectedItemForDetails
         if (detailsItem != null) {
-            val isDetailsVisible = playerData == null
+            val isDetailsVisible = playerSession == null
             val closeDetails = {
                 NavigationSoundPlayer.suppressFocusMoveSound()
                 selectedItemForDetails = null
@@ -550,10 +617,10 @@ fun CinemaApp() {
                     favoriteServerId = favoriteServerId,
                     onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) },
                     onBack = { closeDetails() },
-                    onPlay = { season, episode, serverId ->
+                    onPlay = { season, episode, serverId, episodes ->
                         val resumePos = storage.getSavedPosition(detailsItem.id, detailsItem.isTvShow, season, episode)
                         storage.addToHistory(detailsItem, season, episode, serverId)
-                        playerData = PlayerLaunchData(
+                        launchPlayer(
                             tmdbId = detailsItem.id,
                             title = detailsItem.displayTitle,
                             isTv = detailsItem.isTvShow,
@@ -562,6 +629,7 @@ fun CinemaApp() {
                             initialServerId = serverId,
                             posterPath = detailsItem.posterPath,
                             backdropPath = detailsItem.backdropPath,
+                            episodes = episodes,
                             initialPositionMs = resumePos
                         )
                     },
@@ -576,40 +644,91 @@ fun CinemaApp() {
             }
         }
 
-        // Layer 4: PlayerScreen
-        val activePlayer = playerData
-        if (activePlayer != null) {
+        // Layer 4: New Dual-Mode PlayerScreen
+        val activeSession = playerSession
+        if (activeSession != null) {
             PlayerScreen(
-                title = activePlayer.title,
-                tmdbId = activePlayer.tmdbId,
-                isTv = activePlayer.isTv,
-                initialSeason = activePlayer.season,
-                initialEpisode = activePlayer.episode,
-                customStreamUrl = activePlayer.customUrl,
-                favoriteServerId = favoriteServerId,
-                initialServerId = activePlayer.initialServerId,
-                initialPositionMs = activePlayer.initialPositionMs,
-                onSaveProgress = { season, episode, positionMs, durationMs, serverId ->
-                    storage.updateWatchProgress(
-                        tmdbId = activePlayer.tmdbId,
-                        title = activePlayer.title,
-                        isTv = activePlayer.isTv,
-                        season = season,
-                        episode = episode,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        posterPath = activePlayer.posterPath,
-                        backdropPath = activePlayer.backdropPath,
-                        serverId = serverId,
-                        emitUiUpdate = false
-                    )
-                },
+                session = activeSession,
+                autoPlayNext = true,
                 onBack = {
                     storage.flushHistoryToUi()
                     NavigationSoundPlayer.suppressFocusMoveSound()
-                    playerData = null
+                    playerSession = null
                     if (selectedItemForDetails == null && selectedCategoryForAll == null) {
                         markActiveDestinationPendingRestore()
+                    }
+                },
+                onSwitchServer = { serverIdx ->
+                    val current = playerSession ?: return@PlayerScreen
+                    if (serverIdx in current.servers.indices) {
+                        playerSession = current.copy(
+                            activeServerIndex = serverIdx,
+                            isResolving = true,
+                            resolution = null,
+                            failedDirectUrls = emptySet()
+                        )
+                        resolveNonce++
+                    }
+                },
+                onStreamIntercepted = { directResolution ->
+                    val current = playerSession ?: return@PlayerScreen
+                    if (current.resolution is com.example.data.model.StreamResolution.WebEmbed &&
+                        directResolution.streamUrl !in current.failedDirectUrls
+                    ) {
+                        playerSession = current.copy(
+                            isResolving = false,
+                            resolution = directResolution
+                        )
+                    }
+                },
+                onFallbackToWeb = { failedUrl ->
+                    val current = playerSession ?: return@PlayerScreen
+                    val updatedFailed = if (!failedUrl.isNullOrBlank()) {
+                        current.failedDirectUrls + failedUrl
+                    } else {
+                        current.failedDirectUrls
+                    }
+                    val webFallback = ServerStreamResolver.buildFallbackWebResolution(current)
+                    playerSession = current.copy(
+                        isResolving = false,
+                        resolution = webFallback,
+                        failedDirectUrls = updatedFailed
+                    )
+                },
+                onNextEpisode = {
+                    val current = playerSession ?: return@PlayerScreen false
+                    val nextIdx = current.currentEpisodeIndex + 1
+                    val nextEp = current.episodes.getOrNull(nextIdx) ?: return@PlayerScreen false
+                    val nextResume = storage.getSavedPosition(current.tmdbId, true, nextEp.season, nextEp.episode)
+                    playerSession = current.copy(
+                        season = nextEp.season,
+                        episode = nextEp.episode,
+                        subtitle = "الموسم ${nextEp.season} • الحلقة ${nextEp.episode}",
+                        currentEpisodeIndex = nextIdx,
+                        resumePositionMs = nextResume,
+                        isResolving = true,
+                        resolution = null,
+                        failedDirectUrls = emptySet()
+                    )
+                    resolveNonce++
+                    true
+                },
+                onSaveProgress = { positionMs, durationMs ->
+                    val current = playerSession ?: return@PlayerScreen
+                    if (current.tmdbId > 0) {
+                        storage.updateWatchProgress(
+                            tmdbId = current.tmdbId,
+                            title = current.title,
+                            isTv = current.isTv,
+                            season = current.season,
+                            episode = current.episode,
+                            positionMs = positionMs,
+                            durationMs = durationMs,
+                            posterPath = current.posterPath,
+                            backdropPath = current.backdropPath,
+                            serverId = current.activeServer?.id,
+                            emitUiUpdate = false
+                        )
                     }
                 }
             )

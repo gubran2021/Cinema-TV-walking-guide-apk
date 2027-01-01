@@ -67,6 +67,7 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.data.extractor.StreamExtractor
 import com.example.data.model.MovieDetails
+import com.example.data.model.PlayerEpisodeRef
 import com.example.data.model.StreamServer
 import com.example.data.model.TmdbItem
 import com.example.data.model.TvDetails
@@ -93,7 +94,7 @@ fun MediaDetailsScreen(
     favoriteServerId: String? = null,
     onSaveFavoriteServer: (StreamServer) -> Unit = {},
     onBack: () -> Unit,
-    onPlay: (season: Int, episode: Int, serverId: String?) -> Unit,
+    onPlay: (season: Int, episode: Int, serverId: String?, episodes: List<PlayerEpisodeRef>) -> Unit,
     onToggleFavorite: () -> Unit,
     onItemClick: (TmdbItem) -> Unit,
     isVisible: Boolean = true
@@ -360,10 +361,32 @@ fun MediaDetailsScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        // Build episode refs for Next Episode navigation in PlayerScreen
+                        val buildEpisodeRefs: (Int) -> List<PlayerEpisodeRef> = { seasonNum ->
+                            val epCount = tvDetails?.seasons
+                                ?.firstOrNull { it.seasonNumber == seasonNum }
+                                ?.episodeCount
+                                ?: 0
+                            if (epCount > 0) {
+                                (1..epCount).map { ep ->
+                                    PlayerEpisodeRef(season = seasonNum, episode = ep, title = "الحلقة $ep")
+                                }
+                            } else {
+                                emptyList()
+                            }
+                        }
+
                         // Play Button
                         var isPlayFocused by remember { mutableStateOf(false) }
                         Button(
-                            onClick = { onPlay(selectedSeason, selectedEpisode, activeServer.id) },
+                            onClick = {
+                                onPlay(
+                                    selectedSeason,
+                                    selectedEpisode,
+                                    activeServer.id,
+                                    if (item.isTvShow) buildEpisodeRefs(selectedSeason) else emptyList()
+                                )
+                            },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = if (isPlayFocused) CinemaGold else CinemaRed,
                                 contentColor = if (isPlayFocused) CinemaBlack else Color.White
@@ -551,7 +574,17 @@ fun MediaDetailsScreen(
                 onSelectEpisode = { s, e ->
                     selectedSeason = s
                     selectedEpisode = e
-                    onPlay(s, e, activeServer.id)
+                    showEpisodePicker = false
+                    val epCount = tvDetails?.seasons
+                        ?.firstOrNull { it.seasonNumber == s }
+                        ?.episodeCount
+                        ?: 0
+                    val epRefs = if (epCount > 0) {
+                        (1..epCount).map { ep -> PlayerEpisodeRef(season = s, episode = ep, title = "الحلقة $ep") }
+                    } else {
+                        emptyList()
+                    }
+                    onPlay(s, e, activeServer.id, epRefs)
                 },
                 onDismiss = { showEpisodePicker = false }
             )
@@ -647,7 +680,16 @@ fun MediaDetailsScreen(
                                     Button(
                                         onClick = {
                                             showExtractorDialog = false
-                                            onPlay(selectedSeason, selectedEpisode, link.serverId.ifBlank { null })
+                                            val epCount = tvDetails?.seasons
+                                                ?.firstOrNull { it.seasonNumber == selectedSeason }
+                                                ?.episodeCount
+                                                ?: 0
+                                            val epRefs = if (item.isTvShow && epCount > 0) {
+                                                (1..epCount).map { ep -> PlayerEpisodeRef(season = selectedSeason, episode = ep, title = "الحلقة $ep") }
+                                            } else {
+                                                emptyList()
+                                            }
+                                            onPlay(selectedSeason, selectedEpisode, link.serverId.ifBlank { null }, epRefs)
                                         },
                                         colors = ButtonDefaults.buttonColors(containerColor = CinemaRed)
                                     ) {

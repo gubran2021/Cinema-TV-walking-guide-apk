@@ -11,8 +11,6 @@ import java.util.concurrent.TimeUnit
 /**
  * Direct extractor for VidZee streams via core.vidzee.wtf plaintext API (e=0),
  * returning real playable HLS/MP4 URLs with their required Referer/Origin headers.
- * Runs in parallel with the WebView sniffer so VidZee stops spinning when the embed
- * SPA fails to expose its stream inside an Android WebView.
  */
 object VidzeeApiExtractor {
 

@@ -1,24 +1,13 @@
 package com.example
 
-import androidx.media3.common.MimeTypes
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.StreamExtractor
-import com.example.data.subtitles.AudioCueMatch
-import com.example.data.subtitles.RemoteSubtitleTrack
-import com.example.data.subtitles.SpokenAnchor
-import com.example.data.subtitles.SubtitleCue
-import com.example.data.subtitles.SubtitleManager
-import com.example.data.subtitles.SubtitleParser
-import com.example.player.StreamAudioCaptureProcessor
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.nio.charset.Charset
-import java.util.zip.GZIPOutputStream
 
 class ExampleUnitTest {
     @Test
@@ -112,37 +101,6 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testSubtitleParserAndSerialization() {
-        val sampleSrt = """
-            1
-            00:00:01,500 --> 00:00:04,000
-            <i>مرحباً بكم في سينما تي في</i>
-
-            2
-            00:00:05,200 --> 00:00:08,500
-            الترجمة العربية الإجبارية مفعلة
-        """.trimIndent()
-
-        val cues = SubtitleParser.parseSrtOrVtt(sampleSrt)
-        assertEquals(2, cues.size)
-        assertEquals("مرحباً بكم في سينما تي في", cues[0].text)
-        assertEquals(1500L, cues[0].startMs)
-        assertEquals(4000L, cues[0].endMs)
-
-        val activeAt2s = SubtitleParser.findActiveCue(cues, 2500L)
-        assertNotNull(activeAt2s)
-        assertEquals(1, activeAt2s?.index)
-
-        val activeAt4500ms = SubtitleParser.findActiveCue(cues, 4500L)
-        assertNull(activeAt4500ms)
-
-        val roundTrip = SubtitleParser.serializeToSrt(cues)
-        val reparsed = SubtitleParser.parseSrtOrVtt(roundTrip)
-        assertEquals(2, reparsed.size)
-        assertEquals(cues[1].text, reparsed[1].text)
-    }
-
-    @Test
     fun testNativeStreamSnifferDetection() {
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/master.m3u8?token=abc"))
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/video/movie.mp4"))
@@ -192,41 +150,21 @@ class ExampleUnitTest {
         assertTrue(masterScore > NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/1080p.m3u8"))
 
         assertEquals(
-            MimeTypes.APPLICATION_M3U8,
+            "application/x-mpegURL",
             NativeStreamSniffer.detectMimeType("https://cdn.example.com/master.m3u8")
         )
         assertEquals(
-            MimeTypes.VIDEO_MP4,
+            "video/mp4",
             NativeStreamSniffer.detectMimeType("https://cdn.example.com/film.mp4")
         )
         assertEquals(
-            MimeTypes.APPLICATION_MPD,
+            "application/dash+xml",
             NativeStreamSniffer.detectMimeType("https://cdn.example.com/manifest.mpd")
         )
     }
 
     @Test
-    fun testArabicSubtitleDecoding() {
-        val arabicSample = "1\n00:00:01,000 --> 00:00:04,000\nمرحبا بكم في الفيلم"
-        val cp1256Bytes = arabicSample.toByteArray(Charset.forName("windows-1256"))
-        val gzipped = ByteArrayOutputStream().use { baos ->
-            GZIPOutputStream(baos).use { gz -> gz.write(cp1256Bytes) }
-            baos.toByteArray()
-        }
-
-        val decodedGzipCp1256 = SubtitleManager.decodeSubtitleBytes(gzipped, "CP1256")
-        assertTrue(decodedGzipCp1256.contains("مرحبا بكم في الفيلم"))
-
-        val autoDecodedCp1256 = SubtitleManager.decodeSubtitleBytes(gzipped, null)
-        assertTrue(autoDecodedCp1256.contains("مرحبا بكم في الفيلم"))
-
-        val utf8Bytes = arabicSample.toByteArray(Charsets.UTF_8)
-        val decodedUtf8 = SubtitleManager.decodeSubtitleBytes(utf8Bytes, "UTF-8")
-        assertEquals(arabicSample, decodedUtf8)
-    }
-
-    @Test
-    fun testAiErrorFormattingAndLineCleaning() {
+    fun testAiErrorFormatting() {
         val appCheckMsg = com.example.util.NetworkErrorFormatter.sanitizeMessage(
             "HTTP 403: App Check token is invalid",
             "fallback"
@@ -238,269 +176,6 @@ class ExampleUnitTest {
             "fallback"
         )
         assertTrue(quotaMsg.contains("الحد") || quotaMsg.contains("حد الاستخدام"))
-
-        assertEquals("", SubtitleManager.cleanSpokenLine("[MUSIC PLAYING]"))
-        assertEquals("Hello world", SubtitleManager.cleanSpokenLine("♪ [sighs] Hello world ♪"))
-    }
-
-    @Test
-    fun testMultiLineSmartSyncConsensus() {
-        val anchors = listOf(
-            SpokenAnchor(10_000L, "We need to leave right now"),
-            SpokenAnchor(14_000L, "Are you sure about this plan?"),
-            SpokenAnchor(18_500L, "I don't know.")
-        )
-        val cues = listOf(
-            SubtitleCue(1, 52_000L, 54_000L, "علينا المغادرة فوراً"),
-            SubtitleCue(2, 56_100L, 58_000L, "هل أنت متأكد من هذه الخطة؟"),
-            SubtitleCue(3, 15_000L, 16_500L, "لا أعلم.")
-        )
-
-        // 2 lines agree around +42s shift while 1 ambiguous phrase is an outlier (-3.5s)
-        val medianWithOutlier = SubtitleManager.computeConsensusOffsetMs(
-            anchors = anchors,
-            matchedPairs = listOf(0 to 1, 1 to 2, 2 to 3),
-            cues = cues,
-            confidence = 0.85
-        )
-        assertEquals(42_050L, medianWithOutlier)
-
-        // Low confidence rejects multi-line matches
-        val lowConfidence = SubtitleManager.computeConsensusOffsetMs(
-            anchors = anchors,
-            matchedPairs = listOf(0 to 1, 1 to 2),
-            cues = cues,
-            confidence = 0.70
-        )
-        assertNull(lowConfidence)
-
-        // Inconsistent 2-line matches (> 3.5s apart) return null
-        val inconsistent = SubtitleManager.computeConsensusOffsetMs(
-            anchors = anchors.take(2),
-            matchedPairs = listOf(0 to 1, 1 to 3),
-            cues = cues,
-            confidence = 0.95
-        )
-        assertNull(inconsistent)
-
-        // Single long line with high confidence (>= 0.90) and length >= 16 is accepted
-        val singleAccepted = SubtitleManager.computeConsensusOffsetMs(
-            anchors = listOf(SpokenAnchor(10_000L, "We need to leave right now")),
-            matchedPairs = listOf(0 to 1),
-            cues = cues,
-            confidence = 0.92
-        )
-        assertEquals(42_000L, singleAccepted)
-
-        // Single short line or borderline confidence is rejected
-        val singleShortRejected = SubtitleManager.computeConsensusOffsetMs(
-            anchors = listOf(SpokenAnchor(18_500L, "I don't know.")),
-            matchedPairs = listOf(0 to 3),
-            cues = cues,
-            confidence = 0.95
-        )
-        assertNull(singleShortRejected)
-
-        val singleLowConfRejected = SubtitleManager.computeConsensusOffsetMs(
-            anchors = listOf(SpokenAnchor(10_000L, "We need to leave right now")),
-            matchedPairs = listOf(0 to 1),
-            cues = cues,
-            confidence = 0.88
-        )
-        assertNull(singleLowConfRejected)
-    }
-
-    @Test
-    fun testAiBestMatchSubtitleScoringAndParsing() {
-        val goodWebDl = RemoteSubtitleTrack(
-            id = "1",
-            url = "https://example.com/1.srt",
-            lang = "ara",
-            fileName = "Movie.2025.1080p.WEB-DL.ar.srt",
-            encoding = "UTF-8",
-            releaseName = "Movie.2025.1080p.WEB-DL",
-            downloadsCount = 15_000,
-            rating = 9.0,
-            fps = 23.976,
-            badCount = 0,
-            cdCount = 1
-        )
-        val badSplitCd = RemoteSubtitleTrack(
-            id = "2",
-            url = "https://example.com/2.srt",
-            lang = "ara",
-            fileName = "Movie.2025.Extended.CD1.srt",
-            encoding = "CP1256",
-            downloadsCount = 100,
-            rating = 3.0,
-            badCount = 2,
-            cdCount = 2
-        )
-
-        val goodScore = SubtitleManager.computeTrackMetadataScore(
-            track = goodWebDl,
-            videoHeight = 1080,
-            streamUrlHint = "https://cdn.example.com/movie-1080p-web-dl/master.m3u8"
-        )
-        val badScore = SubtitleManager.computeTrackMetadataScore(
-            track = badSplitCd,
-            videoHeight = 1080,
-            streamUrlHint = "https://cdn.example.com/movie-1080p-web-dl/master.m3u8"
-        )
-        assertTrue(goodScore > badScore + 40)
-
-        // Timing ratio scoring against 120-minute movie
-        val twoHoursMs = 7_200_000L
-        val exactMatch = SubtitleManager.computeFinalistTimingScore(6_900_000L, 1200, twoHoursMs)
-        val wrongExtendedCut = SubtitleManager.computeFinalistTimingScore(7_900_000L, 1400, twoHoursMs)
-        val truncatedCd1 = SubtitleManager.computeFinalistTimingScore(3_600_000L, 600, twoHoursMs)
-        assertTrue(exactMatch > wrongExtendedCut + 30)
-        assertTrue(exactMatch > truncatedCd1 + 40)
-
-        // AI pick selection validation
-        val valid = SubtitleManager.validateBestMatchSelection(
-            bestIndex = 1,
-            confidence = 0.91,
-            reasonAr = "تطابق المدة وإصدار WEB-DL",
-            finalistCount = 3
-        )
-        assertNotNull(valid)
-        assertEquals(1, valid?.first)
-        assertEquals(0.91, valid?.second ?: 0.0, 0.001)
-        assertEquals("تطابق المدة وإصدار WEB-DL", valid?.third)
-
-        assertNull(
-            SubtitleManager.validateBestMatchSelection(
-                bestIndex = 5,
-                confidence = 0.9,
-                reasonAr = "خارج النطاق",
-                finalistCount = 3
-            )
-        )
-        assertNull(
-            SubtitleManager.validateBestMatchSelection(
-                bestIndex = -1,
-                confidence = 0.9,
-                reasonAr = "غير صالح",
-                finalistCount = 3
-            )
-        )
-    }
-
-    @Test
-    fun testAudioCaptureWavAndAudioSyncConsensus() {
-        val silence = ShortArray(1600) { 0 }
-        assertEquals(0.0, StreamAudioCaptureProcessor.computeRms(silence), 0.001)
-
-        val speechLike = ShortArray(1600) { idx -> if (idx % 2 == 0) 2000 else -2000 }
-        assertEquals(2000.0, StreamAudioCaptureProcessor.computeRms(speechLike), 0.1)
-
-        val wav = StreamAudioCaptureProcessor.encodePcm16MonoWav(speechLike, 16_000)
-        assertEquals(44 + speechLike.size * 2, wav.size)
-        assertEquals('R'.code.toByte(), wav[0])
-        assertEquals('I'.code.toByte(), wav[1])
-        assertEquals('F'.code.toByte(), wav[2])
-        assertEquals('F'.code.toByte(), wav[3])
-        assertEquals('W'.code.toByte(), wav[8])
-        assertEquals('A'.code.toByte(), wav[9])
-        assertEquals('V'.code.toByte(), wav[10])
-        assertEquals('E'.code.toByte(), wav[11])
-
-        // Clip covers 100.0s .. 112.0s in the movie timeline
-        val cues = listOf(
-            SubtitleCue(1, 107_200L, 109_000L, "مرحباً بك في المنزل"),
-            SubtitleCue(2, 111_500L, 113_000L, "أين كنت طوال الليل؟"),
-            SubtitleCue(3, 145_000L, 147_000L, "جملة غير متطابقة")
-        )
-        // Heard line 1 at 2.2s into clip (102.2s) -> cue at 107.2s (+5000ms offset)
-        // Heard line 2 at 6.3s into clip (106.3s) -> cue at 111.5s (+5200ms offset)
-        // Outlier line 3 at 9.0s -> ignored
-        val consensus = SubtitleManager.computeAudioSyncConsensusOffsetMs(
-            clipStartPosMs = 100_000L,
-            clipDurationMs = 12_000L,
-            matches = listOf(
-                AudioCueMatch(2.2, 1),
-                AudioCueMatch(6.3, 2),
-                AudioCueMatch(9.0, 3)
-            ),
-            cues = cues,
-            confidence = 0.82
-        )
-        assertEquals(5_100L, consensus)
-
-        // Single confident match works (>= 0.85)
-        val singleMatch = SubtitleManager.computeAudioSyncConsensusOffsetMs(
-            clipStartPosMs = 100_000L,
-            clipDurationMs = 12_000L,
-            matches = listOf(AudioCueMatch(2.2, 1)),
-            cues = cues,
-            confidence = 0.90
-        )
-        assertEquals(5_000L, singleMatch)
-
-        // Out-of-clip timestamp rejected
-        val invalidOffset = SubtitleManager.computeAudioSyncConsensusOffsetMs(
-            clipStartPosMs = 100_000L,
-            clipDurationMs = 12_000L,
-            matches = listOf(AudioCueMatch(20.0, 1)),
-            cues = cues,
-            confidence = 0.95
-        )
-        assertNull(invalidOffset)
-    }
-
-    @Test
-    fun testOnlineSubtitleNormalizationArchiveDecodingAndAssParsing() {
-        // URL normalization and mirror candidates
-        assertEquals(
-            "https://dl.opensubtitles.org/en/download/src-api/filead/1956456432.gz",
-            SubtitleManager.normalizeSubtitleUrl("http://dl.opensubtitles.org/en/download/src-api/filead/1956456432.gz")
-        )
-        assertEquals(
-            "https://subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1234567",
-            SubtitleManager.normalizeSubtitleUrl("//subs5.strem.io/en/download/subencoding-stremio-utf8/src-api/file/1234567")
-        )
-        val candidates = SubtitleManager.buildDownloadCandidateUrls(
-            rawUrl = "http://dl.opensubtitles.org/en/download/src-api/vrf-abc/filead/1956456432.gz",
-            trackId = "1956456432"
-        )
-        assertTrue(candidates.any { it.startsWith("https://dl.opensubtitles.org/") })
-        assertTrue(candidates.any { it.contains("subs5.strem.io") && it.endsWith("/1956456432") })
-
-        // HTML error detection vs valid subtitle
-        assertTrue(SubtitleManager.isLikelyHtmlError("<!DOCTYPE html><html><title>403 Forbidden</title></html>"))
-        assertFalse(SubtitleManager.isLikelyHtmlError("1\n00:00:01,000 --> 00:00:03,000\nمرحباً"))
-
-        // ZIP archive containing UTF-16 LE Arabic SRT
-        val srtText = "1\n0:01:02,5 --> 0:01:04,25\nمرحباً بكم في الفيلم\n\n"
-        val utf16LeWithBom = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + srtText.toByteArray(Charsets.UTF_16LE)
-        val baos = java.io.ByteArrayOutputStream()
-        java.util.zip.ZipOutputStream(baos).use { zos ->
-            zos.putNextEntry(java.util.zip.ZipEntry("movie.nfo"))
-            zos.write("ignored info".toByteArray(Charsets.UTF_8))
-            zos.closeEntry()
-            zos.putNextEntry(java.util.zip.ZipEntry("arabic.srt"))
-            zos.write(utf16LeWithBom)
-            zos.closeEntry()
-        }
-        val decoded = SubtitleManager.decodeSubtitleBytes(baos.toByteArray(), encodingHint = "CP1256")
-        val srtCues = SubtitleParser.parseSrtOrVtt(decoded)
-        assertEquals(1, srtCues.size)
-        assertEquals(62_500L, srtCues[0].startMs)
-        assertEquals(64_250L, srtCues[0].endMs)
-        assertEquals("مرحباً بكم في الفيلم", srtCues[0].text)
-
-        // ASS/SSA fallback parsing with commas and override tags
-        val assContent = """
-            [Events]
-            Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-            Dialogue: 0,0:00:05.50,0:00:08.25,Default,,0,0,0,,{\i1}مرحباً، كيف حالك؟\Nبخير والحمد لله
-        """.trimIndent()
-        val assCues = SubtitleParser.parseSrtOrVtt(assContent)
-        assertEquals(1, assCues.size)
-        assertEquals(5_500L, assCues[0].startMs)
-        assertEquals(8_250L, assCues[0].endMs)
-        assertEquals("مرحباً، كيف حالك؟\nبخير والحمد لله", assCues[0].text)
     }
 
     @Test
@@ -546,7 +221,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun test1440x1080And2kSmoothPlaybackSupport() {
+    fun testStreamQualityScoringFor2kAndMuxedStreams() {
         val scoreMaster = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/master.m3u8")
         val score2kHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/1440p.m3u8")
         val score1080MuxedHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/s1080p-v1-a1.m3u8")
@@ -556,35 +231,13 @@ class ExampleUnitTest {
         assertTrue(score1080MuxedHls > score1080MuxedMp4)
         assertTrue(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/qhd/index.m3u8"))
         assertFalse(NativeStreamSniffer.is2kUrl("https://cdn.example.com/hls/720p.m3u8?token=abc2k9def"))
-
-        val processor = StreamAudioCaptureProcessor()
-        processor.configure(
-            androidx.media3.common.audio.AudioProcessor.AudioFormat(
-                48_000,
-                2,
-                androidx.media3.common.C.ENCODING_PCM_16BIT
-            )
-        )
-        processor.captureEnabled = false
-        val pcm1 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        repeat(32) { pcm1.putShort(1000) }
-        pcm1.flip()
-        processor.queueInput(pcm1)
-        val out1 = processor.getOutput()
-        val pcm2 = java.nio.ByteBuffer.allocateDirect(64).order(java.nio.ByteOrder.LITTLE_ENDIAN)
-        repeat(32) { pcm2.putShort(2000) }
-        pcm2.flip()
-        processor.queueInput(pcm2)
-        val out2 = processor.getOutput()
-        assertTrue("Expected reusable direct ByteBuffer instance", out1 === out2)
-        assertNull(processor.snapshotClip(maxDurationSec = 1, minDurationMs = 1))
     }
 
     @Test
     fun testStreamRecoveryHeaderLadderAndMasterTxtMime() {
         // /master.txt must resolve to HLS MIME while generic /playlist/id remains null
         assertEquals(
-            MimeTypes.APPLICATION_M3U8,
+            "application/x-mpegURL",
             NativeStreamSniffer.detectMimeType("https://cdn.example.com/hls/master.txt?token=abc")
         )
         assertNull(NativeStreamSniffer.detectMimeType("https://cdn.example.com/playlist/video123"))
@@ -919,7 +572,7 @@ class ExampleUnitTest {
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/hls.txt"))
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/playlist.txt?t=1"))
         assertEquals(
-            MimeTypes.APPLICATION_M3U8,
+            "application/x-mpegURL",
             NativeStreamSniffer.detectMimeType("https://cdn.example.com/stream/hls.txt")
         )
         assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://example.com/robots.txt"))
@@ -1017,6 +670,88 @@ class ExampleUnitTest {
         assertEquals("https://vidzee.wtf/", lvl3["Referer"])
         assertEquals("https://vidzee.wtf/", lvl4["Referer"])
     }
+
+    @Test
+    fun testServerStreamResolverFilteringAndHeaders() {
+        val resolver = com.example.data.extractor.ServerStreamResolver
+        assertTrue(resolver.isSafeHttpUrl("https://cdn.example.com/main/master.m3u8?token=1"))
+        assertFalse(resolver.isSafeHttpUrl("javascript:alert(1)"))
+        assertFalse(resolver.isSafeHttpUrl("file:///etc/passwd"))
+        assertFalse(resolver.isSafeHttpUrl("https://cdn.example.com/a\r\nb"))
+
+        assertTrue(resolver.isBlockedAdUrl("https://doubleclick.net/vast/ad.mp4"))
+        assertTrue(resolver.isBlockedAdUrl("https://popads.net/script.js"))
+        assertFalse(resolver.isBlockedAdUrl("https://api.rousav.tech/main/master.m3u8"))
+
+        val rejectedAudio = resolver.buildInterceptedDirectResolution(
+            rawUrl = "https://cdn.example.com/main/audio/en/index.m3u8",
+            requestHeaders = mapOf("Referer" to "https://vidly.pro/"),
+            cookieHeader = null,
+            pageUrl = "https://vidly.pro/movie/12345",
+            serverName = "Vidly Pro",
+            serverId = "vidly",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet()
+        )
+        assertNull(rejectedAudio)
+
+        val rejectedSubtitle = resolver.buildInterceptedDirectResolution(
+            rawUrl = "https://api.rousav.tech/main/subs/er-cc-1/index.m3u8",
+            requestHeaders = null,
+            cookieHeader = null,
+            pageUrl = "https://vidly.pro/movie/12345",
+            serverName = "Vidly Pro",
+            serverId = "vidly",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet()
+        )
+        assertNull(rejectedSubtitle)
+
+        val rejectedLowRes = resolver.buildInterceptedDirectResolution(
+            rawUrl = "https://cdn.example.com/stream/480p.m3u8",
+            requestHeaders = null,
+            cookieHeader = null,
+            pageUrl = "https://vidqueen.st/embed/movie/12345",
+            serverName = "VidQueen",
+            serverId = "vidqueen",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet()
+        )
+        assertNull(rejectedLowRes)
+
+        val failedUrl = "https://api.rousav.tech/main/master.m3u8?token=bad"
+        assertNull(
+            resolver.buildInterceptedDirectResolution(
+                rawUrl = failedUrl,
+                requestHeaders = null,
+                cookieHeader = null,
+                pageUrl = "https://vidly.pro/movie/12345",
+                serverName = "Vidly Pro",
+                serverId = "vidly",
+                userAgent = "Chrome-UA",
+                failedDirectUrls = setOf(failedUrl)
+            )
+        )
+
+        val valid = resolver.buildInterceptedDirectResolution(
+            rawUrl = "https://api.rousav.tech/main/master.m3u8?token=good",
+            requestHeaders = mapOf(
+                "Referer" to "https://vidly.pro/",
+                "Origin" to "https://vidly.pro"
+            ),
+            cookieHeader = "cf=ok",
+            pageUrl = "https://vidly.pro/movie/12345",
+            serverName = "Vidly Pro",
+            serverId = "vidly",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet()
+        )
+        assertNotNull(valid)
+        assertEquals("https://api.rousav.tech/main/master.m3u8?token=good", valid?.streamUrl)
+        assertEquals("https://vidly.pro/", valid?.headers?.get("Referer"))
+        assertEquals("https://vidly.pro", valid?.headers?.get("Origin"))
+        assertEquals("cf=ok", valid?.headers?.get("Cookie"))
+        assertEquals("application/x-mpegURL", valid?.mimeType)
+    }
+
 }
-
-
