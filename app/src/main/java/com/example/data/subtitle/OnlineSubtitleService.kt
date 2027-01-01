@@ -121,6 +121,15 @@ object OnlineSubtitleService {
 
             rawTracks.sortedWith(
                 compareByDescending<OnlineSubtitleTrack> { it.isArabic }
+                    .thenByDescending { track ->
+                        val l = track.label.lowercase()
+                        var score = 0
+                        if (l.contains("bluray") || l.contains("bd") || l.contains("remux")) score += 3
+                        if (l.contains("web") || l.contains("web-dl") || l.contains("webrip")) score += 2
+                        if (l.contains("sync") || l.contains("fixed") || l.contains("correct")) score += 2
+                        if (l.contains("1080") || l.contains("4k") || l.contains("hd")) score += 1
+                        score
+                    }
                     .thenByDescending {
                         it.language == "eng" || it.language == "en" || it.language.startsWith("en-")
                     }

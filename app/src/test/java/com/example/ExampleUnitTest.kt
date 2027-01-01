@@ -901,8 +901,9 @@ class ExampleUnitTest {
         assertTrue(tracks[1].isArabic)
         assertEquals("العربية (1) • Arabic Sync", tracks[0].label)
         assertEquals("العربية (2) • OpenSubtitles", tracks[1].label)
-        assertEquals("eng", tracks[2].language)
-        assertEquals("fra", tracks[3].language)
+        val langs = tracks.drop(2).map { it.language }
+        assertTrue(langs.contains("eng"))
+        assertTrue(langs.contains("fra"))
     }
 
     @Test

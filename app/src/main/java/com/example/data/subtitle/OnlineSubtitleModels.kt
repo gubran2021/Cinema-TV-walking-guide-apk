@@ -32,8 +32,8 @@ data class SubtitleStylePrefs(
 ) {
     companion object {
         const val MIN_FONT_SIZE_SP = 16
-        const val MAX_FONT_SIZE_SP = 40
-        const val DEFAULT_FONT_SIZE_SP = 24
+        const val MAX_FONT_SIZE_SP = 50
+        const val DEFAULT_FONT_SIZE_SP = 38
         const val DEFAULT_BG_OPACITY = 0.65f
 
         const val COLOR_WHITE = 0xFFFFFFFFL

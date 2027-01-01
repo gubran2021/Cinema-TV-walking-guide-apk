@@ -126,6 +126,7 @@ import com.example.ui.theme.CinemaSurfaceVariant
 import com.example.ui.theme.FocusBorderGlow
 import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
+import com.example.player.SmartAdaptiveAutoQualityEngine
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -364,6 +365,15 @@ private fun NativeExoPlayerView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    val trackSelector = remember(resolution.streamUrl) {
+        DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .clearVideoSizeConstraints()
+                .setForceHighestSupportedBitrate(false)
+                .build()
+        }
+    }
+
     val exoPlayer = remember(resolution.streamUrl, resolution.headers) {
         val mergedHeaders = LinkedHashMap<String, String>(resolution.headers)
         if (mergedHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
@@ -380,18 +390,13 @@ private fun NativeExoPlayerView(
             .setUserAgent(mergedHeaders["User-Agent"] ?: ServerStreamResolver.USER_AGENT)
             .setDefaultRequestProperties(mergedHeaders)
 
-        val trackSelector = DefaultTrackSelector(context).apply {
-            parameters = buildUponParameters()
-                .clearVideoSizeConstraints()
-                .setForceHighestSupportedBitrate(false)
-                .build()
-        }
-
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build()
     }
+
+    var saaqeStatusText by remember { mutableStateOf("SAAQE™ Auto HD") }
 
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
@@ -457,7 +462,14 @@ private fun NativeExoPlayerView(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(exoPlayer, trackSelector) {
+        val saaqe = SmartAdaptiveAutoQualityEngine(
+            exoPlayer = exoPlayer,
+            trackSelector = trackSelector,
+            onQualityStateChanged = { saaqeStatusText = it }
+        )
+        saaqe.start()
+
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -507,6 +519,7 @@ private fun NativeExoPlayerView(
         exoPlayer.playWhenReady = true
 
         onDispose {
+            saaqe.stop()
             hideJob?.cancel()
             onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
             exoPlayer.removeListener(listener)
@@ -728,17 +741,35 @@ private fun NativeExoPlayerView(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                text = listOfNotNull(
-                                    session.subtitle.takeIf { it.isNotBlank() },
-                                    resolution.serverName
-                                ).joinToString(" • "),
-                                color = CinemaGold,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = listOfNotNull(
+                                        session.subtitle.takeIf { it.isNotBlank() },
+                                        resolution.serverName
+                                    ).joinToString(" • "),
+                                    color = CinemaGold,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(CinemaRed.copy(alpha = 0.85f))
+                                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = saaqeStatusText,
+                                        color = TextWhite,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
                         }
                     }
 
