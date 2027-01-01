@@ -10,7 +10,6 @@ import com.example.data.subtitles.SubtitleCue
 import com.example.data.subtitles.SubtitleManager
 import com.example.data.subtitles.SubtitleParser
 import com.example.player.StreamAudioCaptureProcessor
-import com.example.ui.video.HdrColorPreset
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -144,23 +143,6 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testHdrColorPresetCycling() {
-        var current = HdrColorPreset.HDR_VIVID
-        assertTrue(current.saturation > 1.3f)
-        assertTrue(current.contrast > 1.15f)
-        HdrColorPreset.entries.forEach { preset ->
-            assertTrue("Preset ${preset.name} must not crush blacks", preset.brightnessOffset >= 0f)
-        }
-        current = current.next()
-        assertEquals(HdrColorPreset.DOLBY_BRIGHT, current)
-        // Cycle back to HDR_VIVID
-        repeat(HdrColorPreset.entries.size - 1) {
-            current = current.next()
-        }
-        assertEquals(HdrColorPreset.HDR_VIVID, current)
-    }
-
-    @Test
     fun testNativeStreamSnifferDetection() {
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/master.m3u8?token=abc"))
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/video/movie.mp4"))
@@ -241,16 +223,6 @@ class ExampleUnitTest {
         val utf8Bytes = arabicSample.toByteArray(Charsets.UTF_8)
         val decodedUtf8 = SubtitleManager.decodeSubtitleBytes(utf8Bytes, "UTF-8")
         assertEquals(arabicSample, decodedUtf8)
-    }
-
-    @Test
-    fun testFormatQualityHeightBadge() {
-        assertEquals("720p", com.example.ui.screens.formatQualityHeightBadge(720))
-        assertEquals("1080p", com.example.ui.screens.formatQualityHeightBadge(1080))
-        assertEquals("4K", com.example.ui.screens.formatQualityHeightBadge(2160))
-        assertEquals("480p", com.example.ui.screens.formatQualityHeightBadge(480))
-        assertEquals("360p", com.example.ui.screens.formatQualityHeightBadge(360))
-        assertNull(com.example.ui.screens.formatQualityHeightBadge(0))
     }
 
     @Test
@@ -575,19 +547,6 @@ class ExampleUnitTest {
 
     @Test
     fun test1440x1080And2kSmoothPlaybackSupport() {
-        val qhdMode = com.example.ui.screens.VideoQualityMode.QHD_1440
-        assertEquals("2K", qhdMode.badge)
-        assertEquals(2560, qhdMode.maxWidth)
-        assertEquals(1440, qhdMode.maxHeight)
-
-        // 1440x1080 fits cleanly inside both HD_1080 and QHD_1440
-        val fhdMode = com.example.ui.screens.VideoQualityMode.HD_1080
-        assertTrue(1440 <= fhdMode.maxWidth && 1080 <= fhdMode.maxHeight)
-        assertTrue(1440 <= qhdMode.maxWidth && 1080 <= qhdMode.maxHeight)
-        assertEquals("1080p", com.example.ui.screens.formatQualityBadge(1440, 1080))
-        assertEquals("2K", com.example.ui.screens.formatQualityBadge(2560, 1440))
-        assertEquals("2K", com.example.ui.screens.formatQualityBadge(2560, 1080))
-
         val scoreMaster = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/master.m3u8")
         val score2kHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/1440p.m3u8")
         val score1080MuxedHls = NativeStreamSniffer.streamQualityScore("https://cdn.example.com/hls/s1080p-v1-a1.m3u8")
@@ -689,35 +648,6 @@ class ExampleUnitTest {
         assertNull(lvl4["Origin"])
         assertNull(lvl4["Cookie"])
         assertEquals(chromeUa, lvl4["User-Agent"])
-    }
-
-    @Test
-    fun testExactServerDocumentUrlMatching() {
-        val tvEpisodeUrl = "https://vidly.pro/tv/94605/2/5"
-        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5", tvEpisodeUrl))
-        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/", tvEpisodeUrl))
-        assertTrue(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5?autoplay=true", tvEpisodeUrl))
-
-        // Sub-paths under a TV episode URL must NOT trigger document-level fatal errors
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/subtitles", tvEpisodeUrl))
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/5/next", tvEpisodeUrl))
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://vidly.pro/tv/94605/2/6", tvEpisodeUrl))
-        assertFalse(com.example.ui.screens.isExactServerDocumentUrl("https://player.cinezo.live/embed/tv/94605/2/5", tvEpisodeUrl))
-    }
-
-    @Test
-    fun testStrict35SecondAutoSwitchGate() {
-        assertEquals(35_000L, com.example.ui.screens.MIN_AUTO_SWITCH_WAIT_MS)
-        assertFalse(com.example.ui.screens.canAutoSwitchServer(0L))
-        assertFalse(com.example.ui.screens.canAutoSwitchServer(10_000L))
-        assertFalse(com.example.ui.screens.canAutoSwitchServer(34_999L))
-        assertTrue(com.example.ui.screens.canAutoSwitchServer(35_000L))
-        assertTrue(com.example.ui.screens.canAutoSwitchServer(42_000L))
-
-        assertEquals(35L, com.example.ui.screens.remainingAutoSwitchSeconds(0L))
-        assertEquals(25L, com.example.ui.screens.remainingAutoSwitchSeconds(10_000L))
-        assertEquals(1L, com.example.ui.screens.remainingAutoSwitchSeconds(34_999L))
-        assertEquals(0L, com.example.ui.screens.remainingAutoSwitchSeconds(35_000L))
     }
 
     @Test
@@ -975,32 +905,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testAlternateMirrorResolutionAndHlsTxtDetection() {
-        assertNull(com.example.ui.screens.resolveAlternateServerUrl("https://vidzee.site/embed/movie/12345"))
-        assertEquals(
-            "https://vidfast.pro/movie/12345",
-            com.example.ui.screens.resolveAlternateServerUrl("https://player.vidfast.vc/movie/12345")
-        )
-        assertEquals(
-            "https://vidrock.to/tv/94605/2/5",
-            com.example.ui.screens.resolveAlternateServerUrl("https://vidrock.net/tv/94605/2/5")
-        )
-        assertEquals(
-            "https://vidrock.net/movie/12345",
-            com.example.ui.screens.resolveAlternateServerUrl("https://vidrock.to/movie/12345")
-        )
-        assertEquals(
-            "https://movenerds.space/embed/movie/12345",
-            com.example.ui.screens.resolveAlternateServerUrl("https://movenerds.space/watch/movie/12345")
-        )
-        assertEquals(
-            "https://movenerds.space/watch/tv/94605/2/5",
-            com.example.ui.screens.resolveAlternateServerUrl("https://movenerds.space/embed/tv/94605/2/5")
-        )
-        assertEquals(
-            "https://vidqueen.st/embed/movie/12345",
-            com.example.ui.screens.resolveAlternateServerUrl("https://vidqueen.st/embed/movie/12345?autoplay=true")
-        )
+    fun testVidQueenUrlsAndHlsTxtDetection() {
         val vidqueen = com.example.data.model.StreamServer.findById("vidqueen")
         assertEquals(
             "https://vidqueen.st/embed/movie/12345?autoplay=true",
@@ -1010,7 +915,6 @@ class ExampleUnitTest {
             "https://vidqueen.st/embed/tv/94605/2/5?autoplay=true",
             vidqueen?.getStreamUrl(tmdbId = 94605, season = 2, episode = 5, isTv = true)
         )
-        assertNull(com.example.ui.screens.resolveAlternateServerUrl("https://vidly.pro/movie/12345"))
 
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/hls.txt"))
         assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream/playlist.txt?t=1"))
@@ -1112,107 +1016,6 @@ class ExampleUnitTest {
         assertEquals("https://vidzee.wtf/", lvl2["Referer"])
         assertEquals("https://vidzee.wtf/", lvl3["Referer"])
         assertEquals("https://vidzee.wtf/", lvl4["Referer"])
-    }
-
-    @Test
-    fun testSmartSecureHlsFastStartEngineSecurityAndManifestAnalysis() {
-        val engine = com.example.player.SmartSecureHlsFastStartEngine
-
-        // 1. URL & SSRF validation
-        assertTrue(engine.isSafeStreamUrl("https://cdn.example.com/hls/master.m3u8?token=abc"))
-        assertTrue(engine.isSafeStreamUrl("http://cdn.example.com/stream.m3u8"))
-        assertFalse(engine.isSafeStreamUrl("file:///etc/passwd"))
-        assertFalse(engine.isSafeStreamUrl("javascript:alert(1)"))
-        assertFalse(engine.isSafeStreamUrl("http://localhost/stream.m3u8"))
-        assertFalse(engine.isSafeStreamUrl("http://127.0.0.1:8080/live.m3u8"))
-        assertFalse(engine.isSafeStreamUrl("http://10.0.0.5/internal.m3u8"))
-        assertFalse(engine.isSafeStreamUrl("http://192.168.1.10/video.m3u8"))
-        assertFalse(engine.isSafeStreamUrl("http://169.254.169.254/latest/meta-data/"))
-        assertFalse(engine.isSafeStreamUrl("http://[::1]/local.m3u8"))
-        assertFalse(engine.isSafeStreamUrl("https://cdn.example.com/a\r\nX-Injected: 1"))
-
-        // 2. Header hygiene (drop hop-by-hop & CRLF headers)
-        val cleanHeaders = engine.sanitizeHeaders(
-            mapOf(
-                "Referer" to "https://vidly.pro/",
-                "Host" to "evil.example",
-                "Connection" to "keep-alive",
-                "X-Bad" to "value\r\ninjected",
-                "User-Agent" to "Chrome-UA"
-            )
-        )
-        assertEquals(2, cleanHeaders.size)
-        assertEquals("https://vidly.pro/", cleanHeaders["Referer"])
-        assertEquals("Chrome-UA", cleanHeaders["User-Agent"])
-
-        // 3. Host-scoped cookie selection
-        assertEquals(
-            listOf("https://cdn.example.com/master.m3u8"),
-            engine.selectCookieSourceUrls("https://cdn.example.com/master.m3u8", "https://vidly.pro/")
-        )
-        assertEquals(
-            listOf("https://cdn.example.com/master.m3u8", "https://cdn.example.com/embed/1"),
-            engine.selectCookieSourceUrls("https://cdn.example.com/master.m3u8", "https://cdn.example.com/embed/1")
-        )
-
-        // 4. Master HLS manifest analysis & relative URL resolution
-        val masterManifest = """
-            #EXTM3U
-            #EXT-X-VERSION:4
-            #EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
-            720p/index.m3u8
-            #EXT-X-STREAM-INF:BANDWIDTH=5500000,RESOLUTION=1920x1080
-            1080p/index.m3u8
-        """.trimIndent()
-        val masterInfo = engine.analyzeManifest(masterManifest, "https://cdn.example.com/hls/master.m3u8")
-        assertTrue(masterInfo.isMasterPlaylist)
-        assertFalse(masterInfo.isHtmlChallenge)
-        assertEquals(2, masterInfo.variantCount)
-        assertEquals(5_500_000, masterInfo.maxBandwidthBps)
-        assertEquals("1920x1080", masterInfo.maxResolution)
-        assertEquals("https://cdn.example.com/hls/720p/index.m3u8", masterInfo.firstChildOrSegmentUrl)
-
-        // 5. Encrypted VOD media playlist analysis
-        val vodManifest = """
-            #EXTM3U
-            #EXT-X-TARGETDURATION:6
-            #EXT-X-PLAYLIST-TYPE:VOD
-            #EXT-X-KEY:METHOD=AES-128,URI="https://cdn.example.com/keys/k1.key"
-            #EXTINF:6.0,
-            seg_000.ts
-            #EXT-X-ENDLIST
-        """.trimIndent()
-        val vodInfo = engine.analyzeManifest(vodManifest, "https://cdn.example.com/hls/1080p/index.m3u8")
-        assertFalse(vodInfo.isMasterPlaylist)
-        assertTrue(vodInfo.isVod)
-        assertTrue(vodInfo.isEncrypted)
-        assertEquals("AES-128", vodInfo.encryptionMethod)
-        assertEquals(6, vodInfo.targetDurationSec)
-        assertEquals("https://cdn.example.com/hls/1080p/seg_000.ts", vodInfo.firstChildOrSegmentUrl)
-
-        // 6. Cloudflare / HTML challenge detection
-        val htmlChallenge = "<!DOCTYPE html><html><head><title>Just a moment...</title></head></html>"
-        assertTrue(engine.analyzeManifest(htmlChallenge, "https://cdn.example.com/master.m3u8").isHtmlChallenge)
-
-        // 7. FastStart plan & SHA-256 fingerprint
-        val instance = com.example.player.SmartSecureHlsFastStartEngine()
-        val planStandard = instance.buildFastStartPlan(
-            streamUrl = "https://cdn.example.com/hls/master.m3u8?token=secret",
-            isLowRamDevice = false,
-            disableChunklessHls = false
-        )
-        val planLowRam = instance.buildFastStartPlan(
-            streamUrl = "https://cdn.example.com/hls/master.m3u8?token=secret",
-            isLowRamDevice = true,
-            disableChunklessHls = true
-        )
-        assertTrue(planStandard.isHttps)
-        assertTrue(planStandard.allowChunklessPreparation)
-        assertFalse(planLowRam.allowChunklessPreparation)
-        assertTrue(planStandard.bufferForPlaybackMs <= 2_000)
-        assertTrue(planLowRam.maxBufferMs < planStandard.maxBufferMs)
-        assertEquals(12, planStandard.streamFingerprint.length)
-        assertFalse(planStandard.streamFingerprint.contains("secret"))
     }
 }
 

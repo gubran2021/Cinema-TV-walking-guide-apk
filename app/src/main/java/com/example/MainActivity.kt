@@ -180,9 +180,6 @@ fun CinemaApp() {
     val favorites by storage.favorites.collectAsState()
     val history by storage.history.collectAsState()
     val favoriteServerId by storage.favoriteServerId.collectAsState()
-    val savedHwAccelMode by storage.hwAccelMode.collectAsState()
-    val savedVideoQualityMode by storage.videoQualityMode.collectAsState()
-    val savedPreferredQualityHeight by storage.preferredQualityHeight.collectAsState()
 
     var currentDestination by remember { mutableStateOf(AppDestination.HOME) }
     var visitedDestinations by remember { mutableStateOf(setOf(AppDestination.HOME)) }
@@ -592,12 +589,6 @@ fun CinemaApp() {
                 favoriteServerId = favoriteServerId,
                 initialServerId = activePlayer.initialServerId,
                 initialPositionMs = activePlayer.initialPositionMs,
-                initialHwAccelMode = savedHwAccelMode,
-                onSaveHwAccelMode = { modeName -> storage.setHwAccelMode(modeName) },
-                initialVideoQualityMode = savedVideoQualityMode,
-                initialPreferredQualityHeight = savedPreferredQualityHeight,
-                onSaveVideoQualityMode = { modeName -> storage.setVideoQualityMode(modeName) },
-                onSavePreferredQualityHeight = { height -> storage.setPreferredQualityHeight(height) },
                 onSaveProgress = { season, episode, positionMs, durationMs, serverId ->
                     storage.updateWatchProgress(
                         tmdbId = activePlayer.tmdbId,
