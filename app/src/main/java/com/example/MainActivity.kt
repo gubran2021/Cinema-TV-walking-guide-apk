@@ -743,6 +743,9 @@ fun CinemaApp() {
                             emitUiUpdate = false
                         )
                     }
+                },
+                onResolveImdbId = { tmdbId, isTv ->
+                    repository.getImdbId(tmdbId, isTv)
                 }
             )
         }

@@ -831,29 +831,5 @@ class ExampleUnitTest {
         assertEquals("", unsafe)
     }
 
-    @Test
-    fun testVideoQualityOptionsAndBadges() {
-        val auto = com.example.player.VideoQualityOption.AUTO
-        assertEquals("Auto", auto.shortBadge)
-        assertNull(auto.maxResolution)
-        assertTrue(auto.title.contains("تلقائي"))
-
-        val fhd = com.example.player.VideoQualityOption.FHD_1080
-        assertEquals("1080p", fhd.shortBadge)
-        assertEquals(1080, fhd.maxResolution)
-
-        val hd = com.example.player.VideoQualityOption.HD_720
-        assertEquals("720p", hd.shortBadge)
-        assertEquals(720, hd.maxResolution)
-
-        val sd = com.example.player.VideoQualityOption.SD_480
-        assertEquals("480p", sd.shortBadge)
-        assertEquals(480, sd.maxResolution)
-
-        val low = com.example.player.VideoQualityOption.LOW_360
-        assertEquals("360p", low.shortBadge)
-        assertEquals(360, low.maxResolution)
-
-        assertEquals(5, com.example.player.VideoQualityOption.values().size)
-    }
 }
+

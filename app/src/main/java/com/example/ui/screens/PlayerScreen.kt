@@ -43,21 +43,19 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
-import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.Subtitles
 import androidx.compose.material3.CircularProgressIndicator
@@ -73,6 +71,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +91,6 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -114,8 +112,6 @@ import com.example.data.extractor.ServerStreamResolver
 import com.example.data.model.PlayerSession
 import com.example.data.model.StreamResolution
 import com.example.player.SmartAdaptiveAutoQualityEngine
-import com.example.player.VideoQualityOption
-import com.example.ui.components.StreamQualityModal
 import com.example.data.subtitle.OnlineSubtitleService
 import com.example.data.subtitle.OnlineSubtitleTrack
 import com.example.data.subtitle.SubtitleCue
@@ -186,6 +182,7 @@ fun PlayerScreen(
         }
         scope.launch {
             isLoadingSubtitles = true
+            updateSubtitleStyle(subtitleStyle.copy(enabled = true))
             val cues = OnlineSubtitleService.downloadAndParse(track)
             if (selectedSubtitleTrack?.url == track.url) {
                 activeSubtitleCues = cues
@@ -205,10 +202,12 @@ fun PlayerScreen(
         subtitleRefreshNonce
     ) {
         val current = session ?: return@LaunchedEffect
-        val resolver = onResolveImdbId ?: return@LaunchedEffect
         if (current.tmdbId <= 0) return@LaunchedEffect
         isLoadingSubtitles = true
-        val imdbId = runCatching { resolver(current.tmdbId, current.isTv) }.getOrNull()
+        val imdbId = runCatching {
+            onResolveImdbId?.invoke(current.tmdbId, current.isTv)
+                ?: com.example.data.repository.TmdbRepository().getImdbId(current.tmdbId, current.isTv)
+        }.getOrNull()
         if (imdbId.isNullOrBlank()) {
             isLoadingSubtitles = false
             return@LaunchedEffect
@@ -220,9 +219,10 @@ fun PlayerScreen(
             episode = current.episode
         )
         subtitleTracks = fetched
-        if (fetched.isNotEmpty() && subtitleStyle.enabled && selectedSubtitleTrack == null) {
+        if (fetched.isNotEmpty()) {
             val preferred = fetched.firstOrNull { it.isArabic } ?: fetched.first()
             selectedSubtitleTrack = preferred
+            updateSubtitleStyle(subtitleStyle.copy(enabled = true))
             val cues = OnlineSubtitleService.downloadAndParse(preferred)
             if (selectedSubtitleTrack?.url == preferred.url) {
                 activeSubtitleCues = cues
@@ -395,17 +395,6 @@ private fun NativeExoPlayerView(
     }
 
     var saaqeStatusText by remember { mutableStateOf("SAAQE™ Auto HD") }
-    var selectedQuality by remember { mutableStateOf(VideoQualityOption.AUTO) }
-    var showQualityModal by remember { mutableStateOf(false) }
-
-    val saaqe = remember(exoPlayer, trackSelector) {
-        SmartAdaptiveAutoQualityEngine(
-            exoPlayer = exoPlayer,
-            trackSelector = trackSelector,
-            onQualityStateChanged = { saaqeStatusText = it }
-        )
-    }
-
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(0L) }
@@ -414,6 +403,7 @@ private fun NativeExoPlayerView(
     var showServerMenu by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    val currentSubtitleStyle by rememberUpdatedState(subtitleStyle)
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -423,7 +413,7 @@ private fun NativeExoPlayerView(
         hideJob?.cancel()
         hideJob = scope.launch {
             delay(5000)
-            if (!showServerMenu && !showQualityModal) {
+            if (!showServerMenu) {
                 showControls = false
             }
         }
@@ -462,24 +452,22 @@ private fun NativeExoPlayerView(
         if (showControls) scheduleAutoHide()
     }
 
-    BackHandler(enabled = showControls || showQualityModal || showServerMenu) {
-        if (showQualityModal) {
-            showQualityModal = false
-        } else if (showServerMenu) {
+    BackHandler(enabled = showControls) {
+        if (showServerMenu) {
             showServerMenu = false
         } else {
             showControls = false
         }
     }
 
-    DisposableEffect(saaqe) {
-        saaqe.start()
-        onDispose {
-            saaqe.stop()
-        }
-    }
-
     DisposableEffect(exoPlayer, trackSelector) {
+        val saaqe = SmartAdaptiveAutoQualityEngine(
+            exoPlayer = exoPlayer,
+            trackSelector = trackSelector,
+            onQualityStateChanged = { saaqeStatusText = it }
+        )
+        saaqe.start()
+
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -502,7 +490,7 @@ private fun NativeExoPlayerView(
                 }
                 // If audio is Arabic, do NOT show subtitles ("وإذا كان الصوت عربي لاتظهر الترجمة")
                 // If audio is NOT Arabic, enable subtitles ("إظاهر الترجمة والصوت المدمجة ويكون الصوت عربي واذا لم يجد العربي يكون انجليزي")
-                onSubtitleStyleChanged(subtitleStyle.copy(enabled = !isArabicAudio))
+                onSubtitleStyleChanged(currentSubtitleStyle.copy(enabled = !isArabicAudio))
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -523,12 +511,7 @@ private fun NativeExoPlayerView(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (session.servers.size > 1) {
-                    val nextIndex = (session.activeServerIndex + 1) % session.servers.size
-                    onSwitchServer(nextIndex)
-                } else {
-                    onFallbackToWeb()
-                }
+                onFallbackToWeb()
             }
         }
         exoPlayer.addListener(listener)
@@ -818,13 +801,10 @@ private fun NativeExoPlayerView(
                             modifier = Modifier.testTag("player_subtitles_button")
                         )
                         PlayerPillButton(
-                            text = "الجودة: ${selectedQuality.shortBadge}",
-                            icon = Icons.Filled.HighQuality,
-                            onClick = {
-                                showControls = false
-                                showQualityModal = true
-                            },
-                            modifier = Modifier.testTag("player_quality_button")
+                            text = "وضع الويب",
+                            icon = Icons.Filled.Language,
+                            onClick = onFallbackToWeb,
+                            modifier = Modifier.testTag("player_web_mode_button")
                         )
                         if (session.servers.isNotEmpty()) {
                             PlayerPillButton(
@@ -963,18 +943,6 @@ private fun NativeExoPlayerView(
                 }
             }
         }
-
-        if (showQualityModal) {
-            StreamQualityModal(
-                currentOption = selectedQuality,
-                onSelectQuality = { option ->
-                    selectedQuality = option
-                    saaqe.setQuality(option)
-                    triggerSeekFeedback(option.shortBadge)
-                },
-                onDismiss = { showQualityModal = false }
-            )
-        }
     }
 }
 
@@ -989,21 +957,8 @@ private fun WebEmbedPlayerView(
     onSaveProgress: (Long, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
-    var webErrorMessage by remember(resolution.embedUrl) { mutableStateOf<String?>(null) }
     var loadedEmbedUrl by remember(resolution.embedUrl) { mutableStateOf<String?>(null) }
     var hasInterceptedStream by remember(resolution.embedUrl) { mutableStateOf(false) }
-    var secondsElapsed by remember(resolution.embedUrl) { mutableIntStateOf(0) }
-
-    LaunchedEffect(resolution.embedUrl) {
-        secondsElapsed = 0
-        while (true) {
-            delay(1000)
-            secondsElapsed++
-        }
-    }
 
     fun loadResolutionInWebView(webView: WebView, target: StreamResolution.WebEmbed) {
         val headers = hashMapOf(
@@ -1022,7 +977,8 @@ private fun WebEmbedPlayerView(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(Color.Black),
+        contentAlignment = Alignment.Center
     ) {
         // Invisible Background Sniffer WebView
         AndroidView(
@@ -1110,9 +1066,6 @@ private fun WebEmbedPlayerView(
                             error: WebResourceError?
                         ) {
                             super.onReceivedError(view, request, error)
-                            if (request?.isForMainFrame == true) {
-                                webErrorMessage = "تعذّر الاتصال بالسيرفر (${resolution.serverName})."
-                            }
                         }
 
                         override fun shouldInterceptRequest(
@@ -1172,135 +1125,24 @@ private fun WebEmbedPlayerView(
                 webView.resumeTimers()
                 if (loadedEmbedUrl != resolution.embedUrl) {
                     loadedEmbedUrl = resolution.embedUrl
-                    webErrorMessage = null
                     hasInterceptedStream = false
                     loadResolutionInWebView(webView, resolution)
                 }
             },
             modifier = Modifier
                 .size(1.dp)
-                .alpha(0.01f)
+                .alpha(0.001f)
                 .testTag("web_embed_sniffer")
         )
 
-        // Native Cinema UI
-        Column(
+        // شاشة سوداء ودائرة حمراء تدور فقط من غير تعديل آخر
+        CircularProgressIndicator(
+            color = CinemaRed,
+            strokeWidth = 4.dp,
             modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp)
-        ) {
-            // Top Bar
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                PlayerPillButton(
-                    text = "رجوع",
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    onClick = onBack,
-                    modifier = Modifier.testTag("web_embed_back_button")
-                )
-
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(CinemaDark)
-                        .border(1.dp, CinemaCardBorder, RoundedCornerShape(20.dp))
-                        .padding(horizontal = 14.dp, vertical = 8.dp)
-                ) {
-                    Text(
-                        text = resolution.serverName,
-                        color = CinemaGold,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            // Center Native Loading & Server Switcher
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
-                    modifier = Modifier.widthIn(max = 520.dp)
-                ) {
-                    CircularProgressIndicator(
-                        color = CinemaRed,
-                        strokeWidth = 4.dp,
-                        modifier = Modifier
-                            .size(56.dp)
-                            .testTag("web_embed_loading_spinner")
-                    )
-
-                    Text(
-                        text = "جاري تحضير البث المباشر في المشغل المدمج...",
-                        color = TextWhite,
-                        fontSize = 20.sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Text(
-                        text = "${session.title} • جاري تخطي الإعلانات وتحديد الجودة تلقائياً...",
-                        color = TextGray,
-                        fontSize = 14.sp,
-                        textAlign = TextAlign.Center
-                    )
-
-                    if (secondsElapsed >= 6 || webErrorMessage != null) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        if (webErrorMessage != null) {
-                            Text(
-                                text = webErrorMessage ?: "",
-                                color = CinemaRed,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        } else {
-                            Text(
-                                text = "استغرق السيرفر وقتاً طويلاً؟ يمكنك التبديل إلى سيرفر بديل:",
-                                color = CinemaGold,
-                                fontSize = 13.sp,
-                                textAlign = TextAlign.Center
-                            )
-                        }
-
-                        if (session.servers.size > 1) {
-                            PlayerPillButton(
-                                text = "الانتقال للسيرفر التالي",
-                                icon = Icons.Filled.Refresh,
-                                onClick = {
-                                    val nextIdx = (session.activeServerIndex + 1) % session.servers.size
-                                    onSwitchServer(nextIdx)
-                                },
-                                modifier = Modifier.testTag("switch_next_server_button")
-                            )
-
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier
-                                    .padding(top = 8.dp)
-                                    .horizontalScroll(rememberScrollState())
-                            ) {
-                                session.servers.forEachIndexed { idx, srv ->
-                                    ServerChip(
-                                        text = srv.name,
-                                        active = idx == session.activeServerIndex,
-                                        onClick = { onSwitchServer(idx) }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
+                .size(56.dp)
+                .testTag("web_embed_loading_spinner")
+        )
     }
 }
 
