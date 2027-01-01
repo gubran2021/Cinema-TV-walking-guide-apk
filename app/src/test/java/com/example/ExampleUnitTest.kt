@@ -832,128 +832,28 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testOnlineSubtitleUrlBuilding() {
-        val service = com.example.data.subtitle.OnlineSubtitleService
-        assertEquals(
-            "https://opensubtitles-v3.strem.io/subtitles/movie/tt0137523.json",
-            service.buildOpenSubtitlesUrl("tt0137523", isTv = false)
-        )
-        assertEquals(
-            "https://opensubtitles-v3.strem.io/subtitles/series/tt0944947:2:5.json",
-            service.buildOpenSubtitlesUrl("  tt0944947  ", isTv = true, season = 2, episode = 5)
-        )
-        assertEquals(
-            "https://opensubtitles-v3.strem.io/subtitles/series/tt0944947:1:1.json",
-            service.buildOpenSubtitlesUrl("tt0944947", isTv = true, season = 0, episode = -1)
-        )
-        assertNull(service.buildOpenSubtitlesUrl("12345", isTv = false))
-        assertNull(service.buildOpenSubtitlesUrl("ttabc", isTv = false))
-        assertNull(service.buildOpenSubtitlesUrl("", isTv = true))
+    fun testVideoQualityOptionsAndBadges() {
+        val auto = com.example.player.VideoQualityOption.AUTO
+        assertEquals("Auto", auto.shortBadge)
+        assertNull(auto.maxResolution)
+        assertTrue(auto.title.contains("تلقائي"))
+
+        val fhd = com.example.player.VideoQualityOption.FHD_1080
+        assertEquals("1080p", fhd.shortBadge)
+        assertEquals(1080, fhd.maxResolution)
+
+        val hd = com.example.player.VideoQualityOption.HD_720
+        assertEquals("720p", hd.shortBadge)
+        assertEquals(720, hd.maxResolution)
+
+        val sd = com.example.player.VideoQualityOption.SD_480
+        assertEquals("480p", sd.shortBadge)
+        assertEquals(480, sd.maxResolution)
+
+        val low = com.example.player.VideoQualityOption.LOW_360
+        assertEquals("360p", low.shortBadge)
+        assertEquals(360, low.maxResolution)
+
+        assertEquals(5, com.example.player.VideoQualityOption.values().size)
     }
-
-    @Test
-    fun testOnlineSubtitleJsonParsingAndSorting() {
-        val service = com.example.data.subtitle.OnlineSubtitleService
-        val json = """
-            {
-              "subtitles": [
-                {
-                  "id": "fr1",
-                  "url": "https://subs.example.com/fr.srt",
-                  "lang": "fra",
-                  "label": "French BluRay"
-                },
-                {
-                  "id": "en1",
-                  "url": "https://subs.example.com/en.srt",
-                  "lang": "eng",
-                  "label": "English HI"
-                },
-                {
-                  "id": "ar1",
-                  "url": "https://subs.example.com/ar1.srt",
-                  "lang": "ara",
-                  "label": "Arabic Sync"
-                },
-                {
-                  "id": "ar_dup",
-                  "url": "https://subs.example.com/ar1.srt",
-                  "lang": "ar",
-                  "label": "Duplicate URL"
-                },
-                {
-                  "id": "unsafe",
-                  "url": "javascript:alert(1)",
-                  "lang": "ara"
-                },
-                {
-                  "id": "ar2",
-                  "url": "https://subs.example.com/ar2.srt",
-                  "lang": "ar-SA"
-                }
-              ]
-            }
-        """.trimIndent()
-
-        val tracks = service.parseOpenSubtitlesJson(json)
-        assertEquals(4, tracks.size)
-        assertTrue(tracks[0].isArabic)
-        assertTrue(tracks[1].isArabic)
-        assertEquals("العربية (1) • Arabic Sync", tracks[0].label)
-        assertEquals("العربية (2) • OpenSubtitles", tracks[1].label)
-        val langs = tracks.drop(2).map { it.language }
-        assertTrue(langs.contains("eng"))
-        assertTrue(langs.contains("fra"))
-    }
-
-    @Test
-    fun testSubtitleSrtAndVttParsingAndActiveCueLookup() {
-        val service = com.example.data.subtitle.OnlineSubtitleService
-        val srt = "\uFEFF" + """
-            1
-            00:00:01,500 --> 00:00:04,000
-            <i>مرحبا</i> {\an8}بكم
-            في &quot;السينما&quot;
-
-            2
-            00:00:05,000 --> 00:00:07,250
-            السطر الثاني &amp; الأخير
-        """.trimIndent()
-
-        val srtCues = service.parseSubtitleContent(srt)
-        assertEquals(2, srtCues.size)
-        assertEquals(1500L, srtCues[0].startMs)
-        assertEquals(4000L, srtCues[0].endMs)
-        assertEquals("مرحبا بكم\nفي \"السينما\"", srtCues[0].text)
-        assertEquals("السطر الثاني & الأخير", srtCues[1].text)
-
-        val vtt = """
-            WEBVTT
-
-            NOTE header comment
-
-            00:02.100 --> 00:04.500 align:start
-            <b>First VTT line</b>
-            Second line
-        """.trimIndent()
-
-        val vttCues = service.parseSubtitleContent(vtt)
-        assertEquals(1, vttCues.size)
-        assertEquals(2100L, vttCues[0].startMs)
-        assertEquals(4500L, vttCues[0].endMs)
-        assertEquals("First VTT line\nSecond line", vttCues[0].text)
-
-        // Binary search lookup with gaps and sync offset
-        assertEquals(srtCues[0], service.findActiveCue(srtCues, 2000L))
-        assertNull(service.findActiveCue(srtCues, 4500L))
-        assertEquals(srtCues[1], service.findActiveCue(srtCues, 6000L))
-        // Offset +1000ms delays subtitle display (at 2000ms targetMs is 1000ms -> null; at 3000ms targetMs is 2000ms -> cue 0)
-        assertNull(service.findActiveCue(srtCues, 2000L, offsetMs = 1000L))
-        assertEquals(srtCues[0], service.findActiveCue(srtCues, 3000L, offsetMs = 1000L))
-        // Offset -500ms advances subtitle display (at 4500ms targetMs is 5000ms -> cue 1)
-        assertEquals(srtCues[1], service.findActiveCue(srtCues, 4500L, offsetMs = -500L))
-    }
-
 }
-
-

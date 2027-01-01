@@ -1,9 +1,9 @@
 package com.example.data.subtitle
 
 import com.example.data.extractor.ServerStreamResolver
+import com.squareup.moshi.Moshi
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import com.squareup.moshi.Moshi
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.nio.charset.Charset
@@ -156,7 +156,6 @@ object OnlineSubtitleService {
 
     private fun decodeSubtitleBytes(bytes: ByteArray, isArabic: Boolean): String {
         if (bytes.isEmpty()) return ""
-        // Handle UTF-8 BOM
         if (bytes.size >= 3 &&
             bytes[0] == 0xEF.toByte() &&
             bytes[1] == 0xBB.toByte() &&
@@ -165,7 +164,6 @@ object OnlineSubtitleService {
             return String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
         }
         val utf8 = String(bytes, Charsets.UTF_8)
-        // If Arabic subtitle contains replacement chars, fallback to Windows-1256 (Arabic ANSI)
         if (isArabic && utf8.contains('\uFFFD')) {
             return runCatching {
                 String(bytes, Charset.forName("windows-1256"))

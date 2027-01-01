@@ -34,7 +34,7 @@ data class SubtitleStylePrefs(
         const val MIN_FONT_SIZE_SP = 16
         const val MAX_FONT_SIZE_SP = 50
         const val DEFAULT_FONT_SIZE_SP = 38
-        const val DEFAULT_BG_OPACITY = 0.65f
+        const val DEFAULT_BG_OPACITY = 0.0f
 
         const val COLOR_WHITE = 0xFFFFFFFFL
         const val COLOR_GOLD = 0xFFF5C518L
