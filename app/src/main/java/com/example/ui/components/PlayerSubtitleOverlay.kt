@@ -101,17 +101,10 @@ fun SubtitleOverlayView(
         ) {
             Box(
                 modifier = Modifier
-                    .widthIn(max = 920.dp)
-                    .then(
-                        if (style.bgOpacity > 0.01f) {
-                            Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = style.bgOpacity))
-                                .padding(horizontal = 16.dp, vertical = 7.dp)
-                        } else {
-                            Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                        }
-                    )
+                    .widthIn(max = 880.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = style.bgOpacity))
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
                     .testTag("player_subtitle_overlay"),
                 contentAlignment = Alignment.Center
             ) {
@@ -120,14 +113,14 @@ fun SubtitleOverlayView(
                     style = TextStyle(
                         color = textColor,
                         fontSize = style.fontSizeSp.sp,
-                        lineHeight = (style.fontSizeSp + 10).sp,
+                        lineHeight = (style.fontSizeSp + 9).sp,
                         fontWeight = FontWeight.Bold,
                         textAlign = TextAlign.Center,
                         textDirection = TextDirection.ContentOrRtl,
                         shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.98f),
-                            offset = Offset(2f, 2f),
-                            blurRadius = 6f
+                            color = Color.Black.copy(alpha = 0.95f),
+                            offset = Offset(1.5f, 1.5f),
+                            blurRadius = 4f
                         )
                     )
                 )
@@ -183,7 +176,7 @@ fun OnlineSubtitlesModal(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "الترجمات أون لاين والتنسيق (حجم 38)",
+                        text = "الترجمات أون لاين وتنسيق الخط",
                         color = TextWhite,
                         fontSize = 18.sp,
                         fontWeight = FontWeight.Bold,
@@ -211,7 +204,7 @@ fun OnlineSubtitlesModal(
                     }
                 }
 
-                // Live Preview Box
+                // Live Preview Box matching the exact player overlay look
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -224,30 +217,23 @@ fun OnlineSubtitlesModal(
                     val previewColor = Color(style.textColorHex)
                     Box(
                         modifier = Modifier
-                            .then(
-                                if (style.bgOpacity > 0.01f) {
-                                    Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(Color.Black.copy(alpha = style.bgOpacity))
-                                        .padding(horizontal = 16.dp, vertical = 7.dp)
-                                } else {
-                                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                                }
-                            )
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = style.bgOpacity))
+                            .padding(horizontal = 16.dp, vertical = 7.dp)
                     ) {
                         Text(
-                            text = if (style.enabled) "معاينة حجم 38 وشكل الترجمة" else "الترجمة مخفية تلقائياً لوجود صوت عربي",
+                            text = if (style.enabled) "معاينة حجم وشكل الترجمة العربية" else "الترجمة متوقفة حالياً",
                             style = TextStyle(
                                 color = if (style.enabled) previewColor else TextGray,
                                 fontSize = style.fontSizeSp.sp,
-                                lineHeight = (style.fontSizeSp + 10).sp,
+                                lineHeight = (style.fontSizeSp + 9).sp,
                                 fontWeight = FontWeight.Bold,
                                 textAlign = TextAlign.Center,
                                 textDirection = TextDirection.ContentOrRtl,
                                 shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.98f),
-                                    offset = Offset(2f, 2f),
-                                    blurRadius = 6f
+                                    color = Color.Black.copy(alpha = 0.95f),
+                                    offset = Offset(1.5f, 1.5f),
+                                    blurRadius = 4f
                                 )
                             )
                         )
@@ -270,6 +256,7 @@ fun OnlineSubtitlesModal(
 
                     Spacer(modifier = Modifier.weight(1f))
 
+                    // Font Size Stepper
                     Text(
                         text = "الحجم: ${style.fontSizeSp}",
                         color = TextWhite,
@@ -320,7 +307,7 @@ fun OnlineSubtitlesModal(
                         swatchColor = CinemaCyan
                     )
 
-                    val opacityPresets = listOf(0f to "بدون خلفية (مطابق للصورة)", 0.4f to "شفاف", 0.65f to "قياسي")
+                    val opacityPresets = listOf(0f to "بدون خلفية", 0.4f to "شفاف", 0.65f to "قياسي", 0.85f to "داكن")
                     opacityPresets.forEach { (opacity, label) ->
                         val isMatch = kotlin.math.abs(style.bgOpacity - opacity) < 0.08f
                         SubtitleOptionChip(
@@ -367,7 +354,7 @@ fun OnlineSubtitlesModal(
 
                 // Online Tracks List
                 Text(
-                    text = "الترجمات المتاحة أون لاين (${tracks.size}) - تلقائي عربي",
+                    text = "الترجمات المتاحة أون لاين (${tracks.size})",
                     color = CinemaGold,
                     fontSize = 14.sp,
                     fontWeight = FontWeight.Bold
@@ -388,7 +375,7 @@ fun OnlineSubtitlesModal(
                             )
                             Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = "جاري البحث وتحميل الترجمة العربية تلقائياً...",
+                                text = "جاري البحث عن الترجمات أون لاين...",
                                 color = TextGray,
                                 fontSize = 13.sp
                             )
@@ -435,7 +422,7 @@ fun OnlineSubtitlesModal(
                                 val isSelected = style.enabled && selectedTrack?.url == track.url
                                 SubtitleTrackRow(
                                     label = track.label,
-                                    badge = if (track.isArabic) "عربي (تلقائي)" else track.language.uppercase(),
+                                    badge = if (track.isArabic) "عربي" else track.language.uppercase(),
                                     isSelected = isSelected,
                                     onClick = {
                                         onStyleChange(style.copy(enabled = true))
@@ -505,7 +492,7 @@ private fun SubtitleTrackRow(
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(if (badge.contains("عربي")) CinemaRed.copy(alpha = 0.85f) else CinemaSurfaceVariant)
+                .background(if (badge == "عربي") CinemaRed.copy(alpha = 0.85f) else CinemaSurfaceVariant)
                 .padding(horizontal = 8.dp, vertical = 3.dp)
         ) {
             Text(
