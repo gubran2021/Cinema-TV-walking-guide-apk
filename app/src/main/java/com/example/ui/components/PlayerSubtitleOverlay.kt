@@ -190,20 +190,20 @@ fun OnlineSubtitlesModal(
     ) {
         Card(
             modifier = Modifier
-                .fillMaxWidth(0.92f)
-                .widthIn(max = 680.dp)
-                .heightIn(max = 600.dp)
-                .padding(16.dp),
-            shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = CinemaDark),
-            border = BorderStroke(1.dp, CinemaGold.copy(alpha = 0.55f))
+                .fillMaxWidth(0.86f)
+                .widthIn(max = 460.dp)
+                .heightIn(max = 430.dp)
+                .padding(10.dp),
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = CinemaDark.copy(alpha = 0.56f)),
+            border = BorderStroke(1.dp, CinemaGold.copy(alpha = 0.45f))
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 // Header
                 Row(
@@ -214,14 +214,16 @@ fun OnlineSubtitlesModal(
                         imageVector = Icons.Filled.Subtitles,
                         contentDescription = null,
                         tint = CinemaGold,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(20.dp)
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = "الترجمات أون لاين وتنسيق الخط",
                         color = TextWhite,
-                        fontSize = 18.sp,
+                        fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(
@@ -231,7 +233,8 @@ fun OnlineSubtitlesModal(
                         Icon(
                             imageVector = Icons.Filled.Refresh,
                             contentDescription = "تحديث الترجمات",
-                            tint = CinemaGold
+                            tint = CinemaGold,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                     IconButton(
@@ -241,44 +244,45 @@ fun OnlineSubtitlesModal(
                         Icon(
                             imageVector = Icons.Filled.Close,
                             contentDescription = "إغلاق",
-                            tint = TextGray
+                            tint = TextWhite,
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
 
-                // Live Preview Box matching the exact player overlay look
+                // Compact Transparent Live Preview Box
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(CinemaBlack)
-                        .border(1.dp, CinemaCardBorder, RoundedCornerShape(12.dp))
-                        .padding(vertical = 18.dp, horizontal = 16.dp),
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color.Black.copy(alpha = 0.30f))
+                        .border(1.dp, CinemaCardBorder.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                        .padding(vertical = 10.dp, horizontal = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     val previewColor = Color(style.textColorHex)
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(RoundedCornerShape(6.dp))
                             .background(Color.Black.copy(alpha = style.bgOpacity))
-                            .padding(horizontal = 16.dp, vertical = 7.dp)
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
                     ) {
                         OutlinedSubtitleText(
-                            text = if (style.enabled) "معاينة حجم وشكل الترجمة العربية" else "الترجمة متوقفة حالياً",
+                            text = if (style.enabled) "معاينة شكل الترجمة" else "الترجمة متوقفة",
                             textColor = if (style.enabled) previewColor else TextGray,
-                            fontSizeSp = style.fontSizeSp
+                            fontSizeSp = style.fontSizeSp.coerceIn(14, 24)
                         )
                     }
                 }
 
-                // Enable / Disable + Font Size + Timing Row
+                // Enable / Disable + Font Size Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     SubtitleOptionChip(
-                        text = if (style.enabled) "الترجمة: مفعّلة" else "الترجمة: متوقفة",
+                        text = if (style.enabled) "مفعّلة" else "متوقفة",
                         active = style.enabled,
                         icon = if (style.enabled) Icons.Filled.Subtitles else Icons.Filled.SubtitlesOff,
                         onClick = { onStyleChange(style.copy(enabled = !style.enabled)) },
@@ -287,11 +291,10 @@ fun OnlineSubtitlesModal(
 
                     Spacer(modifier = Modifier.weight(1f))
 
-                    // Font Size Stepper
                     Text(
                         text = "الحجم: ${style.fontSizeSp}",
                         color = TextWhite,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Bold
                     )
                     SubtitleIconChip(
@@ -314,10 +317,10 @@ fun OnlineSubtitlesModal(
                     )
                 }
 
-                // Color & Background Opacity & Sync Controls
+                // Color & Background Opacity Controls
                 FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     SubtitleOptionChip(
                         text = "أبيض",
@@ -352,14 +355,14 @@ fun OnlineSubtitlesModal(
                 // Sync Offset Controls
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val offsetSec = style.offsetMs / 1000.0
                     Text(
-                        text = "مزامنة التوقيت: ${if (offsetSec >= 0) "+" else ""}${"%.1f".format(offsetSec)} ث",
-                        color = TextGray,
-                        fontSize = 13.sp,
+                        text = "التوقيت: ${if (offsetSec >= 0) "+" else ""}${"%.1f".format(offsetSec)} ث",
+                        color = TextWhite.copy(alpha = 0.88f),
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.weight(1f)
                     )
@@ -387,7 +390,7 @@ fun OnlineSubtitlesModal(
                 Text(
                     text = "الترجمات المتاحة أون لاين (${tracks.size})",
                     color = CinemaGold,
-                    fontSize = 14.sp,
+                    fontSize = 13.sp,
                     fontWeight = FontWeight.Bold
                 )
 
@@ -396,19 +399,19 @@ fun OnlineSubtitlesModal(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(vertical = 18.dp),
+                                .padding(vertical = 12.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             CircularProgressIndicator(
                                 color = CinemaGold,
-                                modifier = Modifier.size(28.dp)
+                                modifier = Modifier.size(22.dp)
                             )
-                            Spacer(modifier = Modifier.width(12.dp))
+                            Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "جاري البحث عن الترجمات أون لاين...",
-                                color = TextGray,
-                                fontSize = 13.sp
+                                text = "جاري البحث واختيار التوقيت الأنسب...",
+                                color = TextWhite.copy(alpha = 0.85f),
+                                fontSize = 12.sp
                             )
                         }
                     }
@@ -418,14 +421,14 @@ fun OnlineSubtitlesModal(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(CinemaSurface)
-                                .padding(16.dp),
+                                .background(Color.Black.copy(alpha = 0.30f))
+                                .padding(12.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = statusMessage ?: "لا توجد ترجمات متاحة لهذا العمل حالياً.",
                                 color = TextGray,
-                                fontSize = 13.sp,
+                                fontSize = 12.sp,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -433,10 +436,10 @@ fun OnlineSubtitlesModal(
 
                     else -> {
                         LazyColumn(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(max = 200.dp)
+                                .heightIn(max = 148.dp)
                         ) {
                             item(key = "subtitle_off") {
                                 SubtitleTrackRow(
@@ -484,9 +487,9 @@ private fun SubtitleTrackRow(
             .clip(RoundedCornerShape(10.dp))
             .background(
                 when {
-                    isSelected -> CinemaSurfaceVariant
-                    isFocused -> CinemaSurfaceVariant.copy(alpha = 0.75f)
-                    else -> CinemaSurface
+                    isSelected -> CinemaSurfaceVariant.copy(alpha = 0.72f)
+                    isFocused -> CinemaSurfaceVariant.copy(alpha = 0.58f)
+                    else -> Color.Black.copy(alpha = 0.30f)
                 }
             )
             .border(
@@ -494,42 +497,42 @@ private fun SubtitleTrackRow(
                 color = when {
                     isFocused -> FocusBorderGlow
                     isSelected -> CinemaGold
-                    else -> Color.Transparent
+                    else -> Color.White.copy(alpha = 0.10f)
                 },
                 shape = RoundedCornerShape(10.dp)
             )
             .onFocusChanged { isFocused = it.isFocused }
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Icon(
             imageVector = if (isSelected) Icons.Filled.CheckCircle else Icons.Filled.Subtitles,
             contentDescription = null,
             tint = if (isSelected) CinemaGold else TextGray,
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(18.dp)
         )
-        Spacer(modifier = Modifier.width(10.dp))
+        Spacer(modifier = Modifier.width(8.dp))
         Text(
             text = label,
             color = TextWhite,
-            fontSize = 13.sp,
+            fontSize = 12.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         Box(
             modifier = Modifier
                 .clip(RoundedCornerShape(6.dp))
-                .background(if (badge == "عربي") CinemaRed.copy(alpha = 0.85f) else CinemaSurfaceVariant)
-                .padding(horizontal = 8.dp, vertical = 3.dp)
+                .background(if (badge == "عربي") CinemaRed.copy(alpha = 0.85f) else Color.Black.copy(alpha = 0.45f))
+                .padding(horizontal = 7.dp, vertical = 2.dp)
         ) {
             Text(
                 text = badge,
                 color = TextWhite,
-                fontSize = 11.sp,
+                fontSize = 10.sp,
                 fontWeight = FontWeight.Bold
             )
         }
@@ -551,13 +554,13 @@ private fun SubtitleOptionChip(
         shape = RoundedCornerShape(10.dp),
         color = when {
             isFocused -> CinemaGold
-            active -> CinemaRed
-            else -> CinemaSurfaceVariant
+            active -> CinemaRed.copy(alpha = 0.85f)
+            else -> Color.Black.copy(alpha = 0.36f)
         },
         contentColor = if (isFocused) CinemaBlack else TextWhite,
         border = BorderStroke(
             width = if (isFocused) 2.dp else 1.dp,
-            color = if (isFocused) FocusBorderGlow else CinemaCardBorder
+            color = if (isFocused) FocusBorderGlow else CinemaCardBorder.copy(alpha = 0.55f)
         ),
         modifier = modifier
             .height(48.dp)
@@ -565,24 +568,24 @@ private fun SubtitleOptionChip(
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(horizontal = 12.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp)
         ) {
             if (icon != null) {
-                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(imageVector = icon, contentDescription = null, modifier = Modifier.size(16.dp))
             }
             if (swatchColor != null) {
                 Box(
                     modifier = Modifier
-                        .size(12.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .size(10.dp)
+                        .clip(RoundedCornerShape(5.dp))
                         .background(swatchColor)
-                        .border(1.dp, CinemaBlack, RoundedCornerShape(6.dp))
+                        .border(1.dp, CinemaBlack, RoundedCornerShape(5.dp))
                 )
             }
             Text(
                 text = text,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
@@ -601,11 +604,11 @@ private fun SubtitleIconChip(
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(10.dp),
-        color = if (isFocused) CinemaGold else CinemaSurfaceVariant,
+        color = if (isFocused) CinemaGold else Color.Black.copy(alpha = 0.36f),
         contentColor = if (isFocused) CinemaBlack else TextWhite,
         border = BorderStroke(
             width = if (isFocused) 2.dp else 1.dp,
-            color = if (isFocused) FocusBorderGlow else CinemaCardBorder
+            color = if (isFocused) FocusBorderGlow else CinemaCardBorder.copy(alpha = 0.55f)
         ),
         modifier = modifier
             .size(48.dp)
@@ -615,7 +618,7 @@ private fun SubtitleIconChip(
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                modifier = Modifier.size(20.dp)
+                modifier = Modifier.size(18.dp)
             )
         }
     }

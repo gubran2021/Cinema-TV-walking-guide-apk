@@ -2,12 +2,16 @@ package com.example.data.subtitle
 
 import com.example.data.extractor.ServerStreamResolver
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import com.squareup.moshi.Moshi
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.nio.charset.Charset
 import java.util.concurrent.TimeUnit
+import kotlin.math.abs
 
 object OnlineSubtitleService {
 
@@ -281,5 +285,82 @@ object OnlineSubtitleService {
             }
         }
         return null
+    }
+
+    /**
+     * Scores how well a parsed subtitle's timeline fits a video's actual duration.
+     * Higher scores indicate a closer match (avoiding wrong-FPS, extended-cut, or forced-only tracks).
+     */
+    fun scoreTimingMatch(cues: List<SubtitleCue>, videoDurationMs: Long): Int {
+        if (cues.isEmpty()) return -10_000
+        var score = 0
+
+        // Prefer full dialogue tracks over tiny forced-only snippets
+        score += when {
+            cues.size >= 300 -> 150
+            cues.size >= 120 -> 110
+            cues.size >= 50 -> 60
+            cues.size >= 15 -> 10
+            else -> -200
+        }
+
+        val firstStartMs = cues.first().startMs
+        val lastEndMs = cues.maxOf { it.endMs }
+
+        // Reward tracks with valid dialogue starting reasonably early
+        if (firstStartMs in 0L..900_000L) {
+            score += 30
+        }
+
+        if (videoDurationMs > 60_000L) {
+            val endDiffMs = lastEndMs - videoDurationMs
+            when {
+                // Ideal: last line ends within 0..10 minutes before credits end (or up to 30s after)
+                endDiffMs in -600_000L..30_000L -> {
+                    val idealTarget = videoDurationMs - 180_000L // ~3 min credits allowance
+                    val distMinutes = (abs(lastEndMs - idealTarget) / 60_000L).toInt()
+                    score += (400 - distMinutes * 25).coerceAtLeast(220)
+                }
+                // Slightly early end (10..20 min before end)
+                endDiffMs in -1_200_000L..-600_001L -> score += 120
+                // Slight overshoot (30s..2min past video end)
+                endDiffMs in 30_001L..120_000L -> score += 60
+                // Major overshoot (>2min past video end) -> likely wrong cut or FPS
+                endDiffMs > 120_000L -> score -= 350
+                // Ends far too early (<65% of video duration) -> incomplete or mismatched
+                lastEndMs < (videoDurationMs * 0.65).toLong() -> score -= 350
+                else -> score -= 120
+            }
+
+            // Reward realistic coverage ratio across the runtime
+            val coverage = (lastEndMs - firstStartMs).toDouble() / videoDurationMs.toDouble()
+            if (coverage in 0.72..1.01) {
+                score += 100
+            }
+        }
+
+        return score
+    }
+
+    suspend fun selectBestMatchingTrack(
+        candidates: List<OnlineSubtitleTrack>,
+        videoDurationMs: Long,
+        maxCandidates: Int = 5
+    ): Pair<OnlineSubtitleTrack, List<SubtitleCue>>? = coroutineScope {
+        if (candidates.isEmpty()) return@coroutineScope null
+        val arabicCandidates = candidates.filter { it.isArabic }
+        val pool = (if (arabicCandidates.isNotEmpty()) arabicCandidates else candidates)
+            .take(maxCandidates.coerceAtLeast(1))
+
+        val evaluated = pool.map { track ->
+            async(Dispatchers.IO) {
+                val cues = downloadAndParse(track)
+                if (cues.isEmpty()) null
+                else Triple(track, cues, scoreTimingMatch(cues, videoDurationMs))
+            }
+        }.awaitAll().filterNotNull()
+
+        val best = evaluated.maxByOrNull { it.third } ?: return@coroutineScope null
+        best.first to best.second
     }
 }

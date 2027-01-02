@@ -1013,4 +1013,41 @@ class ExampleUnitTest {
         assertNull(com.example.ui.screens.resolveNextServerIndex(0, 0, emptySet()))
     }
 
+    @Test
+    fun testVideoQualityLabelFormatting() {
+        assertEquals("4K (2160p)", com.example.ui.screens.formatVideoQualityLabel(2160))
+        assertEquals("2K (1440p)", com.example.ui.screens.formatVideoQualityLabel(1440))
+        assertEquals("1080p", com.example.ui.screens.formatVideoQualityLabel(1080))
+        assertEquals("720p", com.example.ui.screens.formatVideoQualityLabel(720))
+        assertEquals("480p", com.example.ui.screens.formatVideoQualityLabel(480))
+    }
+
+    @Test
+    fun testSubtitleTimingMatchScoring() {
+        val service = com.example.data.subtitle.OnlineSubtitleService
+        val movieDurationMs = 90L * 60_000L // 90 minutes
+
+        val syncedCues = (0 until 400).map { i ->
+            val start = 30_000L + i * 13_000L
+            com.example.data.subtitle.SubtitleCue(start, start + 2_500L, "سطر $i")
+        } // ends around ~87m12s (fits 90m movie perfectly)
+
+        val overshootCues = (0 until 400).map { i ->
+            val start = 60_000L + i * 15_000L
+            com.example.data.subtitle.SubtitleCue(start, start + 2_500L, "سطر $i")
+        } // ends around ~101m (mismatched cut/FPS)
+
+        val forcedCues = listOf(
+            com.example.data.subtitle.SubtitleCue(120_000L, 123_000L, "بعد يومين"),
+            com.example.data.subtitle.SubtitleCue(3_600_000L, 3_603_000L, "لندن")
+        )
+
+        val syncedScore = service.scoreTimingMatch(syncedCues, movieDurationMs)
+        val overshootScore = service.scoreTimingMatch(overshootCues, movieDurationMs)
+        val forcedScore = service.scoreTimingMatch(forcedCues, movieDurationMs)
+
+        assertTrue(syncedScore > overshootScore)
+        assertTrue(syncedScore > forcedScore)
+    }
+
 }

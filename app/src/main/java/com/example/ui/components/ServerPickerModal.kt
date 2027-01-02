@@ -76,8 +76,8 @@ fun ServerPickerModal(
                 .fillMaxWidth(0.95f)
                 .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = CinemaDark),
-            border = androidx.compose.foundation.BorderStroke(1.dp, CinemaGold.copy(alpha = 0.5f))
+            colors = CardDefaults.cardColors(containerColor = CinemaDark.copy(alpha = 0.54f)),
+            border = androidx.compose.foundation.BorderStroke(1.dp, CinemaGold.copy(alpha = 0.45f))
         ) {
             Column(
                 modifier = Modifier
@@ -136,9 +136,9 @@ fun ServerPickerModal(
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
                                     when {
-                                        isSelected -> CinemaSurfaceVariant
-                                        isFocused -> CinemaSurface
-                                        else -> CinemaSurface.copy(alpha = 0.6f)
+                                        isSelected -> CinemaSurfaceVariant.copy(alpha = 0.68f)
+                                        isFocused -> CinemaSurface.copy(alpha = 0.62f)
+                                        else -> Color.Black.copy(alpha = 0.30f)
                                     }
                                 )
                                 .border(

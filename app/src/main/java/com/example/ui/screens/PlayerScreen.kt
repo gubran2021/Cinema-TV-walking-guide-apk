@@ -46,11 +46,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -101,6 +101,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
@@ -170,13 +171,25 @@ fun PlayerScreen(
     }
     var showSubtitlesModal by remember { mutableStateOf(false) }
     var subtitleRefreshNonce by remember { mutableIntStateOf(0) }
+    var activeVideoDurationMs by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableLongStateOf(0L)
+    }
+    var didUserManuallySelectSubtitle by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf(false)
+    }
+    var didMatchSubtitleWithDuration by remember(session?.tmdbId, session?.isTv, session?.season, session?.episode) {
+        mutableStateOf(false)
+    }
 
     fun updateSubtitleStyle(next: SubtitleStylePrefs) {
         subtitleStyle = next
         SubtitleStyleStorage.save(context, next)
     }
 
-    fun selectAndLoadTrack(track: OnlineSubtitleTrack?) {
+    fun selectAndLoadTrack(track: OnlineSubtitleTrack?, isManual: Boolean = true) {
+        if (isManual) {
+            didUserManuallySelectSubtitle = true
+        }
         selectedSubtitleTrack = track
         if (track == null) {
             activeSubtitleCues = emptyList()
@@ -229,16 +242,38 @@ fun PlayerScreen(
             isLoadingSubtitles = false
             return@LaunchedEffect
         }
-        // Auto-load the first Arabic track (or top track) when subtitles are enabled
-        if (subtitleStyle.enabled && selectedSubtitleTrack == null) {
-            val preferred = fetched.firstOrNull { it.isArabic } ?: fetched.first()
-            selectedSubtitleTrack = preferred
-            val cues = OnlineSubtitleService.downloadAndParse(preferred)
-            if (selectedSubtitleTrack?.url == preferred.url) {
-                activeSubtitleCues = cues
+        // Automatically select the subtitle track whose timing best matches the movie/episode
+        if (subtitleStyle.enabled && !didUserManuallySelectSubtitle && selectedSubtitleTrack == null) {
+            val matched = OnlineSubtitleService.selectBestMatchingTrack(
+                candidates = fetched,
+                videoDurationMs = activeVideoDurationMs
+            )
+            if (matched != null) {
+                selectedSubtitleTrack = matched.first
+                activeSubtitleCues = matched.second
+                if (activeVideoDurationMs > 60_000L) {
+                    didMatchSubtitleWithDuration = true
+                }
             }
         }
         isLoadingSubtitles = false
+    }
+
+    // Re-score once the real video duration is known so timing matches the active cut/release
+    LaunchedEffect(activeVideoDurationMs > 60_000L, subtitleTracks) {
+        if (activeVideoDurationMs <= 60_000L || subtitleTracks.isEmpty()) return@LaunchedEffect
+        if (!subtitleStyle.enabled || didUserManuallySelectSubtitle || didMatchSubtitleWithDuration) {
+            return@LaunchedEffect
+        }
+        val matched = OnlineSubtitleService.selectBestMatchingTrack(
+            candidates = subtitleTracks,
+            videoDurationMs = activeVideoDurationMs
+        )
+        if (matched != null && !didUserManuallySelectSubtitle) {
+            selectedSubtitleTrack = matched.first
+            activeSubtitleCues = matched.second
+            didMatchSubtitleWithDuration = true
+        }
     }
 
     DisposableEffect(Unit) {
@@ -283,12 +318,10 @@ fun PlayerScreen(
         session?.episode,
         session?.customUrl
     ) { mutableStateOf(false) }
-    var autoSwitchBanner by remember { mutableStateOf<String?>(null) }
 
     val handleManualSwitchServer: (Int) -> Unit = { serverIdx ->
         autoTriedServerIndices = setOf(serverIdx)
         allServersTimedOut = false
-        autoSwitchBanner = null
         onSwitchServer(serverIdx)
     }
 
@@ -305,19 +338,9 @@ fun PlayerScreen(
             triedIndices = updatedTried
         )
         if (nextIdx != null) {
-            val nextName = current.servers.getOrNull(nextIdx)?.name.orEmpty()
-            autoSwitchBanner = "لم يستجب السيرفر بعد 35 ثانية، جاري الانتقال إلى $nextName..."
             onSwitchServer(nextIdx)
         } else {
             allServersTimedOut = true
-            autoSwitchBanner = null
-        }
-    }
-
-    LaunchedEffect(autoSwitchBanner) {
-        if (autoSwitchBanner != null) {
-            delay(3500)
-            autoSwitchBanner = null
         }
     }
 
@@ -351,15 +374,6 @@ fun PlayerScreen(
                         )
                     }
                 }
-                PlayerPillButton(
-                    text = "رجوع",
-                    icon = Icons.AutoMirrored.Filled.ArrowBack,
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(24.dp)
-                        .testTag("player_loading_back_button")
-                )
             }
         } else {
             when (val resolution = session.resolution) {
@@ -377,7 +391,11 @@ fun PlayerScreen(
                         onStreamReady = {
                             hasStreamAppeared = true
                             allServersTimedOut = false
-                            autoSwitchBanner = null
+                        },
+                        onVideoDurationChanged = { dur ->
+                            if (dur > 60_000L && kotlin.math.abs(dur - activeVideoDurationMs) > 5_000L) {
+                                activeVideoDurationMs = dur
+                            }
                         },
                         onNextEpisode = onNextEpisode,
                         onSaveProgress = onSaveProgress,
@@ -389,42 +407,13 @@ fun PlayerScreen(
                     WebEmbedPlayerView(
                         session = session,
                         resolution = resolution,
-                        subtitleCues = activeSubtitleCues,
-                        subtitleStyle = subtitleStyle,
                         allServersTimedOut = allServersTimedOut,
-                        onOpenSubtitles = { showSubtitlesModal = true },
-                        onBack = onBack,
                         onSwitchServer = handleManualSwitchServer,
                         onStreamIntercepted = onStreamIntercepted,
-                        onNextEpisode = onNextEpisode,
                         onSaveProgress = onSaveProgress,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = autoSwitchBanner != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 72.dp, start = 24.dp, end = 24.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(CinemaDark.copy(alpha = 0.92f))
-                    .border(1.dp, CinemaGold.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
-                    .padding(horizontal = 18.dp, vertical = 10.dp)
-            ) {
-                Text(
-                    text = autoSwitchBanner.orEmpty(),
-                    color = CinemaGold,
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold
-                )
             }
         }
     }
@@ -457,6 +446,7 @@ private fun NativeExoPlayerView(
     onSwitchServer: (Int) -> Unit,
     onFallbackToWeb: () -> Unit,
     onStreamReady: () -> Unit,
+    onVideoDurationChanged: (Long) -> Unit,
     onNextEpisode: () -> Boolean,
     onSaveProgress: (Long, Long) -> Unit,
     modifier: Modifier = Modifier
@@ -503,8 +493,17 @@ private fun NativeExoPlayerView(
     var durationMs by remember { mutableLongStateOf(0L) }
     var showControls by remember { mutableStateOf(false) }
     var showServerMenu by remember { mutableStateOf(false) }
+    var showQualityMenu by remember { mutableStateOf(false) }
+    var availableQualities by remember(resolution.streamUrl) {
+        mutableStateOf<List<VideoQualityOption>>(emptyList())
+    }
+    var selectedQualityId by remember(resolution.streamUrl) {
+        mutableStateOf<String?>(null)
+    }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var showMiniSeekbar by remember { mutableStateOf(false) }
+    var miniSeekbarJob by remember { mutableStateOf<Job?>(null) }
     var isArabicAudio by remember(resolution.streamUrl) { mutableStateOf(false) }
     var isEmbeddedSubtitleArabic by remember(resolution.streamUrl) { mutableStateOf(false) }
     var embeddedSubtitleText by remember(resolution.streamUrl) { mutableStateOf<String?>(null) }
@@ -517,7 +516,7 @@ private fun NativeExoPlayerView(
         hideJob?.cancel()
         hideJob = scope.launch {
             delay(5000)
-            if (!showServerMenu) {
+            if (!showServerMenu && !showQualityMenu) {
                 showControls = false
             }
         }
@@ -531,6 +530,15 @@ private fun NativeExoPlayerView(
         }
     }
 
+    fun triggerMiniSeekbar() {
+        showMiniSeekbar = true
+        miniSeekbarJob?.cancel()
+        miniSeekbarJob = scope.launch {
+            delay(800)
+            showMiniSeekbar = false
+        }
+    }
+
     fun seekBy(deltaMs: Long) {
         val max = exoPlayer.duration.coerceAtLeast(0L)
         val target = if (max > 1_000L) {
@@ -540,8 +548,7 @@ private fun NativeExoPlayerView(
         }
         exoPlayer.seekTo(target)
         currentPosMs = target
-        val secs = (deltaMs / 1000L).toInt()
-        triggerSeekFeedback(if (secs >= 0) "+${secs} ث" else "${secs} ث")
+        triggerMiniSeekbar()
         if (showControls) scheduleAutoHide()
     }
 
@@ -556,11 +563,50 @@ private fun NativeExoPlayerView(
         if (showControls) scheduleAutoHide()
     }
 
-    BackHandler(enabled = showControls) {
-        if (showServerMenu) {
-            showServerMenu = false
+    fun applyVideoQuality(option: VideoQualityOption?) {
+        selectedQualityId = option?.id
+        val builder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        if (option == null) {
+            builder.clearVideoSizeConstraints()
         } else {
-            showControls = false
+            var matchedGroup: Tracks.Group? = null
+            var matchedTrackIndex = -1
+            var bestBitrate = -1
+            for (group in exoPlayer.currentTracks.groups) {
+                if (group.type != C.TRACK_TYPE_VIDEO) continue
+                for (i in 0 until group.length) {
+                    if (!group.isTrackSupported(i)) continue
+                    val format = group.getTrackFormat(i)
+                    if (format.height == option.height) {
+                        val bitrate = format.bitrate.coerceAtLeast(0)
+                        if (bitrate >= bestBitrate) {
+                            bestBitrate = bitrate
+                            matchedGroup = group
+                            matchedTrackIndex = i
+                        }
+                    }
+                }
+            }
+            if (matchedGroup != null && matchedTrackIndex >= 0) {
+                builder.setOverrideForType(
+                    TrackSelectionOverride(matchedGroup.mediaTrackGroup, listOf(matchedTrackIndex))
+                )
+            } else if (option.height > 0) {
+                builder.setMaxVideoSize(Int.MAX_VALUE, option.height)
+            }
+        }
+        trackSelector.parameters = builder.build()
+        triggerSeekFeedback(if (option == null) "الجودة: تلقائي" else "الجودة: ${option.label}")
+        showQualityMenu = false
+        scheduleAutoHide()
+    }
+
+    BackHandler(enabled = showControls) {
+        when {
+            showQualityMenu -> showQualityMenu = false
+            showServerMenu -> showServerMenu = false
+            else -> showControls = false
         }
     }
 
@@ -589,6 +635,7 @@ private fun NativeExoPlayerView(
             override fun onTracksChanged(tracks: Tracks) {
                 var detectedArabicAudio = false
                 var detectedArabicSub = false
+                val detectedQualities = mutableMapOf<Int, VideoQualityOption>()
                 for (group in tracks.groups) {
                     if (group.type == C.TRACK_TYPE_AUDIO) {
                         for (i in 0 until group.length) {
@@ -608,8 +655,26 @@ private fun NativeExoPlayerView(
                                 }
                             }
                         }
+                    } else if (group.type == C.TRACK_TYPE_VIDEO) {
+                        for (i in 0 until group.length) {
+                            if (!group.isTrackSupported(i)) continue
+                            val format = group.getTrackFormat(i)
+                            val h = format.height
+                            if (h <= 0) continue
+                            val bitrate = format.bitrate.coerceAtLeast(0)
+                            val existing = detectedQualities[h]
+                            if (existing == null || bitrate > existing.bitrate) {
+                                detectedQualities[h] = VideoQualityOption(
+                                    id = "h_$h",
+                                    label = formatVideoQualityLabel(h),
+                                    height = h,
+                                    bitrate = bitrate
+                                )
+                            }
+                        }
                     }
                 }
+                availableQualities = detectedQualities.values.sortedByDescending { it.height }
                 isArabicAudio = detectedArabicAudio
                 isEmbeddedSubtitleArabic = detectedArabicSub
                 if (detectedArabicAudio) {
@@ -691,6 +756,9 @@ private fun NativeExoPlayerView(
         while (true) {
             currentPosMs = exoPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            if (durationMs > 60_000L) {
+                onVideoDurationChanged(durationMs)
+            }
             if (tick % 2 == 0 && exoPlayer.isPlaying && currentPosMs > 5_000L) {
                 onSaveProgress(currentPosMs, durationMs)
             }
@@ -868,7 +936,7 @@ private fun NativeExoPlayerView(
         } else 0f
 
         AnimatedVisibility(
-            visible = !showControls && seekFeedbackText != null,
+            visible = !showControls && showMiniSeekbar,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
@@ -972,13 +1040,13 @@ private fun NativeExoPlayerView(
                         horizontalArrangement = Arrangement.spacedBy(14.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        PlayerPillButton(
-                            text = when (resizeMode) {
-                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> "تكبير (Zoom)"
-                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "ملء الشاشة"
-                                else -> "أصل الفيديو"
-                            },
-                            icon = Icons.Filled.AspectRatio,
+                        var isZoomFocused by remember { mutableStateOf(false) }
+                        val zoomDescription = when (resizeMode) {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> "تغيير مقاس العرض: مناسب"
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "تغيير مقاس العرض: ملء الشاشة"
+                            else -> "تغيير مقاس العرض: أصل الفيديو"
+                        }
+                        Surface(
                             onClick = {
                                 resizeMode = when (resizeMode) {
                                     AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -987,8 +1055,26 @@ private fun NativeExoPlayerView(
                                 }
                                 scheduleAutoHide()
                             },
-                            modifier = Modifier.testTag("player_zoom_button")
-                        )
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isZoomFocused) CinemaGold else CinemaSurface.copy(alpha = 0.9f),
+                            contentColor = if (isZoomFocused) CinemaBlack else TextWhite,
+                            border = BorderStroke(
+                                width = if (isZoomFocused) 2.dp else 1.dp,
+                                color = if (isZoomFocused) FocusBorderGlow else CinemaCardBorder
+                            ),
+                            modifier = Modifier
+                                .size(48.dp)
+                                .onFocusChanged { isZoomFocused = it.isFocused }
+                                .testTag("player_zoom_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = Icons.Filled.AspectRatio,
+                                    contentDescription = zoomDescription,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
                         Column {
                             Text(
                                 text = session.title,
@@ -1016,20 +1102,18 @@ private fun NativeExoPlayerView(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(CinemaSurfaceVariant)
-                                .border(1.dp, CinemaCardBorder, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 10.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "✨ AI Dark Scene Enhancer",
-                                color = CinemaGold,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                        val activeQualityLabel = availableQualities
+                            .firstOrNull { it.id == selectedQualityId }?.label ?: "تلقائي"
+                        PlayerPillButton(
+                            text = activeQualityLabel,
+                            icon = Icons.Filled.HighQuality,
+                            onClick = {
+                                showServerMenu = false
+                                showQualityMenu = !showQualityMenu
+                                scheduleAutoHide()
+                            },
+                            modifier = Modifier.testTag("player_quality_button")
+                        )
                         PlayerPillButton(
                             text = "الترجمة",
                             icon = Icons.Filled.Subtitles,
@@ -1044,11 +1128,60 @@ private fun NativeExoPlayerView(
                                 text = "السيرفرات",
                                 icon = Icons.Filled.Dns,
                                 onClick = {
+                                    showQualityMenu = false
                                     showServerMenu = !showServerMenu
                                     scheduleAutoHide()
                                 },
                                 modifier = Modifier.testTag("player_servers_button")
                             )
+                        }
+                    }
+                }
+
+                // Vertical Quality Picker Overlay
+                if (showQualityMenu) {
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(top = 64.dp)
+                            .width(220.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(CinemaDark.copy(alpha = 0.45f))
+                            .border(1.dp, CinemaCardBorder.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "جودة العرض",
+                            color = TextWhite,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 280.dp)
+                                .verticalScroll(rememberScrollState())
+                        ) {
+                            ServerChip(
+                                text = "تلقائي (Auto)",
+                                active = selectedQualityId == null,
+                                onClick = { applyVideoQuality(null) },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("player_quality_option_auto")
+                            )
+                            availableQualities.forEach { quality ->
+                                ServerChip(
+                                    text = quality.label,
+                                    active = quality.id == selectedQualityId,
+                                    onClick = { applyVideoQuality(quality) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("player_quality_option_${quality.height}p")
+                                )
+                            }
                         }
                     }
                 }
@@ -1061,8 +1194,8 @@ private fun NativeExoPlayerView(
                             .padding(top = 64.dp)
                             .width(240.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .background(CinemaDark)
-                            .border(1.dp, CinemaCardBorder, RoundedCornerShape(16.dp))
+                            .background(CinemaDark.copy(alpha = 0.45f))
+                            .border(1.dp, CinemaCardBorder.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -1353,13 +1486,13 @@ private fun ServerChip(
         shape = RoundedCornerShape(10.dp),
         color = when {
             isFocused -> CinemaGold
-            active -> CinemaRed
-            else -> CinemaSurfaceVariant
+            active -> CinemaRed.copy(alpha = 0.85f)
+            else -> Color.Black.copy(alpha = 0.34f)
         },
         contentColor = if (isFocused) CinemaBlack else TextWhite,
         border = BorderStroke(
             width = if (isFocused) 2.dp else 1.dp,
-            color = if (isFocused) FocusBorderGlow else Color.Transparent
+            color = if (isFocused) FocusBorderGlow else Color.White.copy(alpha = 0.14f)
         ),
         modifier = modifier
             .height(48.dp)
@@ -1387,19 +1520,13 @@ private fun ServerChip(
 private fun WebEmbedPlayerView(
     session: PlayerSession,
     resolution: StreamResolution.WebEmbed,
-    subtitleCues: List<SubtitleCue>,
-    subtitleStyle: SubtitleStylePrefs,
     allServersTimedOut: Boolean = false,
-    onOpenSubtitles: () -> Unit,
-    onBack: () -> Unit,
     onSwitchServer: (Int) -> Unit,
     onStreamIntercepted: (StreamResolution.DirectStream) -> Unit,
-    onNextEpisode: () -> Boolean,
     onSaveProgress: (Long, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    var showControls by remember { mutableStateOf(false) }
     var showServers by remember { mutableStateOf(false) }
     var webCurrentPosMs by remember(resolution.embedUrl) { mutableLongStateOf(0L) }
     var isWebLoading by remember(resolution.embedUrl) { mutableStateOf(true) }
@@ -1410,34 +1537,12 @@ private fun WebEmbedPlayerView(
         session.failedDirectServerIds
     ) { mutableStateOf(false) }
     var loadedEmbedUrl by remember { mutableStateOf<String?>(null) }
-    var isWebPlaying by remember { mutableStateOf(true) }
-    var seekFeedbackText by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var didApplyInitialResume by remember(resolution.embedUrl, session.resumePositionMs) {
         mutableStateOf(false)
     }
 
     val rootFocusRequester = remember { FocusRequester() }
-    val playPauseFocusRequester = remember { FocusRequester() }
-    var hideJob by remember { mutableStateOf<Job?>(null) }
-
-    fun scheduleAutoHide() {
-        hideJob?.cancel()
-        hideJob = scope.launch {
-            delay(5000)
-            if (!showServers) {
-                showControls = false
-            }
-        }
-    }
-
-    fun triggerFeedback(label: String) {
-        seekFeedbackText = label
-        scope.launch {
-            delay(800)
-            if (seekFeedbackText == label) seekFeedbackText = null
-        }
-    }
 
     fun loadResolutionInWebView(webView: WebView, target: StreamResolution.WebEmbed) {
         if (!ServerStreamResolver.isSafeHttpUrl(target.embedUrl)) return
@@ -1459,7 +1564,6 @@ private fun WebEmbedPlayerView(
 
     DisposableEffect(Unit) {
         onDispose {
-            hideJob?.cancel()
             webViewRef?.apply {
                 stopLoading()
                 onPause()
@@ -1471,12 +1575,9 @@ private fun WebEmbedPlayerView(
         }
     }
 
-    val hasActiveWebSubtitles = subtitleStyle.enabled && subtitleCues.isNotEmpty()
-    LaunchedEffect(webViewRef, resolution.embedUrl, session.resumePositionMs, hasActiveWebSubtitles) {
-        var tick = 0
+    LaunchedEffect(webViewRef, resolution.embedUrl, session.resumePositionMs) {
         while (true) {
-            delay(if (hasActiveWebSubtitles) 500 else 3000)
-            tick++
+            delay(3000)
             val wv = webViewRef ?: continue
             val resumeSec = if (!didApplyInitialResume && session.resumePositionMs > 5_000L) {
                 session.resumePositionMs / 1000.0
@@ -1548,7 +1649,7 @@ private fun WebEmbedPlayerView(
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
                     val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
                     if (pos > 0L) webCurrentPosMs = pos
-                    if (pos > 1_000L && (!hasActiveWebSubtitles || tick % 6 == 0)) {
+                    if (pos > 1_000L) {
                         onSaveProgress(pos, dur)
                     }
                 }
@@ -1556,100 +1657,8 @@ private fun WebEmbedPlayerView(
         }
     }
 
-    fun jsTogglePlayPause() {
-        val nextPlaying = !isWebPlaying
-        isWebPlaying = nextPlaying
-        triggerFeedback(if (nextPlaying) "تشغيل" else "إيقاف مؤقت")
-        if (showControls) scheduleAutoHide()
-        webViewRef?.evaluateJavascript(
-            """
-            (function() {
-              function toggleInWin(w) {
-                try {
-                  if (typeof w.jwplayer === 'function') {
-                    var p = w.jwplayer();
-                    if (p && p.getState) {
-                      if (p.getState() === 'playing') p.pause(); else p.play();
-                      return true;
-                    }
-                  }
-                } catch(e) {}
-                try {
-                  var v = w.document.querySelector('video');
-                  if (v) {
-                    if (v.paused) v.play(); else v.pause();
-                    return true;
-                  }
-                } catch(e) {}
-                return false;
-              }
-              if (toggleInWin(window)) return;
-              try {
-                var frames = document.querySelectorAll('iframe');
-                for (var i = 0; i < frames.length; i++) {
-                  try {
-                    if (frames[i].contentWindow && toggleInWin(frames[i].contentWindow)) return;
-                  } catch(e) {}
-                }
-              } catch(e) {}
-              var btn = document.querySelector('.jw-icon-playback, .vjs-play-control, .plyr__control[data-plyr="play"], button[aria-label*="Play" i]');
-              if (btn) btn.click();
-            })();
-            """.trimIndent(),
-            null
-        )
-    }
-
-    fun jsSeekBy(seconds: Int) {
-        triggerFeedback(if (seconds >= 0) "+${seconds} ث" else "${seconds} ث")
-        if (showControls) scheduleAutoHide()
-        webViewRef?.evaluateJavascript(
-            """
-            (function() {
-              function seekInWin(w) {
-                try {
-                  if (typeof w.jwplayer === 'function') {
-                    var p = w.jwplayer();
-                    if (p && typeof p.getPosition === 'function') {
-                      var dur = (typeof p.getDuration === 'function') ? p.getDuration() : 0;
-                      var pos = p.getPosition() + ($seconds);
-                      var target = (dur && isFinite(dur) && dur > 1) ? Math.min(dur - 1, Math.max(0, pos)) : Math.max(0, pos);
-                      p.seek(target);
-                      return true;
-                    }
-                  }
-                } catch(e) {}
-                try {
-                  var v = w.document.querySelector('video');
-                  if (v && !isNaN(v.currentTime)) {
-                    var vDur = (v.duration && isFinite(v.duration) && v.duration > 1) ? v.duration - 1 : Infinity;
-                    v.currentTime = Math.min(vDur, Math.max(0, v.currentTime + ($seconds)));
-                    return true;
-                  }
-                } catch(e) {}
-                return false;
-              }
-              if (seekInWin(window)) return;
-              try {
-                var frames = document.querySelectorAll('iframe');
-                for (var i = 0; i < frames.length; i++) {
-                  try {
-                    if (frames[i].contentWindow && seekInWin(frames[i].contentWindow)) return;
-                  } catch(e) {}
-                }
-              } catch(e) {}
-            })();
-            """.trimIndent(),
-            null
-        )
-    }
-
-    BackHandler(enabled = showControls) {
-        if (showServers) {
-            showServers = false
-        } else {
-            showControls = false
-        }
+    BackHandler(enabled = showServers) {
+        showServers = false
     }
 
     LaunchedEffect(resolution.embedUrl) {
@@ -1657,12 +1666,8 @@ private fun WebEmbedPlayerView(
         isWebLoading = false
     }
 
-    LaunchedEffect(showControls) {
-        if (showControls) {
-            runCatching { playPauseFocusRequester.requestFocus() }
-        } else {
-            runCatching { rootFocusRequester.requestFocus() }
-        }
+    LaunchedEffect(Unit) {
+        runCatching { rootFocusRequester.requestFocus() }
     }
 
     Box(
@@ -1671,62 +1676,6 @@ private fun WebEmbedPlayerView(
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
             .focusable()
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.MediaPlayPause, Key.MediaPlay, Key.MediaPause -> {
-                        jsTogglePlayPause()
-                        true
-                    }
-                    Key.MediaRewind -> {
-                        jsSeekBy(-10)
-                        true
-                    }
-                    Key.MediaFastForward -> {
-                        jsSeekBy(10)
-                        true
-                    }
-                    Key.MediaNext, Key.ChannelUp -> onNextEpisode()
-                    Key.DirectionLeft -> {
-                        if (!showControls) {
-                            jsSeekBy(-10)
-                            true
-                        } else {
-                            scheduleAutoHide()
-                            false
-                        }
-                    }
-                    Key.DirectionRight -> {
-                        if (!showControls) {
-                            jsSeekBy(10)
-                            true
-                        } else {
-                            scheduleAutoHide()
-                            false
-                        }
-                    }
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
-                        if (!showControls) {
-                            jsTogglePlayPause()
-                            true
-                        } else {
-                            scheduleAutoHide()
-                            false
-                        }
-                    }
-                    Key.DirectionUp, Key.DirectionDown, Key.Menu -> {
-                        if (!showControls) {
-                            showControls = true
-                            scheduleAutoHide()
-                            true
-                        } else {
-                            scheduleAutoHide()
-                            false
-                        }
-                    }
-                    else -> false
-                }
-            }
     ) {
         AndroidView(
             factory = { ctx ->
@@ -1951,7 +1900,7 @@ private fun WebEmbedPlayerView(
                 .testTag("web_embed_sniffer")
         )
 
-        // شاشة سوداء ودائرة حمراء تدور فقط (بدون إظهار وضع الويب أبداً)
+        // شاشة سوداء ودائرة حمراء تدور فقط (بدون قائمة مشغل الويب وبدون ترجمة)
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -1976,149 +1925,24 @@ private fun WebEmbedPlayerView(
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    if (session.servers.size > 1) {
+                    if (session.servers.size > 1 && !showServers) {
                         PlayerPillButton(
                             text = "فتح السيرفرات",
                             icon = Icons.Filled.Dns,
-                            onClick = {
-                                showControls = true
-                                showServers = true
-                                scheduleAutoHide()
-                            },
+                            onClick = { showServers = true },
                             modifier = Modifier.testTag("web_embed_retry_servers_button")
                         )
                     }
-                }
-            }
-        }
-
-        val activeWebCue = if (subtitleStyle.enabled) {
-            OnlineSubtitleService.findActiveCue(subtitleCues, webCurrentPosMs, subtitleStyle.offsetMs)
-        } else null
-        SubtitleOverlayView(
-            text = activeWebCue?.text,
-            style = subtitleStyle,
-            controlsVisible = showControls,
-            modifier = Modifier.align(Alignment.BottomCenter)
-        )
-
-        AnimatedVisibility(
-            visible = seekFeedbackText != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .padding(top = 20.dp)
-        ) {
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(CinemaBlack.copy(alpha = 0.78f))
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-            ) {
-                Text(
-                    text = seekFeedbackText.orEmpty(),
-                    color = CinemaGold,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
-        ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                // Top Bar
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(CinemaBlack.copy(alpha = 0.88f))
-                        .padding(horizontal = 24.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            PlayerPillButton(
-                                text = "رجوع",
-                                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                                onClick = onBack,
-                                modifier = Modifier.testTag("web_player_back_button")
-                            )
-                            Column {
-                                Text(
-                                    text = session.title,
-                                    color = TextWhite,
-                                    fontSize = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = resolution.serverName,
-                                    color = CinemaGold,
-                                    fontSize = 12.sp
-                                )
-                            }
-                        }
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            PlayerPillButton(
-                                text = "الترجمة",
-                                icon = Icons.Filled.Subtitles,
-                                onClick = {
-                                    showControls = false
-                                    onOpenSubtitles()
-                                },
-                                modifier = Modifier.testTag("web_player_subtitles_button")
-                            )
-                            if (session.servers.size > 1) {
-                                PlayerPillButton(
-                                    text = "السيرفرات",
-                                    icon = Icons.Filled.Dns,
-                                    onClick = {
-                                        showServers = !showServers
-                                        scheduleAutoHide()
-                                    },
-                                    modifier = Modifier.testTag("web_player_servers_button")
-                                )
-                            }
-                            if (session.currentEpisodeIndex >= 0 &&
-                                session.currentEpisodeIndex + 1 < session.episodes.size
-                            ) {
-                                PlayerPillButton(
-                                    text = "الحلقة التالية",
-                                    icon = Icons.Filled.SkipNext,
-                                    onClick = { onNextEpisode() },
-                                    modifier = Modifier.testTag("web_player_next_button")
-                                )
-                            }
-                        }
-                    }
-
-                    if (showServers) {
+                    if (showServers && session.servers.size > 1) {
                         Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
-                                .align(Alignment.End)
                                 .width(240.dp)
                                 .clip(RoundedCornerShape(14.dp))
-                                .background(CinemaDark)
-                                .border(1.dp, CinemaCardBorder, RoundedCornerShape(14.dp))
+                                .background(CinemaDark.copy(alpha = 0.45f))
+                                .border(1.dp, CinemaCardBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                                 .padding(12.dp)
-                                .heightIn(max = 280.dp)
+                                .heightIn(max = 260.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
                             session.servers.forEachIndexed { idx, srv ->
@@ -2134,45 +1958,6 @@ private fun WebEmbedPlayerView(
                             }
                         }
                     }
-                }
-
-                // Bottom Remote Transport Bar for Web Player
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomCenter)
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(Color.Transparent, CinemaBlack.copy(alpha = 0.92f))
-                            )
-                        )
-                        .padding(horizontal = 24.dp, vertical = 20.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    PlayerIconButton(
-                        icon = Icons.Filled.FastRewind,
-                        contentDescription = "تراجع 10 ثوانٍ",
-                        onClick = { jsSeekBy(-10) },
-                        modifier = Modifier.testTag("web_player_rewind_button")
-                    )
-                    Spacer(modifier = Modifier.width(18.dp))
-                    PlayerIconButton(
-                        icon = if (isWebPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = if (isWebPlaying) "إيقاف مؤقت" else "تشغيل",
-                        isPrimary = true,
-                        onClick = { jsTogglePlayPause() },
-                        modifier = Modifier
-                            .focusRequester(playPauseFocusRequester)
-                            .testTag("web_player_play_pause_button")
-                    )
-                    Spacer(modifier = Modifier.width(18.dp))
-                    PlayerIconButton(
-                        icon = Icons.Filled.FastForward,
-                        contentDescription = "تقديم 10 ثوانٍ",
-                        onClick = { jsSeekBy(10) },
-                        modifier = Modifier.testTag("web_player_forward_button")
-                    )
                 }
             }
         }
@@ -2254,5 +2039,18 @@ internal fun resolveNextServerIndex(
         if (candidate !in triedIndices) return candidate
     }
     return null
+}
+
+internal data class VideoQualityOption(
+    val id: String,
+    val label: String,
+    val height: Int,
+    val bitrate: Int
+)
+
+internal fun formatVideoQualityLabel(height: Int): String = when {
+    height >= 2160 -> "4K (${height}p)"
+    height >= 1440 -> "2K (${height}p)"
+    else -> "${height}p"
 }
 
