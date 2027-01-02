@@ -49,6 +49,15 @@ object StreamExtractor {
         }
     }
 
+    const val DEFAULT_TMDB_ID = 1515392
+
+    /**
+     * Parses a user-entered TMDB ID safely, falling back to [fallback] if blank or non-positive.
+     */
+    fun parseValidTmdbId(raw: String, fallback: Int = DEFAULT_TMDB_ID): Int {
+        return raw.trim().toIntOrNull()?.takeIf { it > 0 } ?: fallback
+    }
+
     /**
      * Inspects a streaming page and attempts to sniff direct .m3u8, .mpd, .mp4, or master playlists with high precision
      */
@@ -62,8 +71,10 @@ object StreamExtractor {
                 .header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
                 .build()
 
-            val response = httpClient.newCall(request).execute()
-            val body = response.body?.string()?.replace("\\/", "/") ?: return@runCatching null
+            val body = httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@runCatching null
+                response.body?.string()?.replace("\\/", "/") ?: return@runCatching null
+            }
 
             // Comprehensive patterns for difficult and hidden stream URLs
             val patterns = listOf(

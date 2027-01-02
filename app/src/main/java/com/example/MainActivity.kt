@@ -508,31 +508,37 @@ fun CinemaApp() {
                         }
                     }
 
-                    if (currentDestination == AppDestination.EXTRACTOR) {
-                        ExtractorScreen(
-                            onPlayCustomUrl = { url, title ->
-                                launchPlayer(
-                                    tmdbId = 0,
-                                    title = title,
-                                    isTv = false,
-                                    customUrl = url
-                                )
-                            },
-                            onPlayTmdb = { tmdbId, isTv, season, episode, title, serverId ->
-                                val resumePos = storage.getSavedPosition(tmdbId, isTv, season, episode)
-                                launchPlayer(
-                                    tmdbId = tmdbId,
-                                    title = title,
-                                    isTv = isTv,
-                                    season = season,
-                                    episode = episode,
-                                    initialServerId = serverId,
-                                    initialPositionMs = resumePos
-                                )
-                            },
-                            favoriteServerId = favoriteServerId,
-                            onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) }
-                        )
+                    if (AppDestination.EXTRACTOR in visitedDestinations) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .keepAliveHidden(currentDestination != AppDestination.EXTRACTOR)
+                        ) {
+                            ExtractorScreen(
+                                onPlayCustomUrl = { url, title ->
+                                    launchPlayer(
+                                        tmdbId = 0,
+                                        title = title,
+                                        isTv = false,
+                                        customUrl = url
+                                    )
+                                },
+                                onPlayTmdb = { tmdbId, isTv, season, episode, title, serverId ->
+                                    val resumePos = storage.getSavedPosition(tmdbId, isTv, season, episode)
+                                    launchPlayer(
+                                        tmdbId = tmdbId,
+                                        title = title,
+                                        isTv = isTv,
+                                        season = season,
+                                        episode = episode,
+                                        initialServerId = serverId,
+                                        initialPositionMs = resumePos
+                                    )
+                                },
+                                favoriteServerId = favoriteServerId,
+                                onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) }
+                            )
+                        }
                     }
                 }
 

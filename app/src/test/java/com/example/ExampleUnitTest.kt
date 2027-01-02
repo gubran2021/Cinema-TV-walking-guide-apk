@@ -1050,4 +1050,33 @@ class ExampleUnitTest {
         assertTrue(syncedScore > forcedScore)
     }
 
+    @Test
+    fun testParseValidTmdbIdAndNonEmptyLinks() {
+        assertEquals(94605, StreamExtractor.parseValidTmdbId(" 94605 "))
+        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId(""))
+        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId("abc"))
+        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId("0"))
+        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId("-15"))
+
+        val movieLinks = StreamExtractor.generateAllServerLinks(
+            tmdbId = 912649,
+            title = "Venom 3",
+            isTv = false,
+            favoriteServerId = "vidlink"
+        )
+        assertEquals(com.example.data.model.StreamServer.ALL_SERVERS.size, movieLinks.size)
+        assertEquals("vidlink", movieLinks.first().serverId)
+        assertTrue(movieLinks.all { it.embedUrl.startsWith("https://") && !it.embedUrl.contains("{id}") })
+
+        val tvLinks = StreamExtractor.generateAllServerLinks(
+            tmdbId = 94605,
+            title = "Arcane",
+            isTv = true,
+            season = 2,
+            episode = 3
+        )
+        assertEquals(com.example.data.model.StreamServer.ALL_SERVERS.size, tvLinks.size)
+        assertTrue(tvLinks.all { it.embedUrl.startsWith("https://") && !it.embedUrl.contains("{s}") && !it.embedUrl.contains("{e}") })
+    }
+
 }
