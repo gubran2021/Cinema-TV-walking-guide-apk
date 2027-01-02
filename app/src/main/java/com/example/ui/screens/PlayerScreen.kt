@@ -112,11 +112,16 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.extractor.NativeStreamSniffer
@@ -334,11 +339,12 @@ fun PlayerScreen(
         onSwitchServer(serverIdx)
     }
 
-    LaunchedEffect(serverAttemptKey, hasStreamAppeared, session?.servers?.size) {
+    LaunchedEffect(serverAttemptKey, hasStreamAppeared, session?.servers?.size, session?.resolution) {
         val current = session ?: return@LaunchedEffect
-        if (hasStreamAppeared) return@LaunchedEffect
+        // If stream has appeared or resolution is already a DirectStream, do NOT switch servers while playing
+        if (hasStreamAppeared || current.resolution is StreamResolution.DirectStream) return@LaunchedEffect
         delay(SERVER_LOAD_TIMEOUT_MS)
-        if (hasStreamAppeared) return@LaunchedEffect
+        if (hasStreamAppeared || current.resolution is StreamResolution.DirectStream) return@LaunchedEffect
         val updatedTried = autoTriedServerIndices + current.activeServerIndex
         autoTriedServerIndices = updatedTried
         val nextIdx = resolveNextServerIndex(
@@ -517,13 +523,34 @@ private fun NativeExoPlayerView(
             fallbackChromeUa = ServerStreamResolver.USER_AGENT
         )
 
-        val dataSourceFactory = OkHttpDataSource.Factory(ServerStreamResolver.httpClient)
+        val dataSourceFactory = OkHttpDataSource.Factory(ServerStreamResolver.mediaHttpClient)
             .setUserAgent(mergedHeaders["User-Agent"] ?: ServerStreamResolver.USER_AGENT)
             .setDefaultRequestProperties(mergedHeaders)
 
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setLoadControl(
+                DefaultLoadControl.Builder()
+                    .setBufferDurationsMs(
+                        /* minBufferMs = */ 30_000,
+                        /* maxBufferMs = */ 120_000,
+                        /* bufferForPlaybackMs = */ 2_500,
+                        /* bufferForPlaybackAfterRebufferMs = */ 5_000
+                    )
+                    .setBackBuffer(
+                        /* backBufferDurationMs = */ 30_000,
+                        /* retainBackBufferFromKeyframe = */ true
+                    )
+                    .build()
+            )
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactory)
+                    .setLoadErrorHandlingPolicy(
+                        DefaultLoadErrorHandlingPolicy(6)
+                    )
+            )
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setHandleAudioBecomingNoisy(true)
             .build()
     }
 
@@ -784,6 +811,7 @@ private fun NativeExoPlayerView(
                     .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
                     .firstOrNull()
                     ?.responseCode
+                val isOngoingPlayback = exoPlayer.currentPosition > 5_000L || durationMs > 0L
                 if (shouldRetryDirectStreamHeaders(
                         errorCode = error.errorCode,
                         httpStatusCode = httpStatus,
@@ -791,6 +819,9 @@ private fun NativeExoPlayerView(
                         maxLevel = NativeStreamSniffer.MAX_HEADER_FALLBACK_LEVEL
                     )
                 ) {
+                    retryResumePositionMs = exoPlayer.currentPosition.coerceAtLeast(retryResumePositionMs)
+                    headerFallbackLevel++
+                } else if (isOngoingPlayback && headerFallbackLevel < NativeStreamSniffer.MAX_HEADER_FALLBACK_LEVEL) {
                     retryResumePositionMs = exoPlayer.currentPosition.coerceAtLeast(retryResumePositionMs)
                     headerFallbackLevel++
                 } else {
@@ -826,6 +857,29 @@ private fun NativeExoPlayerView(
             onSaveProgress(exoPlayer.currentPosition, exoPlayer.duration.coerceAtLeast(0L))
             exoPlayer.removeListener(listener)
             exoPlayer.release()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (exoPlayer.isPlaying) {
+                        exoPlayer.pause()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.playbackState == Player.STATE_BUFFERING) {
+                        exoPlayer.play()
+                    }
+                }
+                else -> {}
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -975,6 +1029,7 @@ private fun NativeExoPlayerView(
                 }
             },
             update = { view ->
+                view.keepScreenOn = true
                 if (view.resizeMode != resizeMode) {
                     view.resizeMode = resizeMode
                 }
