@@ -75,6 +75,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -510,6 +511,11 @@ private fun NativeExoPlayerView(
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val qualityButtonFocusRequester = remember { FocusRequester() }
+    val serversButtonFocusRequester = remember { FocusRequester() }
+    val qualityMenuItemFocusRequester = remember { FocusRequester() }
+    val serversMenuItemFocusRequester = remember { FocusRequester() }
+    var consumedBackDownForMenu by remember { mutableStateOf(false) }
     var hideJob by remember { mutableStateOf<Job?>(null) }
 
     fun scheduleAutoHide() {
@@ -599,14 +605,31 @@ private fun NativeExoPlayerView(
         trackSelector.parameters = builder.build()
         triggerSeekFeedback(if (option == null) "الجودة: تلقائي" else "الجودة: ${option.label}")
         showQualityMenu = false
+        runCatching { qualityButtonFocusRequester.requestFocus() }
         scheduleAutoHide()
     }
 
+    fun closeActiveSubMenu(): Boolean {
+        return when {
+            showQualityMenu -> {
+                showQualityMenu = false
+                runCatching { qualityButtonFocusRequester.requestFocus() }
+                scheduleAutoHide()
+                true
+            }
+            showServerMenu -> {
+                showServerMenu = false
+                runCatching { serversButtonFocusRequester.requestFocus() }
+                scheduleAutoHide()
+                true
+            }
+            else -> false
+        }
+    }
+
     BackHandler(enabled = showControls) {
-        when {
-            showQualityMenu -> showQualityMenu = false
-            showServerMenu -> showServerMenu = false
-            else -> showControls = false
+        if (!closeActiveSubMenu()) {
+            showControls = false
         }
     }
 
@@ -771,7 +794,21 @@ private fun NativeExoPlayerView(
         if (showControls) {
             runCatching { playPauseFocusRequester.requestFocus() }
         } else {
+            showQualityMenu = false
+            showServerMenu = false
             runCatching { rootFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(showQualityMenu) {
+        if (showQualityMenu) {
+            runCatching { qualityMenuItemFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(showServerMenu) {
+        if (showServerMenu) {
+            runCatching { serversMenuItemFocusRequester.requestFocus() }
         }
     }
 
@@ -782,6 +819,18 @@ private fun NativeExoPlayerView(
             .focusRequester(rootFocusRequester)
             .focusable()
             .onPreviewKeyEvent { event ->
+                if (event.key == Key.Back || event.key == Key.Escape) {
+                    if (event.type == KeyEventType.KeyDown) {
+                        if (closeActiveSubMenu()) {
+                            consumedBackDownForMenu = true
+                            return@onPreviewKeyEvent true
+                        }
+                    } else if (event.type == KeyEventType.KeyUp && consumedBackDownForMenu) {
+                        consumedBackDownForMenu = false
+                        return@onPreviewKeyEvent true
+                    }
+                    return@onPreviewKeyEvent false
+                }
                 if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                 when (event.key) {
                     Key.MediaPlay -> {
@@ -1112,7 +1161,9 @@ private fun NativeExoPlayerView(
                                 showQualityMenu = !showQualityMenu
                                 scheduleAutoHide()
                             },
-                            modifier = Modifier.testTag("player_quality_button")
+                            modifier = Modifier
+                                .focusRequester(qualityButtonFocusRequester)
+                                .testTag("player_quality_button")
                         )
                         PlayerPillButton(
                             text = "الترجمة",
@@ -1132,7 +1183,9 @@ private fun NativeExoPlayerView(
                                     showServerMenu = !showServerMenu
                                     scheduleAutoHide()
                                 },
-                                modifier = Modifier.testTag("player_servers_button")
+                                modifier = Modifier
+                                    .focusRequester(serversButtonFocusRequester)
+                                    .testTag("player_servers_button")
                             )
                         }
                     }
@@ -1170,6 +1223,13 @@ private fun NativeExoPlayerView(
                                 onClick = { applyVideoQuality(null) },
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .then(
+                                        if (selectedQualityId == null) {
+                                            Modifier.focusRequester(qualityMenuItemFocusRequester)
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
                                     .testTag("player_quality_option_auto")
                             )
                             availableQualities.forEach { quality ->
@@ -1179,6 +1239,13 @@ private fun NativeExoPlayerView(
                                     onClick = { applyVideoQuality(quality) },
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .then(
+                                            if (quality.id == selectedQualityId) {
+                                                Modifier.focusRequester(qualityMenuItemFocusRequester)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                         .testTag("player_quality_option_${quality.height}p")
                                 )
                             }
@@ -1212,6 +1279,8 @@ private fun NativeExoPlayerView(
                                 .heightIn(max = 320.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
+                            val focusServerIdx = session.activeServerIndex
+                                .takeIf { it in session.servers.indices } ?: 0
                             session.servers.forEachIndexed { idx, srv ->
                                 ServerChip(
                                     text = srv.name,
@@ -1220,7 +1289,15 @@ private fun NativeExoPlayerView(
                                         showServerMenu = false
                                         onSwitchServer(idx)
                                     },
-                                    modifier = Modifier.fillMaxWidth()
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (idx == focusServerIdx) {
+                                                Modifier.focusRequester(serversMenuItemFocusRequester)
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
                                 )
                             }
                         }
@@ -1293,6 +1370,7 @@ private fun NativeExoPlayerView(
                                     onClick = { seekBy(-10_000L) },
                                     modifier = Modifier
                                         .size(48.dp)
+                                        .focusProperties { up = qualityButtonFocusRequester }
                                         .testTag("player_rewind_button")
                                 )
                                 PlayerIconButton(
@@ -1303,6 +1381,7 @@ private fun NativeExoPlayerView(
                                     modifier = Modifier
                                         .size(48.dp)
                                         .focusRequester(playPauseFocusRequester)
+                                        .focusProperties { up = qualityButtonFocusRequester }
                                         .testTag("player_play_pause_button")
                                 )
                                 PlayerIconButton(
@@ -1311,6 +1390,7 @@ private fun NativeExoPlayerView(
                                     onClick = { seekBy(10_000L) },
                                     modifier = Modifier
                                         .size(48.dp)
+                                        .focusProperties { up = qualityButtonFocusRequester }
                                         .testTag("player_forward_button")
                                 )
                             }
