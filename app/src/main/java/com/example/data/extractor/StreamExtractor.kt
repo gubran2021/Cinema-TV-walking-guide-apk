@@ -87,7 +87,7 @@ object StreamExtractor {
 
             NativeStreamSniffer.extractMediaUrlsFromText(body).firstOrNull()?.let { return@runCatching it }
 
-            // Fallback patterns for embedded URLs
+            // Fallback patterns for difficult and hidden stream URLs
             val patterns = listOf(
                 Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
                 Pattern.compile("https?://[^\"'\\s]+/master\\.txt[^\"'\\s]*", Pattern.CASE_INSENSITIVE),

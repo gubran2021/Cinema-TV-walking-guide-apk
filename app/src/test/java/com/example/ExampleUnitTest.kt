@@ -1051,7 +1051,7 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testWebToBuiltInStreamExtractionAndFallback() {
+    fun testAllServersExtractionAndFallback() {
         val rawJson = """
             {
               "sources": [
@@ -1080,7 +1080,6 @@ class ExampleUnitTest {
 
         val resolver = com.example.data.extractor.ServerStreamResolver
         val nonMasterUrl = "https://cdn.example.com/hls/playlist.m3u8?token=123"
-        // During Vidly priority window, non-master links wait for main/master.m3u8
         assertNull(
             resolver.buildInterceptedDirectResolution(
                 rawUrl = nonMasterUrl,
@@ -1094,7 +1093,6 @@ class ExampleUnitTest {
                 allowFallbackForVidly = false
             )
         )
-        // Once the fallback window opens, valid non-master streams hand off to ExoPlayer
         val fallbackDirect = resolver.buildInterceptedDirectResolution(
             rawUrl = nonMasterUrl,
             requestHeaders = mapOf("Referer" to "https://vidly.pro/"),

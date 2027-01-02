@@ -417,6 +417,10 @@ fun PlayerScreen(
                         allServersTimedOut = allServersTimedOut,
                         onSwitchServer = handleManualSwitchServer,
                         onStreamIntercepted = onStreamIntercepted,
+                        onStreamReady = {
+                            hasStreamAppeared = true
+                            allServersTimedOut = false
+                        },
                         onSaveProgress = onSaveProgress,
                         modifier = Modifier.fillMaxSize()
                     )
@@ -1649,6 +1653,7 @@ private fun WebEmbedPlayerView(
     allServersTimedOut: Boolean = false,
     onSwitchServer: (Int) -> Unit,
     onStreamIntercepted: (StreamResolution.DirectStream) -> Unit,
+    onStreamReady: () -> Unit,
     onSaveProgress: (Long, Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1656,6 +1661,10 @@ private fun WebEmbedPlayerView(
     var showServers by remember { mutableStateOf(false) }
     var webCurrentPosMs by remember(resolution.embedUrl) { mutableLongStateOf(0L) }
     var isWebLoading by remember(resolution.embedUrl) { mutableStateOf(true) }
+    var isWebVideoPlaying by remember(resolution.embedUrl) { mutableStateOf(false) }
+    var allowVisibleWebFallback by remember(resolution.embedUrl, session.failedDirectServerIds) {
+        mutableStateOf(resolution.serverId.isNotBlank() && resolution.serverId in session.failedDirectServerIds)
+    }
     var webErrorMessage by remember(resolution.embedUrl) { mutableStateOf<String?>(null) }
     var loadedEmbedUrl by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -1663,11 +1672,10 @@ private fun WebEmbedPlayerView(
         mutableStateOf(false)
     }
 
-    // Always read the latest session/resolution/callback inside WebViewClient & JS bridge
-    // so switching servers never uses stale closures from the first loaded server.
     val currentResolution by rememberUpdatedState(resolution)
     val currentSession by rememberUpdatedState(session)
     val currentOnStreamIntercepted by rememberUpdatedState(onStreamIntercepted)
+    val currentOnStreamReady by rememberUpdatedState(onStreamReady)
     val hasInterceptedStreamAtomic = remember { AtomicBoolean(false) }
     val pendingVidlyFallback = remember { AtomicReference<StreamResolution.DirectStream?>(null) }
     val vidlyFallbackWindowOpen = remember { AtomicBoolean(false) }
@@ -1683,6 +1691,16 @@ private fun WebEmbedPlayerView(
             if (fallback != null && hasInterceptedStreamAtomic.compareAndSet(false, true)) {
                 currentOnStreamIntercepted(fallback)
             }
+        }
+    }
+
+    // If no direct stream is intercepted shortly after page load, allow the full-screen
+    // WebView player to remain visible and playable so all servers work seamlessly.
+    LaunchedEffect(resolution.embedUrl) {
+        delay(6_000L)
+        isWebLoading = false
+        if (!hasInterceptedStreamAtomic.get()) {
+            allowVisibleWebFallback = true
         }
     }
 
@@ -1726,8 +1744,6 @@ private fun WebEmbedPlayerView(
             return
         }
 
-        // For Vidly Pro, hold onto the highest-scoring non-master video link so if no
-        // main/master.m3u8 appears within the priority window, playback still hands off.
         if (activeRes.serverId == "vidly" && !vidlyFallbackWindowOpen.get()) {
             val candidate = ServerStreamResolver.buildInterceptedDirectResolution(
                 rawUrl = normalized,
@@ -1757,6 +1773,7 @@ private fun WebEmbedPlayerView(
     }
 
     fun loadResolutionInWebView(webView: WebView, target: StreamResolution.WebEmbed) {
+        webView.stopLoading()
         if (!ServerStreamResolver.isSafeHttpUrl(target.embedUrl)) return
         if (ServerStreamResolver.requiresIframeWrapper(target.serverId, target.embedUrl)) {
             val html = ServerStreamResolver.buildIframeWrapperHtml(target.embedUrl)
@@ -1787,7 +1804,6 @@ private fun WebEmbedPlayerView(
         }
     }
 
-    // Active JS scan + autoplay nudge while waiting for a direct stream URL
     val streamScanJs = remember {
         """
         (function() {
@@ -1983,13 +1999,21 @@ private fun WebEmbedPlayerView(
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
                     val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
                     if (pos > 0L) webCurrentPosMs = pos
-                    if (pos > 1_000L) onSaveProgress(pos, dur)
+                    if (pos > 1_000L) {
+                        isWebVideoPlaying = true
+                        allowVisibleWebFallback = true
+                        currentOnStreamReady()
+                        onSaveProgress(pos, dur)
+                    }
                 } else if (cleaned.contains("|")) {
                     val parts = cleaned.split("|")
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
                     val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
                     if (pos > 0L) webCurrentPosMs = pos
                     if (pos > 1_000L) {
+                        isWebVideoPlaying = true
+                        allowVisibleWebFallback = true
+                        currentOnStreamReady()
                         onSaveProgress(pos, dur)
                     }
                 }
@@ -2001,14 +2025,11 @@ private fun WebEmbedPlayerView(
         showServers = false
     }
 
-    LaunchedEffect(resolution.embedUrl) {
-        delay(6000)
-        isWebLoading = false
-    }
-
     LaunchedEffect(Unit) {
         runCatching { rootFocusRequester.requestFocus() }
     }
+
+    val showOverlay = (!isWebVideoPlaying && !allowVisibleWebFallback) || allServersTimedOut
 
     Box(
         modifier = modifier
@@ -2048,10 +2069,8 @@ private fun WebEmbedPlayerView(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         pointerIcon = PointerIcon.getSystemIcon(ctx, PointerIcon.TYPE_NULL)
                     }
-                    setOnHoverListener { _, _ -> true }
-                    isFocusable = false
-                    isFocusableInTouchMode = false
-                    descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
+                    isFocusable = true
+                    isFocusableInTouchMode = true
 
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -2238,6 +2257,11 @@ private fun WebEmbedPlayerView(
                             scope.launch {
                                 delay(300)
                                 isWebLoading = false
+                                if (currentResolution.serverId.isNotBlank() &&
+                                    currentResolution.serverId in currentSession.failedDirectServerIds
+                                ) {
+                                    allowVisibleWebFallback = true
+                                }
                             }
                         }
                     }
@@ -2259,68 +2283,69 @@ private fun WebEmbedPlayerView(
                     loadResolutionInWebView(webView, resolution)
                 }
             },
-            // Keep full viewport size underneath the opaque black overlay so SPA embed players
-            // and visibility checks initialize normally while remaining completely invisible.
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("web_embed_sniffer")
         )
 
-        // شاشة سوداء ودائرة حمراء تدور فقط (بدون قائمة مشغل الويب وبدون ترجمة)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+        // Show pure black loading screen while intercepting direct stream;
+        // once a server plays in WebView fallback (or fails direct ExoPlayer), reveal WebView cleanly without subtitles or extra web controls.
+        if (showOverlay) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(
-                    color = CinemaRed,
-                    strokeWidth = 4.dp,
-                    modifier = Modifier
-                        .size(56.dp)
-                        .testTag("web_embed_loading_spinner")
-                )
-                if (allServersTimedOut) {
-                    Text(
-                        text = "لم يستجب أي سيرفر، اختر سيرفراً آخر يدوياً",
-                        color = TextWhite,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = CinemaRed,
+                        strokeWidth = 4.dp,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("web_embed_loading_spinner")
                     )
-                    if (session.servers.size > 1 && !showServers) {
-                        PlayerPillButton(
-                            text = "فتح السيرفرات",
-                            icon = Icons.Filled.Dns,
-                            onClick = { showServers = true },
-                            modifier = Modifier.testTag("web_embed_retry_servers_button")
+                    if (allServersTimedOut) {
+                        Text(
+                            text = "لم يستجب أي سيرفر، اختر سيرفراً آخر يدوياً",
+                            color = TextWhite,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold
                         )
-                    }
-                    if (showServers && session.servers.size > 1) {
-                        Column(
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier
-                                .width(240.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(CinemaDark.copy(alpha = 0.45f))
-                                .border(1.dp, CinemaCardBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-                                .padding(12.dp)
-                                .heightIn(max = 260.dp)
-                                .verticalScroll(rememberScrollState())
-                        ) {
-                            session.servers.forEachIndexed { idx, srv ->
-                                ServerChip(
-                                    text = srv.name,
-                                    active = idx == session.activeServerIndex,
-                                    onClick = {
-                                        showServers = false
-                                        onSwitchServer(idx)
-                                    },
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                        if (session.servers.size > 1 && !showServers) {
+                            PlayerPillButton(
+                                text = "فتح السيرفرات",
+                                icon = Icons.Filled.Dns,
+                                onClick = { showServers = true },
+                                modifier = Modifier.testTag("web_embed_retry_servers_button")
+                            )
+                        }
+                        if (showServers && session.servers.size > 1) {
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier
+                                    .width(240.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(CinemaDark.copy(alpha = 0.45f))
+                                    .border(1.dp, CinemaCardBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                    .padding(12.dp)
+                                    .heightIn(max = 260.dp)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                session.servers.forEachIndexed { idx, srv ->
+                                    ServerChip(
+                                        text = srv.name,
+                                        active = idx == session.activeServerIndex,
+                                        onClick = {
+                                            showServers = false
+                                            onSwitchServer(idx)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                }
                             }
                         }
                     }

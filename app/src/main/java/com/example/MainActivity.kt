@@ -673,9 +673,14 @@ fun CinemaApp() {
                 },
                 onStreamIntercepted = { directResolution ->
                     val current = playerSession ?: return@PlayerScreen
-                    val effectiveServerId = directResolution.serverId.ifBlank { current.activeServer?.id.orEmpty() }
+                    val activeServerId = current.activeServer?.id.orEmpty()
+                    val effectiveServerId = directResolution.serverId.ifBlank { activeServerId }
+                    val matchesCurrent = current.customUrl != null && effectiveServerId == "custom" ||
+                        effectiveServerId == activeServerId ||
+                        activeServerId.isBlank()
                     val baseUrl = ServerStreamResolver.stripQueryParams(directResolution.streamUrl)
-                    if (current.resolution is com.example.data.model.StreamResolution.WebEmbed &&
+                    if (matchesCurrent &&
+                        current.resolution is com.example.data.model.StreamResolution.WebEmbed &&
                         (effectiveServerId.isBlank() || effectiveServerId !in current.failedDirectServerIds) &&
                         directResolution.streamUrl !in current.failedDirectUrls &&
                         baseUrl !in current.failedDirectUrls
