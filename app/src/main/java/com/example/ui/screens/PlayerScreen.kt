@@ -90,7 +90,6 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -1665,6 +1664,10 @@ private fun WebEmbedPlayerView(
     var showServers by remember { mutableStateOf(false) }
     var webCurrentPosMs by remember(resolution.embedUrl) { mutableLongStateOf(0L) }
     var isWebLoading by remember(resolution.embedUrl) { mutableStateOf(true) }
+    var isWebVideoPlaying by remember(resolution.embedUrl) { mutableStateOf(false) }
+    var allowVisibleWebFallback by remember(resolution.embedUrl, session.failedDirectServerIds) {
+        mutableStateOf(resolution.serverId.isNotBlank() && resolution.serverId in session.failedDirectServerIds)
+    }
     var webErrorMessage by remember(resolution.embedUrl) { mutableStateOf<String?>(null) }
     var loadedEmbedUrl by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -1675,6 +1678,7 @@ private fun WebEmbedPlayerView(
     val currentResolution by rememberUpdatedState(resolution)
     val currentSession by rememberUpdatedState(session)
     val currentOnStreamIntercepted by rememberUpdatedState(onStreamIntercepted)
+    val currentOnStreamReady by rememberUpdatedState(onStreamReady)
     val hasInterceptedStreamAtomic = remember { AtomicBoolean(false) }
     val pendingVidlyFallback = remember { AtomicReference<StreamResolution.DirectStream?>(null) }
     val vidlyFallbackWindowOpen = remember { AtomicBoolean(false) }
@@ -1691,9 +1695,14 @@ private fun WebEmbedPlayerView(
         }
     }
 
+    // If no direct stream is intercepted shortly after page load, allow the full-screen
+    // WebView player to remain visible and playable so all servers work seamlessly.
     LaunchedEffect(resolution.embedUrl) {
         delay(6_000L)
         isWebLoading = false
+        if (!hasInterceptedStreamAtomic.get()) {
+            allowVisibleWebFallback = true
+        }
     }
 
     val rootFocusRequester = remember { FocusRequester() }
@@ -2039,9 +2048,6 @@ private fun WebEmbedPlayerView(
                     try {
                       if (typeof w.jwplayer === 'function') {
                         var p = w.jwplayer();
-                        if (p && typeof p.setMute === 'function') {
-                          p.setMute(true);
-                        }
                         if (p && typeof p.getPosition === 'function') {
                           var pos = p.getPosition() || 0;
                           var dur = (typeof p.getDuration === 'function') ? (p.getDuration() || 0) : 0;
@@ -2057,17 +2063,14 @@ private fun WebEmbedPlayerView(
                     } catch(e) {}
                     try {
                       var v = w.document.querySelector('video');
-                      if (v) {
-                        v.muted = true;
-                        if (!isNaN(v.currentTime)) {
-                          var vDur = (v.duration && isFinite(v.duration)) ? v.duration : 0;
-                          if ($resumeSec > 5 && vDur > 5 && v.currentTime < 5) {
-                            v.currentTime = $resumeSec;
-                            return 'SEEKED|' + Math.round($resumeSec * 1000) + '|' + Math.round(vDur * 1000);
-                          }
-                          if (v.currentTime > 0.2) {
-                            return Math.round(v.currentTime * 1000) + '|' + Math.round(vDur * 1000);
-                          }
+                      if (v && !isNaN(v.currentTime)) {
+                        var vDur = (v.duration && isFinite(v.duration)) ? v.duration : 0;
+                        if ($resumeSec > 5 && vDur > 5 && v.currentTime < 5) {
+                          v.currentTime = $resumeSec;
+                          return 'SEEKED|' + Math.round($resumeSec * 1000) + '|' + Math.round(vDur * 1000);
+                        }
+                        if (v.currentTime > 0.2) {
+                          return Math.round(v.currentTime * 1000) + '|' + Math.round(vDur * 1000);
                         }
                       }
                     } catch(e) {}
@@ -2095,11 +2098,25 @@ private fun WebEmbedPlayerView(
                     didApplyInitialResume = true
                     val parts = cleaned.removePrefix("SEEKED|").split("|")
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+                    val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
                     if (pos > 0L) webCurrentPosMs = pos
+                    if (pos > 1_000L) {
+                        isWebVideoPlaying = true
+                        allowVisibleWebFallback = true
+                        currentOnStreamReady()
+                        onSaveProgress(pos, dur)
+                    }
                 } else if (cleaned.contains("|")) {
                     val parts = cleaned.split("|")
                     val pos = parts.getOrNull(0)?.toLongOrNull() ?: 0L
+                    val dur = parts.getOrNull(1)?.toLongOrNull() ?: 0L
                     if (pos > 0L) webCurrentPosMs = pos
+                    if (pos > 1_000L) {
+                        isWebVideoPlaying = true
+                        allowVisibleWebFallback = true
+                        currentOnStreamReady()
+                        onSaveProgress(pos, dur)
+                    }
                 }
             }
         }
@@ -2112,6 +2129,8 @@ private fun WebEmbedPlayerView(
     LaunchedEffect(Unit) {
         runCatching { rootFocusRequester.requestFocus() }
     }
+
+    val showOverlay = (!isWebVideoPlaying && !allowVisibleWebFallback) || allServersTimedOut
 
     Box(
         modifier = modifier
@@ -2151,8 +2170,8 @@ private fun WebEmbedPlayerView(
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                         pointerIcon = PointerIcon.getSystemIcon(ctx, PointerIcon.TYPE_NULL)
                     }
-                    isFocusable = false
-                    isFocusableInTouchMode = false
+                    isFocusable = true
+                    isFocusableInTouchMode = true
 
                     CookieManager.getInstance().setAcceptCookie(true)
                     CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
@@ -2315,9 +2334,6 @@ private fun WebEmbedPlayerView(
                                             p.setCurrentQuality(autoIdx);
                                           }
                                         }
-                                        if (p && typeof p.setMute === 'function') {
-                                          p.setMute(true);
-                                        }
                                         if (p && typeof p.play === 'function') {
                                           var st = (typeof p.getState === 'function') ? String(p.getState() || '').toLowerCase() : '';
                                           if (st !== 'playing' && st !== 'buffering') { p.play(); }
@@ -2327,7 +2343,6 @@ private fun WebEmbedPlayerView(
                                     var v = null;
                                     try {
                                       v = w.document.querySelector('video');
-                                      if (v) { v.muted = true; }
                                       if (v && v.paused) {
                                         var pr = v.play();
                                         if (pr && typeof pr.catch === 'function') { pr.catch(function(){}); }
@@ -2361,6 +2376,11 @@ private fun WebEmbedPlayerView(
                             scope.launch {
                                 delay(300)
                                 isWebLoading = false
+                                if (currentResolution.serverId.isNotBlank() &&
+                                    currentResolution.serverId in currentSession.failedDirectServerIds
+                                ) {
+                                    allowVisibleWebFallback = true
+                                }
                             }
                         }
                     }
@@ -2387,31 +2407,26 @@ private fun WebEmbedPlayerView(
                 .testTag("web_embed_sniffer")
         )
 
-        // Always hide the web player behind a pure black screen with a red spinner matching the built-in player.
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-                .pointerInput(Unit) {
-                    awaitPointerEventScope {
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            event.changes.forEach { it.consume() }
-                        }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+        // Show pure black loading screen while intercepting direct stream;
+        // once a server plays in WebView fallback (or fails direct ExoPlayer), reveal WebView cleanly without subtitles or extra web controls.
+        if (showOverlay) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
             ) {
-                CircularProgressIndicator(
-                    color = CinemaRed,
-                    modifier = Modifier
-                        .size(52.dp)
-                        .testTag("web_embed_loading_spinner")
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = CinemaRed,
+                        strokeWidth = 4.dp,
+                        modifier = Modifier
+                            .size(56.dp)
+                            .testTag("web_embed_loading_spinner")
+                    )
                     if (allServersTimedOut) {
                         Text(
                             text = "لم يستجب أي سيرفر، اختر سيرفراً آخر يدوياً",
@@ -2453,6 +2468,7 @@ private fun WebEmbedPlayerView(
                             }
                         }
                     }
+                }
             }
         }
     }
