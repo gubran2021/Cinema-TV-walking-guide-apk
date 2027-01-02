@@ -49,19 +49,28 @@ object StreamExtractor {
         }
     }
 
-    const val DEFAULT_TMDB_ID = 1515392
-
-    /**
-     * Parses a user-entered TMDB ID safely, falling back to [fallback] if blank or non-positive.
-     */
-    fun parseValidTmdbId(raw: String, fallback: Int = DEFAULT_TMDB_ID): Int {
-        return raw.trim().toIntOrNull()?.takeIf { it > 0 } ?: fallback
-    }
-
     /**
      * Inspects a streaming page and attempts to sniff direct .m3u8, .mpd, .mp4, or master playlists with high precision
      */
     suspend fun sniffDirectStream(embedUrl: String): String? = withContext(Dispatchers.IO) {
+        if (embedUrl.contains("vidzee.", ignoreCase = true)) {
+            val info = VidzeeApiExtractor.extractTmdbInfoFromUrl(embedUrl)
+            if (info != null) {
+                val (tmdbId, season, episode) = info
+                val isTv = embedUrl.contains("/tv/", ignoreCase = true)
+                val streams = runCatching {
+                    VidzeeApiExtractor.extractStreams(
+                        client = httpClient,
+                        tmdbId = tmdbId,
+                        isTv = isTv,
+                        season = season,
+                        episode = episode,
+                        userAgent = BROWSER_USER_AGENT
+                    )
+                }.getOrDefault(emptyList())
+                streams.firstOrNull()?.streamUrl?.let { return@withContext it }
+            }
+        }
         runCatching {
             val cleanReferer = NativeStreamSniffer.extractOrigin(embedUrl)?.let { "$it/" } ?: embedUrl
             val request = Request.Builder()
@@ -76,7 +85,9 @@ object StreamExtractor {
                 response.body?.string()?.replace("\\/", "/") ?: return@runCatching null
             }
 
-            // Comprehensive patterns for difficult and hidden stream URLs
+            NativeStreamSniffer.extractMediaUrlsFromText(body).firstOrNull()?.let { return@runCatching it }
+
+            // Fallback patterns for embedded URLs
             val patterns = listOf(
                 Pattern.compile("https?://[^\"'\\s]+\\.m3u8[^\"'\\s]*", Pattern.CASE_INSENSITIVE),
                 Pattern.compile("https?://[^\"'\\s]+/master\\.txt[^\"'\\s]*", Pattern.CASE_INSENSITIVE),

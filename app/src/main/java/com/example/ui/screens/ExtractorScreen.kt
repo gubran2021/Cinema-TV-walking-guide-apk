@@ -4,7 +4,6 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,8 +19,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -62,7 +59,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.LaunchedEffect
@@ -81,7 +77,6 @@ import com.example.ui.theme.TextGray
 import com.example.ui.theme.TextWhite
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun ExtractorScreen(
     onPlayCustomUrl: (url: String, title: String) -> Unit,
@@ -103,18 +98,15 @@ fun ExtractorScreen(
     var showFavoriteServerPicker by remember { mutableStateOf(false) }
     var receiverUrlInput by remember { mutableStateOf("") }
     var sniffingUrl by remember { mutableStateOf<String?>(null) }
-    var sniffedDirectLinks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var sniffStatusByUrl by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
     val scrollState = rememberScrollState()
-    val linksBringIntoViewRequester = remember { BringIntoViewRequester() }
     val preferredServer = remember(favoriteServerId) {
         StreamServer.resolvePreferredServer(favoriteServerId)
     }
 
-    // Generate links (putting saved favorite server first) and optionally scroll directly to results
-    fun triggerExtract(scrollToResults: Boolean = false) {
-        val id = StreamExtractor.parseValidTmdbId(tmdbIdInput)
+    // Generate initial links (putting saved favorite server first)
+    fun triggerExtract() {
+        val id = tmdbIdInput.trim().toIntOrNull() ?: 1515392
         extractedLinks = StreamExtractor.generateAllServerLinks(
             tmdbId = id,
             title = contentTitle,
@@ -123,15 +115,10 @@ fun ExtractorScreen(
             episode = episodeNum,
             favoriteServerId = favoriteServerId
         )
-        if (scrollToResults) {
-            coroutineScope.launch {
-                runCatching { linksBringIntoViewRequester.bringIntoView() }
-            }
-        }
     }
 
     LaunchedEffect(favoriteServerId) {
-        triggerExtract(scrollToResults = false)
+        triggerExtract()
     }
 
     Column(
@@ -462,20 +449,11 @@ fun ExtractorScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 // Extract Button
-                var isExtractFocused by remember { mutableStateOf(false) }
                 Button(
-                    onClick = { triggerExtract(scrollToResults = true) },
+                    onClick = { triggerExtract() },
                     colors = ButtonDefaults.buttonColors(containerColor = CinemaGold, contentColor = CinemaBlack),
                     shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .onFocusChanged { isExtractFocused = it.isFocused }
-                        .border(
-                            width = if (isExtractFocused) 2.5.dp else 0.dp,
-                            color = if (isExtractFocused) FocusBorderGlow else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        .testTag("btn_extract_links")
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
@@ -495,26 +473,19 @@ fun ExtractorScreen(
                         "94605 (Arcane TV)" to (94605 to true),
                         "1399 (Game of Thrones)" to (1399 to true)
                     ).forEach { (label, data) ->
-                        var isPresetFocused by remember { mutableStateOf(false) }
                         Box(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .background(CinemaSurface)
-                                .border(
-                                    width = if (isPresetFocused) 2.dp else 0.dp,
-                                    color = if (isPresetFocused) FocusBorderGlow else Color.Transparent,
-                                    shape = RoundedCornerShape(6.dp)
-                                )
-                                .onFocusChanged { isPresetFocused = it.isFocused }
                                 .clickable {
                                     tmdbIdInput = data.first.toString()
                                     isTvSelected = data.second
                                     contentTitle = label
-                                    triggerExtract(scrollToResults = true)
+                                    triggerExtract()
                                 }
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
                         ) {
-                            Text(label.substringBefore(" ("), color = CinemaGold, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            Text(label.substringBefore(" ("), color = CinemaGold, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
@@ -523,24 +494,19 @@ fun ExtractorScreen(
 
         Spacer(modifier = Modifier.height(20.dp))
 
-        // Extracted Links Results (always kept visible once generated)
+        // Extracted Links Results
         if (extractedLinks.isNotEmpty()) {
             Text(
                 text = "قائمة الروابط المستخرجة (${extractedLinks.size} سيرفرات):",
                 color = CinemaGold,
                 fontSize = 16.sp,
-                fontWeight = FontWeight.Bold,
-                modifier = Modifier
-                    .bringIntoViewRequester(linksBringIntoViewRequester)
-                    .testTag("extracted_links_header")
+                fontWeight = FontWeight.Bold
             )
             Spacer(modifier = Modifier.height(10.dp))
 
             extractedLinks.forEach { link ->
                 val matchingServer = StreamServer.findById(link.serverId)
                 val isSavedFavorite = favoriteServerId != null && favoriteServerId == link.serverId
-                val sniffedDirect = sniffedDirectLinks[link.embedUrl]
-                val sniffStatus = sniffStatusByUrl[link.embedUrl]
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -553,7 +519,6 @@ fun ExtractorScreen(
                             RoundedCornerShape(10.dp)
                         )
                         .padding(12.dp)
-                        .testTag("extractor_link_card_${link.serverId}")
                 ) {
                     Column {
                         Row(
@@ -604,10 +569,9 @@ fun ExtractorScreen(
                                 }
                                 Text(
                                     text = link.embedUrl,
-                                    color = TextWhite.copy(alpha = 0.85f),
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = TextGray,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -688,7 +652,6 @@ fun ExtractorScreen(
                             }
 
                             // Copy Link Button
-                            var isCopyFocused by remember { mutableStateOf(false) }
                             OutlinedButton(
                                 onClick = {
                                     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -696,22 +659,14 @@ fun ExtractorScreen(
                                     Toast.makeText(context, "تم نسخ رابط ${link.serverName}", Toast.LENGTH_SHORT).show()
                                 },
                                 shape = RoundedCornerShape(6.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite),
-                                modifier = Modifier
-                                    .onFocusChanged { isCopyFocused = it.isFocused }
-                                    .border(
-                                        width = if (isCopyFocused) 2.dp else 1.dp,
-                                        color = if (isCopyFocused) FocusBorderGlow else Color.White.copy(alpha = 0.3f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextWhite)
                             ) {
-                                Icon(Icons.Default.ContentCopy, contentDescription = "نسخ رابط ${link.serverName}", modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.ContentCopy, contentDescription = "Copy", modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text("نسخ", fontSize = 11.sp)
                             }
 
                             // Sniff stream button
-                            var isSniffFocused by remember { mutableStateOf(false) }
                             OutlinedButton(
                                 onClick = {
                                     sniffingUrl = link.embedUrl
@@ -719,27 +674,16 @@ fun ExtractorScreen(
                                         val sniffed = StreamExtractor.sniffDirectStream(link.embedUrl)
                                         sniffingUrl = null
                                         if (sniffed != null) {
-                                            sniffedDirectLinks = sniffedDirectLinks + (link.embedUrl to sniffed)
-                                            sniffStatusByUrl = sniffStatusByUrl - link.embedUrl
                                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                                             cm.setPrimaryClip(ClipData.newPlainText("Direct Stream Link", sniffed))
                                             Toast.makeText(context, "تم استخراج ونسخ رابط البث المباشر!", Toast.LENGTH_SHORT).show()
                                         } else {
-                                            sniffStatusByUrl = sniffStatusByUrl + (link.embedUrl to "لم يُعثر على رابط مباشر — رابط السيرفر متاح أعلاه للنسخ أو التشغيل.")
                                             Toast.makeText(context, "لم يُعثر على رابط مباشر، يمكنك نسخ رابط السيرفر", Toast.LENGTH_SHORT).show()
                                         }
                                     }
                                 },
                                 shape = RoundedCornerShape(6.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaGold),
-                                modifier = Modifier
-                                    .onFocusChanged { isSniffFocused = it.isFocused }
-                                    .border(
-                                        width = if (isSniffFocused) 2.dp else 1.dp,
-                                        color = if (isSniffFocused) FocusBorderGlow else CinemaGold.copy(alpha = 0.5f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    )
-                                    .testTag("sniff_button_${link.serverId}")
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaGold)
                             ) {
                                 if (sniffingUrl == link.embedUrl) {
                                     CircularProgressIndicator(color = CinemaGold, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
@@ -747,65 +691,6 @@ fun ExtractorScreen(
                                     Text("فحص", fontSize = 11.sp)
                                 }
                             }
-                        }
-
-                        if (!sniffedDirect.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Column(
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(CinemaSurface)
-                                    .border(1.dp, CinemaGold.copy(alpha = 0.65f), RoundedCornerShape(8.dp))
-                                    .padding(10.dp)
-                                    .testTag("direct_link_box_${link.serverId}")
-                            ) {
-                                Text(
-                                    text = "رابط البث المباشر:",
-                                    color = CinemaGold,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    text = sniffedDirect,
-                                    color = TextWhite,
-                                    fontSize = 11.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Button(
-                                        onClick = { onPlayCustomUrl(sniffedDirect, link.title) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(15.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("تشغيل مباشر", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    OutlinedButton(
-                                        onClick = {
-                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                            cm.setPrimaryClip(ClipData.newPlainText("Direct Stream Link", sniffedDirect))
-                                            Toast.makeText(context, "تم نسخ الرابط المباشر", Toast.LENGTH_SHORT).show()
-                                        },
-                                        shape = RoundedCornerShape(6.dp),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = CinemaGold)
-                                    ) {
-                                        Icon(Icons.Default.ContentCopy, contentDescription = "نسخ الرابط المباشر", modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("نسخ المباشر", fontSize = 11.sp)
-                                    }
-                                }
-                            }
-                        } else if (!sniffStatus.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = sniffStatus,
-                                color = TextGray,
-                                fontSize = 11.sp
-                            )
                         }
                     }
                 }

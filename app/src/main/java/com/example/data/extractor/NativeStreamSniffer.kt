@@ -229,7 +229,9 @@ object NativeStreamSniffer {
             lower.contains("/playlist.txt") ||
             lower.contains("/index.txt") ||
             lower.contains("format=hls") ||
-            lower.contains("mime=video")
+            lower.contains("type=hls") ||
+            lower.contains("mime=video") ||
+            lower.contains("mime_type=video")
         if (hasExplicitMediaExt) return true
 
         // Only treat generic /playlist paths as media if they don't look like JSON/API or subtitle endpoints
@@ -262,7 +264,9 @@ object NativeStreamSniffer {
             lower.contains("/playlist.txt") ||
             lower.contains("/index.txt") ||
             lower.contains("format=hls") ||
-            lower.contains("mime=video")
+            lower.contains("type=hls") ||
+            lower.contains("mime=video") ||
+            lower.contains("mime_type=video")
         val accept = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value
@@ -310,7 +314,8 @@ object NativeStreamSniffer {
         val lower = url.lowercase()
         val path = lower.substringBefore('?').substringBefore('#')
         return when {
-            path.endsWith(".m3u8") || lower.contains(".m3u8") || lower.contains("format=hls") ||
+            path.endsWith(".m3u8") || lower.contains(".m3u8") ||
+                lower.contains("format=hls") || lower.contains("type=hls") ||
                 path.endsWith("/master.txt") || lower.contains("/master.txt") ||
                 path.endsWith("/hls.txt") || lower.contains("/hls.txt") ||
                 path.endsWith("/playlist.txt") || lower.contains("/playlist.txt") ||
@@ -538,5 +543,24 @@ object NativeStreamSniffer {
             hasRealRequestHeaders = hasRealHeaders,
             hasExplicitOrigin = headerOrigin != null
         )
+    }
+
+    private val TEXT_MEDIA_URL_REGEX = Regex(
+        """https?://[^"'\s<>(){}\[\]]+(?:\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|/master\.txt|/hls\.txt|/playlist\.txt|/index\.txt)[^"'\s<>(){}\[\]]*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * Extracts valid, non-audio/non-subtitle video URLs from raw JSON/HTML/JS response text.
+     */
+    fun extractMediaUrlsFromText(rawText: String): List<String> {
+        if (rawText.isBlank()) return emptyList()
+        val unescaped = rawText.replace("\\/", "/")
+        return TEXT_MEDIA_URL_REGEX.findAll(unescaped)
+            .map { match -> normalizeStreamUrl(match.value.trimEnd(',', ';', '\\')) }
+            .filter { isDirectMediaUrl(it) && !isAudioOnlyUrl(it) && !isSubtitlePlaylistUrl(it) }
+            .distinct()
+            .sortedByDescending { streamQualityScore(it) }
+            .toList()
     }
 }

@@ -18,11 +18,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -30,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.PlayArrow
@@ -64,11 +61,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.data.extractor.StreamExtractor
 import com.example.data.model.MovieDetails
@@ -479,7 +474,6 @@ fun MediaDetailsScreen(
                                     color = if (isExtractBtnFocused) FocusBorderGlow else Color.White.copy(alpha = 0.3f),
                                     shape = RoundedCornerShape(8.dp)
                                 )
-                                .testTag("details_links_button")
                         ) {
                             Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(20.dp))
                             Spacer(modifier = Modifier.width(6.dp))
@@ -596,16 +590,9 @@ fun MediaDetailsScreen(
             )
         }
 
-        // Persistent Server Links Dialog (stays open until user explicitly clicks Close)
-        if (showExtractorDialog && isVisible) {
-            val links = remember(
-                item.id,
-                item.isTvShow,
-                displayTitle,
-                selectedSeason,
-                selectedEpisode,
-                favoriteServerId
-            ) {
+        // Extractor Dialog (shows all 6 server links for this title)
+        if (showExtractorDialog) {
+            val links = remember(item.id, selectedSeason, selectedEpisode, favoriteServerId) {
                 StreamExtractor.generateAllServerLinks(
                     tmdbId = item.id,
                     title = displayTitle,
@@ -615,262 +602,110 @@ fun MediaDetailsScreen(
                     favoriteServerId = favoriteServerId
                 )
             }
-            val firstPlayFocusRequester = remember { FocusRequester() }
-            var copiedLinkUrl by remember { mutableStateOf<String?>(null) }
 
-            LaunchedEffect(Unit) {
-                withFrameNanos {}
-                runCatching { firstPlayFocusRequester.requestFocus() }
-            }
-
-            Dialog(
-                onDismissRequest = { /* Keep links open until user explicitly taps Close */ },
-                properties = DialogProperties(
-                    dismissOnBackPress = false,
-                    dismissOnClickOutside = false,
-                    usePlatformDefaultWidth = false
-                )
-            ) {
+            Dialog(onDismissRequest = { showExtractorDialog = false }) {
                 Box(
                     modifier = Modifier
-                        .fillMaxWidth(0.92f)
-                        .widthIn(max = 760.dp)
+                        .fillMaxWidth(0.96f)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(CinemaDark.copy(alpha = 0.88f))
-                        .border(1.5.dp, CinemaGold.copy(alpha = 0.55f), RoundedCornerShape(16.dp))
+                        .background(CinemaDark)
+                        .border(1.dp, CinemaGold.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
                         .padding(20.dp)
-                        .testTag("details_links_dialog")
                 ) {
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Dns,
-                                contentDescription = null,
-                                tint = CinemaGold,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Text(
-                                text = "روابط السيرفرات (${links.size}) - $displayTitle",
-                                color = TextWhite,
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            var isHeaderCloseFocused by remember { mutableStateOf(false) }
-                            IconButton(
-                                onClick = { showExtractorDialog = false },
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(if (isHeaderCloseFocused) CinemaGold else CinemaSurfaceVariant.copy(alpha = 0.8f))
-                                    .border(
-                                        width = if (isHeaderCloseFocused) 2.dp else 1.dp,
-                                        color = if (isHeaderCloseFocused) FocusBorderGlow else Color.White.copy(alpha = 0.25f),
-                                        shape = RoundedCornerShape(8.dp)
-                                    )
-                                    .onFocusChanged { isHeaderCloseFocused = it.isFocused }
-                                    .testTag("details_links_close_icon")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Close,
-                                    contentDescription = "إغلاق روابط السيرفرات",
-                                    tint = if (isHeaderCloseFocused) CinemaBlack else TextWhite,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
+                    Column {
+                        Text(
+                            text = "روابط مشاهدة - $displayTitle",
+                            color = TextWhite,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Bold
+                        )
                         Spacer(modifier = Modifier.height(12.dp))
 
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 180.dp, max = 380.dp)
+                                .height(320.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            links.forEachIndexed { index, link ->
+                            links.forEach { link ->
                                 val matchingServer = StreamServer.findById(link.serverId)
                                 val isFavServer = favoriteServerId != null && favoriteServerId == link.serverId
-                                val isCopied = copiedLinkUrl == link.embedUrl
-                                Column(
-                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(Color.Black.copy(alpha = 0.42f))
-                                        .border(
-                                            width = if (isFavServer) 1.5.dp else 1.dp,
-                                            color = if (isFavServer) CinemaGold.copy(alpha = 0.8f) else Color.White.copy(alpha = 0.14f),
-                                            shape = RoundedCornerShape(10.dp)
-                                        )
-                                        .padding(12.dp)
-                                        .testTag("details_link_card_${link.serverId}")
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(CinemaSurface)
+                                        .padding(10.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = if (isFavServer) "${link.serverName} ★" else link.serverName,
                                             color = CinemaGold,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
+                                            fontSize = 13.sp
                                         )
-                                        if (matchingServer != null) {
-                                            var isStarFocused by remember { mutableStateOf(false) }
-                                            IconButton(
-                                                onClick = {
-                                                    onSaveFavoriteServer(matchingServer)
-                                                    Toast.makeText(
-                                                        context,
-                                                        "تم حفظ ${matchingServer.name} كسيرفر مفضل",
-                                                        Toast.LENGTH_SHORT
-                                                    ).show()
-                                                },
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(8.dp))
-                                                    .background(if (isStarFocused) CinemaGold.copy(alpha = 0.25f) else Color.Transparent)
-                                                    .border(
-                                                        width = if (isStarFocused) 2.dp else 0.dp,
-                                                        color = if (isStarFocused) FocusBorderGlow else Color.Transparent,
-                                                        shape = RoundedCornerShape(8.dp)
-                                                    )
-                                                    .onFocusChanged { isStarFocused = it.isFocused }
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isFavServer) Icons.Default.Star else Icons.Default.StarBorder,
-                                                    contentDescription = "حفظ كمفضل",
-                                                    tint = CinemaGold,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                        }
-                                        var isCopyFocused by remember { mutableStateOf(false) }
+                                        Text(text = link.embedUrl, color = TextGray, fontSize = 11.sp, maxLines = 1)
+                                    }
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    if (matchingServer != null) {
                                         IconButton(
                                             onClick = {
-                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                                cm.setPrimaryClip(ClipData.newPlainText("URL", link.embedUrl))
-                                                copiedLinkUrl = link.embedUrl
-                                                Toast.makeText(context, "تم نسخ الرابط", Toast.LENGTH_SHORT).show()
-                                            },
-                                            modifier = Modifier
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (isCopyFocused) CinemaGold.copy(alpha = 0.25f) else Color.Transparent)
-                                                .border(
-                                                    width = if (isCopyFocused) 2.dp else 0.dp,
-                                                    color = if (isCopyFocused) FocusBorderGlow else Color.Transparent,
-                                                    shape = RoundedCornerShape(8.dp)
-                                                )
-                                                .onFocusChanged { isCopyFocused = it.isFocused }
+                                                onSaveFavoriteServer(matchingServer)
+                                                Toast.makeText(
+                                                    context,
+                                                    "تم حفظ ${matchingServer.name} كسيرفر مفضل",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Default.ContentCopy,
-                                                contentDescription = "نسخ رابط ${link.serverName}",
-                                                tint = if (isCopied) CinemaGold else TextWhite,
-                                                modifier = Modifier.size(19.dp)
+                                                imageVector = if (isFavServer) Icons.Default.Star else Icons.Default.StarBorder,
+                                                contentDescription = "حفظ كمفضل",
+                                                tint = CinemaGold,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                        }
-                                        var isPlayRowFocused by remember { mutableStateOf(false) }
-                                        Button(
-                                            onClick = {
-                                                val epCount = tvDetails?.seasons
-                                                    ?.firstOrNull { it.seasonNumber == selectedSeason }
-                                                    ?.episodeCount
-                                                    ?: 0
-                                                val epRefs = if (item.isTvShow && epCount > 0) {
-                                                    (1..epCount).map { ep -> PlayerEpisodeRef(season = selectedSeason, episode = ep, title = "الحلقة $ep") }
-                                                } else {
-                                                    emptyList()
-                                                }
-                                                onPlay(selectedSeason, selectedEpisode, link.serverId.ifBlank { null }, epRefs)
-                                            },
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = if (isPlayRowFocused) CinemaGold else CinemaRed,
-                                                contentColor = if (isPlayRowFocused) CinemaBlack else Color.White
-                                            ),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .then(
-                                                    if (index == 0) Modifier.focusRequester(firstPlayFocusRequester)
-                                                    else Modifier
-                                                )
-                                                .onFocusChanged { isPlayRowFocused = it.isFocused }
-                                                .border(
-                                                    width = if (isPlayRowFocused) 2.dp else 0.dp,
-                                                    color = if (isPlayRowFocused) FocusBorderGlow else Color.Transparent,
-                                                    shape = RoundedCornerShape(8.dp)
-                                                )
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.PlayArrow,
-                                                contentDescription = null,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("تشغيل", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                         }
                                     }
-
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(CinemaSurface.copy(alpha = 0.72f))
-                                            .padding(horizontal = 10.dp, vertical = 7.dp)
-                                    ) {
-                                        Text(
-                                            text = link.embedUrl,
-                                            color = TextWhite.copy(alpha = 0.9f),
-                                            fontSize = 12.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        if (isCopied) {
-                                            Text(
-                                                text = "تم النسخ",
-                                                color = CinemaGold,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                    IconButton(
+                                        onClick = {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            cm.setPrimaryClip(ClipData.newPlainText("URL", link.embedUrl))
+                                            Toast.makeText(context, "تم نسخ الرابط", Toast.LENGTH_SHORT).show()
                                         }
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = "Copy", tint = TextWhite, modifier = Modifier.size(18.dp))
+                                    }
+                                    Button(
+                                        onClick = {
+                                            showExtractorDialog = false
+                                            val epCount = tvDetails?.seasons
+                                                ?.firstOrNull { it.seasonNumber == selectedSeason }
+                                                ?.episodeCount
+                                                ?: 0
+                                            val epRefs = if (item.isTvShow && epCount > 0) {
+                                                (1..epCount).map { ep -> PlayerEpisodeRef(season = selectedSeason, episode = ep, title = "الحلقة $ep") }
+                                            } else {
+                                                emptyList()
+                                            }
+                                            onPlay(selectedSeason, selectedEpisode, link.serverId.ifBlank { null }, epRefs)
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = CinemaRed)
+                                    ) {
+                                        Text("تشغيل", fontSize = 11.sp)
                                     }
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-                        var isCloseFocused by remember { mutableStateOf(false) }
+                        Spacer(modifier = Modifier.height(12.dp))
                         Button(
                             onClick = { showExtractorDialog = false },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (isCloseFocused) CinemaGold else CinemaSurfaceVariant,
-                                contentColor = if (isCloseFocused) CinemaBlack else TextWhite
-                            ),
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier
-                                .align(Alignment.End)
-                                .onFocusChanged { isCloseFocused = it.isFocused }
-                                .border(
-                                    width = if (isCloseFocused) 2.dp else 1.dp,
-                                    color = if (isCloseFocused) FocusBorderGlow else Color.White.copy(alpha = 0.25f),
-                                    shape = RoundedCornerShape(8.dp)
-                                )
-                                .testTag("details_links_close_button")
+                            colors = ButtonDefaults.buttonColors(containerColor = CinemaSurfaceVariant),
+                            modifier = Modifier.align(Alignment.End)
                         ) {
-                            Text("إغلاق", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text("إغلاق", fontSize = 12.sp)
                         }
                     }
                 }

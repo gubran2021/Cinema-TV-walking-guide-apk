@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -17,6 +18,8 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -69,6 +72,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +110,7 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -114,6 +119,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.extractor.NativeStreamSniffer
 import com.example.data.extractor.ServerStreamResolver
+import com.example.data.extractor.SniffedStream
 import com.example.data.model.PlayerSession
 import com.example.data.model.StreamResolution
 import com.example.data.subtitle.OnlineSubtitleService
@@ -466,17 +472,44 @@ private fun NativeExoPlayerView(
         }
     }
 
-    val exoPlayer = remember(resolution.streamUrl, resolution.headers, trackSelector) {
-        val mergedHeaders = LinkedHashMap<String, String>(resolution.headers)
-        if (mergedHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
-            mergedHeaders["User-Agent"] = ServerStreamResolver.USER_AGENT
-        }
-        val cookie = runCatching {
-            CookieManager.getInstance().getCookie(resolution.streamUrl)
-        }.getOrNull()
-        if (!cookie.isNullOrBlank() && mergedHeaders.keys.none { it.equals("Cookie", ignoreCase = true) }) {
-            mergedHeaders["Cookie"] = cookie
-        }
+    var headerFallbackLevel by remember(resolution.streamUrl, resolution.headers) {
+        mutableIntStateOf(0)
+    }
+    var retryResumePositionMs by remember(resolution.streamUrl, resolution.headers) {
+        mutableLongStateOf(session.resumePositionMs)
+    }
+
+    val exoPlayer = remember(resolution.streamUrl, resolution.headers, headerFallbackLevel, trackSelector) {
+        val baseCookie = resolution.headers.entries
+            .firstOrNull { it.key.equals("Cookie", ignoreCase = true) }
+            ?.value
+            ?: runCatching { CookieManager.getInstance().getCookie(resolution.streamUrl) }.getOrNull()
+        val baseReferer = resolution.headers.entries
+            .firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+            ?.value
+            ?: resolution.referer
+        val baseOrigin = resolution.headers.entries
+            .firstOrNull { it.key.equals("Origin", ignoreCase = true) }
+            ?.value
+        val baseUa = resolution.headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+            ?.value
+            ?: ServerStreamResolver.USER_AGENT
+
+        val mergedHeaders = NativeStreamSniffer.buildRequestHeaders(
+            stream = SniffedStream(
+                streamUrl = resolution.streamUrl,
+                referer = baseReferer,
+                origin = baseOrigin,
+                userAgent = baseUa,
+                mimeType = resolution.mimeType,
+                hasRealRequestHeaders = resolution.headers.isNotEmpty(),
+                hasExplicitOrigin = baseOrigin != null
+            ),
+            headerFallbackLevel = headerFallbackLevel,
+            cookieHeader = baseCookie,
+            fallbackChromeUa = ServerStreamResolver.USER_AGENT
+        )
 
         val dataSourceFactory = OkHttpDataSource.Factory(ServerStreamResolver.httpClient)
             .setUserAgent(mergedHeaders["User-Agent"] ?: ServerStreamResolver.USER_AGENT)
@@ -741,7 +774,19 @@ private fun NativeExoPlayerView(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                onFallbackToWeb()
+                val httpStatus = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                if (shouldRetryDirectStreamHeaders(
+                        errorCode = error.errorCode,
+                        httpStatusCode = httpStatus,
+                        currentLevel = headerFallbackLevel,
+                        maxLevel = NativeStreamSniffer.MAX_HEADER_FALLBACK_LEVEL
+                    )
+                ) {
+                    retryResumePositionMs = exoPlayer.currentPosition.coerceAtLeast(retryResumePositionMs)
+                    headerFallbackLevel++
+                } else {
+                    onFallbackToWeb()
+                }
             }
         }
         exoPlayer.addListener(listener)
@@ -760,8 +805,9 @@ private fun NativeExoPlayerView(
         }
 
         exoPlayer.setMediaItem(mediaItemBuilder.build())
-        if (session.resumePositionMs > 5_000L) {
-            exoPlayer.seekTo(session.resumePositionMs)
+        val initialSeekMs = retryResumePositionMs.coerceAtLeast(session.resumePositionMs)
+        if (initialSeekMs > 5_000L) {
+            exoPlayer.seekTo(initialSeekMs)
         }
         exoPlayer.prepare()
         exoPlayer.playWhenReady = true
@@ -1611,18 +1657,104 @@ private fun WebEmbedPlayerView(
     var webCurrentPosMs by remember(resolution.embedUrl) { mutableLongStateOf(0L) }
     var isWebLoading by remember(resolution.embedUrl) { mutableStateOf(true) }
     var webErrorMessage by remember(resolution.embedUrl) { mutableStateOf<String?>(null) }
-    var hasInterceptedStream by remember(
-        resolution.embedUrl,
-        session.failedDirectUrls,
-        session.failedDirectServerIds
-    ) { mutableStateOf(false) }
     var loadedEmbedUrl by remember { mutableStateOf<String?>(null) }
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var didApplyInitialResume by remember(resolution.embedUrl, session.resumePositionMs) {
         mutableStateOf(false)
     }
 
+    // Always read the latest session/resolution/callback inside WebViewClient & JS bridge
+    // so switching servers never uses stale closures from the first loaded server.
+    val currentResolution by rememberUpdatedState(resolution)
+    val currentSession by rememberUpdatedState(session)
+    val currentOnStreamIntercepted by rememberUpdatedState(onStreamIntercepted)
+    val hasInterceptedStreamAtomic = remember { AtomicBoolean(false) }
+    val pendingVidlyFallback = remember { AtomicReference<StreamResolution.DirectStream?>(null) }
+    val vidlyFallbackWindowOpen = remember { AtomicBoolean(false) }
+
+    LaunchedEffect(resolution.embedUrl, session.failedDirectUrls, session.failedDirectServerIds) {
+        hasInterceptedStreamAtomic.set(false)
+        pendingVidlyFallback.set(null)
+        vidlyFallbackWindowOpen.set(false)
+        if (resolution.serverId == "vidly") {
+            delay(5_000L)
+            vidlyFallbackWindowOpen.set(true)
+            val fallback = pendingVidlyFallback.getAndSet(null)
+            if (fallback != null && hasInterceptedStreamAtomic.compareAndSet(false, true)) {
+                currentOnStreamIntercepted(fallback)
+            }
+        }
+    }
+
     val rootFocusRequester = remember { FocusRequester() }
+
+    fun tryDispatchCandidate(
+        rawUrl: String,
+        requestHeaders: Map<String, String>?,
+        pageUrlOverride: String? = null,
+        postAction: (Runnable) -> Unit
+    ) {
+        val activeRes = currentResolution
+        val activeSess = currentSession
+        if (hasInterceptedStreamAtomic.get()) return
+        if (activeRes.serverId.isNotBlank() && activeRes.serverId in activeSess.failedDirectServerIds) return
+        val normalized = NativeStreamSniffer.normalizeStreamUrl(rawUrl)
+        if (ServerStreamResolver.isBlockedAdUrl(normalized)) return
+
+        val cookieHeader = runCatching {
+            CookieManager.getInstance().getCookie(normalized)
+        }.getOrNull()
+        val effectivePageUrl = pageUrlOverride?.takeIf { ServerStreamResolver.isSafeHttpUrl(it) }
+            ?: activeRes.embedUrl
+
+        val intercepted = ServerStreamResolver.buildInterceptedDirectResolution(
+            rawUrl = normalized,
+            requestHeaders = requestHeaders,
+            cookieHeader = cookieHeader,
+            pageUrl = effectivePageUrl,
+            serverName = activeRes.serverName,
+            serverId = activeRes.serverId,
+            userAgent = ServerStreamResolver.USER_AGENT,
+            failedDirectUrls = activeSess.failedDirectUrls,
+            failedDirectServerIds = activeSess.failedDirectServerIds,
+            allowFallbackForVidly = vidlyFallbackWindowOpen.get()
+        )
+        if (intercepted != null) {
+            if (hasInterceptedStreamAtomic.compareAndSet(false, true)) {
+                postAction(Runnable { currentOnStreamIntercepted(intercepted) })
+            }
+            return
+        }
+
+        // For Vidly Pro, hold onto the highest-scoring non-master video link so if no
+        // main/master.m3u8 appears within the priority window, playback still hands off.
+        if (activeRes.serverId == "vidly" && !vidlyFallbackWindowOpen.get()) {
+            val candidate = ServerStreamResolver.buildInterceptedDirectResolution(
+                rawUrl = normalized,
+                requestHeaders = requestHeaders,
+                cookieHeader = cookieHeader,
+                pageUrl = effectivePageUrl,
+                serverName = activeRes.serverName,
+                serverId = activeRes.serverId,
+                userAgent = ServerStreamResolver.USER_AGENT,
+                failedDirectUrls = activeSess.failedDirectUrls,
+                failedDirectServerIds = activeSess.failedDirectServerIds,
+                allowFallbackForVidly = true
+            )
+            if (candidate != null) {
+                pendingVidlyFallback.updateAndGet { existing ->
+                    if (existing == null ||
+                        NativeStreamSniffer.streamQualityScore(candidate.streamUrl) >
+                        NativeStreamSniffer.streamQualityScore(existing.streamUrl)
+                    ) {
+                        candidate
+                    } else {
+                        existing
+                    }
+                }
+            }
+        }
+    }
 
     fun loadResolutionInWebView(webView: WebView, target: StreamResolution.WebEmbed) {
         if (!ServerStreamResolver.isSafeHttpUrl(target.embedUrl)) return
@@ -1655,10 +1787,138 @@ private fun WebEmbedPlayerView(
         }
     }
 
-    LaunchedEffect(webViewRef, resolution.embedUrl, session.resumePositionMs) {
+    // Active JS scan + autoplay nudge while waiting for a direct stream URL
+    val streamScanJs = remember {
+        """
+        (function() {
+          function report(raw, pageUrl) {
+            try {
+              if (!raw || typeof raw !== 'string') return;
+              var abs = new URL(raw, pageUrl || window.location.href).href;
+              if (window.CinemaStreamSniffer && typeof window.CinemaStreamSniffer.onStreamUrl === 'function') {
+                window.CinemaStreamSniffer.onStreamUrl(abs, pageUrl || window.location.href);
+              }
+            } catch(e) {}
+          }
+          function reportText(txt, pageUrl) {
+            try {
+              if (!txt || typeof txt !== 'string' || txt.length > 500000) return;
+              if (txt.indexOf('.m3u8') === -1 && txt.indexOf('.mpd') === -1 && txt.indexOf('.mp4') === -1 && txt.indexOf('/master.txt') === -1 && txt.indexOf('/hls.txt') === -1) return;
+              if (window.CinemaStreamSniffer && typeof window.CinemaStreamSniffer.onResponseText === 'function') {
+                window.CinemaStreamSniffer.onResponseText(txt, pageUrl || window.location.href);
+              }
+            } catch(e) {}
+          }
+          function installHooks(w) {
+            try {
+              if (!w || w.__cinemaSnifferHooked) return;
+              w.__cinemaSnifferHooked = true;
+              if (typeof w.fetch === 'function') {
+                var origFetch = w.fetch;
+                w.fetch = function() {
+                  try {
+                    var arg0 = arguments[0];
+                    var reqUrl = (typeof arg0 === 'string') ? arg0 : (arg0 && arg0.url ? arg0.url : '');
+                    if (reqUrl) report(reqUrl, w.location.href);
+                  } catch(e) {}
+                  var p = origFetch.apply(this, arguments);
+                  try {
+                    p.then(function(resp) {
+                      try {
+                        var ct = (resp.headers && resp.headers.get('content-type')) || '';
+                        if (resp.url) report(resp.url, w.location.href);
+                        if (ct.indexOf('json') !== -1 || ct.indexOf('mpegurl') !== -1 || ct.indexOf('text') !== -1) {
+                          resp.clone().text().then(function(t) { reportText(t, w.location.href); }).catch(function(){});
+                        }
+                      } catch(e) {}
+                    }).catch(function(){});
+                  } catch(e) {}
+                  return p;
+                };
+              }
+              if (w.XMLHttpRequest && w.XMLHttpRequest.prototype) {
+                var origOpen = w.XMLHttpRequest.prototype.open;
+                w.XMLHttpRequest.prototype.open = function(method, url) {
+                  try {
+                    if (url) report(String(url), w.location.href);
+                    this.addEventListener('load', function() {
+                      try {
+                        if (this.responseURL) report(this.responseURL, w.location.href);
+                        if (!this.responseType || this.responseType === 'text') {
+                          reportText(this.responseText, w.location.href);
+                        }
+                      } catch(e) {}
+                    });
+                  } catch(e) {}
+                  return origOpen.apply(this, arguments);
+                };
+              }
+            } catch(e) {}
+          }
+          function scanWin(w) {
+            if (!w) return;
+            installHooks(w);
+            try {
+              var entries = w.performance && w.performance.getEntriesByType ? w.performance.getEntriesByType('resource') : [];
+              for (var i = 0; i < entries.length; i++) {
+                if (entries[i] && entries[i].name) report(entries[i].name, w.location.href);
+              }
+            } catch(e) {}
+            try {
+              var vids = w.document.querySelectorAll('video, source');
+              for (var j = 0; j < vids.length; j++) {
+                if (vids[j].currentSrc) report(vids[j].currentSrc, w.location.href);
+                if (vids[j].src) report(vids[j].src, w.location.href);
+              }
+            } catch(e) {}
+            try {
+              if (typeof w.jwplayer === 'function') {
+                var p = w.jwplayer();
+                if (p && typeof p.getPlaylist === 'function') {
+                  var pl = p.getPlaylist() || [];
+                  for (var k = 0; k < pl.length; k++) {
+                    if (pl[k].file) report(pl[k].file, w.location.href);
+                    var srcs = pl[k].sources || [];
+                    for (var s = 0; s < srcs.length; s++) {
+                      if (srcs[s] && srcs[s].file) report(srcs[s].file, w.location.href);
+                    }
+                  }
+                }
+                if (p && typeof p.play === 'function') { p.play(); }
+              }
+            } catch(e) {}
+            try {
+              var v = w.document.querySelector('video');
+              if (v && v.paused) {
+                var pr = v.play();
+                if (pr && typeof pr.catch === 'function') { pr.catch(function(){}); }
+              }
+            } catch(e) {}
+            try {
+              var playBtn = w.document.querySelector('.jw-icon-display, .vjs-big-play-button, .plyr__control--overlaid, .play-btn, button[aria-label*="Play" i], .btn-play, #play');
+              if (playBtn) { playBtn.click(); }
+            } catch(e) {}
+          }
+          scanWin(window);
+          try {
+            var frames = document.querySelectorAll('iframe');
+            for (var f = 0; f < frames.length; f++) {
+              try {
+                if (frames[f].contentWindow) scanWin(frames[f].contentWindow);
+              } catch(e) {}
+            }
+          } catch(e) {}
+        })();
+        """.trimIndent()
+    }
+
+    LaunchedEffect(webViewRef, resolution.embedUrl) {
         while (true) {
-            delay(3000)
+            delay(1500)
             val wv = webViewRef ?: continue
+            if (!hasInterceptedStreamAtomic.get()) {
+                wv.evaluateJavascript(streamScanJs, null)
+            }
             val resumeSec = if (!didApplyInitialResume && session.resumePositionMs > 5_000L) {
                 session.resumePositionMs / 1000.0
             } else {
@@ -1812,6 +2072,39 @@ private fun WebEmbedPlayerView(
                     onResume()
                     resumeTimers()
 
+                    addJavascriptInterface(
+                        object {
+                            @JavascriptInterface
+                            fun onStreamUrl(url: String?, pageUrl: String?) {
+                                if (url.isNullOrBlank()) return
+                                val originHeaders = pageUrl?.takeIf { ServerStreamResolver.isSafeHttpUrl(it) }?.let { pg ->
+                                    val ref = ServerStreamResolver.cleanRefererFor(pg)
+                                    buildMap {
+                                        put("Referer", ref)
+                                        NativeStreamSniffer.extractOrigin(ref)?.let { put("Origin", it) }
+                                    }
+                                }
+                                tryDispatchCandidate(
+                                    rawUrl = url,
+                                    requestHeaders = originHeaders,
+                                    pageUrlOverride = pageUrl,
+                                    postAction = { action -> post(action) }
+                                )
+                            }
+
+                            @JavascriptInterface
+                            fun onResponseText(text: String?, pageUrl: String?) {
+                                if (text.isNullOrBlank() || hasInterceptedStreamAtomic.get()) return
+                                val urls = NativeStreamSniffer.extractMediaUrlsFromText(text)
+                                for (foundUrl in urls) {
+                                    if (hasInterceptedStreamAtomic.get()) break
+                                    onStreamUrl(foundUrl, pageUrl)
+                                }
+                            }
+                        },
+                        "CinemaStreamSniffer"
+                    )
+
                     webChromeClient = object : WebChromeClient() {
                         override fun getDefaultVideoPoster(): Bitmap = darkPosterBitmap
                         override fun onCreateWindow(
@@ -1831,6 +2124,7 @@ private fun WebEmbedPlayerView(
                             super.onPageStarted(view, url, favicon)
                             isWebLoading = true
                             view?.evaluateJavascript(darkAndNoCursorCssJs, null)
+                            view?.evaluateJavascript(streamScanJs, null)
                         }
 
                         override fun shouldOverrideUrlLoading(
@@ -1838,6 +2132,7 @@ private fun WebEmbedPlayerView(
                             request: WebResourceRequest?
                         ): Boolean {
                             val reqUrl = request?.url?.toString().orEmpty()
+                            if (reqUrl.equals("about:blank", ignoreCase = true)) return false
                             if (!ServerStreamResolver.isSafeHttpUrl(reqUrl)) return true
                             if (ServerStreamResolver.isBlockedAdUrl(reqUrl)) return true
                             return false
@@ -1851,7 +2146,7 @@ private fun WebEmbedPlayerView(
                             super.onReceivedError(view, request, error)
                             if (request?.isForMainFrame == true) {
                                 isWebLoading = false
-                                webErrorMessage = "تعذّر تحميل السيرفر (${resolution.serverName})."
+                                webErrorMessage = "تعذّر تحميل السيرفر (${currentResolution.serverName})."
                             }
                         }
 
@@ -1867,32 +2162,18 @@ private fun WebEmbedPlayerView(
                                     ByteArrayInputStream(ByteArray(0))
                                 )
                             }
-                            if (!hasInterceptedStream &&
-                                resolution.serverId !in session.failedDirectServerIds &&
+                            if (!hasInterceptedStreamAtomic.get() &&
                                 NativeStreamSniffer.shouldSniffRequest(
                                     url = reqUrl,
                                     method = request?.method,
                                     requestHeaders = request?.requestHeaders
                                 )
                             ) {
-                                val cookieHeader = runCatching {
-                                    CookieManager.getInstance().getCookie(reqUrl)
-                                }.getOrNull()
-                                val intercepted = ServerStreamResolver.buildInterceptedDirectResolution(
+                                tryDispatchCandidate(
                                     rawUrl = reqUrl,
                                     requestHeaders = request?.requestHeaders,
-                                    cookieHeader = cookieHeader,
-                                    pageUrl = resolution.embedUrl,
-                                    serverName = resolution.serverName,
-                                    serverId = resolution.serverId,
-                                    userAgent = ServerStreamResolver.USER_AGENT,
-                                    failedDirectUrls = session.failedDirectUrls,
-                                    failedDirectServerIds = session.failedDirectServerIds
+                                    postAction = { action -> post(action) }
                                 )
-                                if (intercepted != null) {
-                                    hasInterceptedStream = true
-                                    post { onStreamIntercepted(intercepted) }
-                                }
                             }
                             return super.shouldInterceptRequest(view, request)
                         }
@@ -1900,6 +2181,7 @@ private fun WebEmbedPlayerView(
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             view?.evaluateJavascript(darkAndNoCursorCssJs, null)
+                            view?.evaluateJavascript(streamScanJs, null)
                             val enforceAutoJs = """
                                 (function() {
                                   function applyInWin(w) {
@@ -1970,13 +2252,17 @@ private fun WebEmbedPlayerView(
                 webView.resumeTimers()
                 if (loadedEmbedUrl != resolution.embedUrl) {
                     loadedEmbedUrl = resolution.embedUrl
-                    hasInterceptedStream = false
+                    hasInterceptedStreamAtomic.set(false)
+                    pendingVidlyFallback.set(null)
+                    vidlyFallbackWindowOpen.set(false)
+                    webErrorMessage = null
                     loadResolutionInWebView(webView, resolution)
                 }
             },
+            // Keep full viewport size underneath the opaque black overlay so SPA embed players
+            // and visibility checks initialize normally while remaining completely invisible.
             modifier = Modifier
-                .size(1.dp)
-                .alpha(0.001f)
+                .fillMaxSize()
                 .testTag("web_embed_sniffer")
         )
 
@@ -2134,3 +2420,19 @@ internal fun formatVideoQualityLabel(height: Int): String = when {
     else -> "${height}p"
 }
 
+internal fun shouldRetryDirectStreamHeaders(
+    errorCode: Int,
+    httpStatusCode: Int?,
+    currentLevel: Int,
+    maxLevel: Int
+): Boolean {
+    if (currentLevel >= maxLevel) return false
+    if (httpStatusCode == 404 || httpStatusCode == 410) return false
+    return when (errorCode) {
+        PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+        PlaybackException.ERROR_CODE_IO_UNSPECIFIED -> true
+        else -> httpStatusCode != null
+    }
+}

@@ -282,7 +282,8 @@ object ServerStreamResolver {
         serverId: String,
         userAgent: String,
         failedDirectUrls: Set<String>,
-        failedDirectServerIds: Set<String> = emptySet()
+        failedDirectServerIds: Set<String> = emptySet(),
+        allowFallbackForVidly: Boolean = false
     ): StreamResolution.DirectStream? {
         if (serverId.isNotBlank() && serverId in failedDirectServerIds) return null
         val normalized = NativeStreamSniffer.normalizeStreamUrl(rawUrl)
@@ -301,9 +302,12 @@ object ServerStreamResolver {
         val isLowQualityVariant = Regex("""\b(240|360|480)p?\.m3u8""").containsMatchIn(lower)
         if (isChunklist || isLowQualityVariant) return null
 
-        // For Vidly Pro, only intercept main/master.m3u8 or master.m3u8 so secondary playlists
+        // For Vidly Pro, lock onto main/master.m3u8 or master.m3u8 first so secondary playlists
         // never prematurely tear down the WebView before the real master stream loads.
-        if (serverId == "vidly" && !NativeStreamSniffer.isMainMasterM3u8(normalized)) {
+        // Only accept other valid video streams once the caller enables fallback.
+        if (serverId == "vidly" && !allowFallbackForVidly &&
+            !NativeStreamSniffer.isMainMasterM3u8(normalized)
+        ) {
             if (!lower.contains("master.m3u8")) return null
         }
 

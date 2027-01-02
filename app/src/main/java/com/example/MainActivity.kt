@@ -508,37 +508,31 @@ fun CinemaApp() {
                         }
                     }
 
-                    if (AppDestination.EXTRACTOR in visitedDestinations) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .keepAliveHidden(currentDestination != AppDestination.EXTRACTOR)
-                        ) {
-                            ExtractorScreen(
-                                onPlayCustomUrl = { url, title ->
-                                    launchPlayer(
-                                        tmdbId = 0,
-                                        title = title,
-                                        isTv = false,
-                                        customUrl = url
-                                    )
-                                },
-                                onPlayTmdb = { tmdbId, isTv, season, episode, title, serverId ->
-                                    val resumePos = storage.getSavedPosition(tmdbId, isTv, season, episode)
-                                    launchPlayer(
-                                        tmdbId = tmdbId,
-                                        title = title,
-                                        isTv = isTv,
-                                        season = season,
-                                        episode = episode,
-                                        initialServerId = serverId,
-                                        initialPositionMs = resumePos
-                                    )
-                                },
-                                favoriteServerId = favoriteServerId,
-                                onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) }
-                            )
-                        }
+                    if (currentDestination == AppDestination.EXTRACTOR) {
+                        ExtractorScreen(
+                            onPlayCustomUrl = { url, title ->
+                                launchPlayer(
+                                    tmdbId = 0,
+                                    title = title,
+                                    isTv = false,
+                                    customUrl = url
+                                )
+                            },
+                            onPlayTmdb = { tmdbId, isTv, season, episode, title, serverId ->
+                                val resumePos = storage.getSavedPosition(tmdbId, isTv, season, episode)
+                                launchPlayer(
+                                    tmdbId = tmdbId,
+                                    title = title,
+                                    isTv = isTv,
+                                    season = season,
+                                    episode = episode,
+                                    initialServerId = serverId,
+                                    initialPositionMs = resumePos
+                                )
+                            },
+                            favoriteServerId = favoriteServerId,
+                            onSaveFavoriteServer = { server -> storage.setFavoriteServer(server.id) }
+                        )
                     }
                 }
 
@@ -679,10 +673,10 @@ fun CinemaApp() {
                 },
                 onStreamIntercepted = { directResolution ->
                     val current = playerSession ?: return@PlayerScreen
-                    val activeServerId = current.activeServer?.id.orEmpty()
+                    val effectiveServerId = directResolution.serverId.ifBlank { current.activeServer?.id.orEmpty() }
                     val baseUrl = ServerStreamResolver.stripQueryParams(directResolution.streamUrl)
                     if (current.resolution is com.example.data.model.StreamResolution.WebEmbed &&
-                        activeServerId !in current.failedDirectServerIds &&
+                        (effectiveServerId.isBlank() || effectiveServerId !in current.failedDirectServerIds) &&
                         directResolution.streamUrl !in current.failedDirectUrls &&
                         baseUrl !in current.failedDirectUrls
                     ) {

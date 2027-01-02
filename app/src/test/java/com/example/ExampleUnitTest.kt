@@ -1051,32 +1051,88 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testParseValidTmdbIdAndNonEmptyLinks() {
-        assertEquals(94605, StreamExtractor.parseValidTmdbId(" 94605 "))
-        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId(""))
-        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId("abc"))
-        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId("0"))
-        assertEquals(StreamExtractor.DEFAULT_TMDB_ID, StreamExtractor.parseValidTmdbId("-15"))
-
-        val movieLinks = StreamExtractor.generateAllServerLinks(
-            tmdbId = 912649,
-            title = "Venom 3",
-            isTv = false,
-            favoriteServerId = "vidlink"
+    fun testWebToBuiltInStreamExtractionAndFallback() {
+        val rawJson = """
+            {
+              "sources": [
+                {"file": "https:\/\/cdn.example.com\/subtitles\/ar.vtt"},
+                {"file": "https:\/\/cdn.example.com\/audio\/en\/index.m3u8"},
+                {"file": "https:\/\/cdn.example.com\/video\/1080p.m3u8?token=xyz"},
+                {"file": "https:\/\/api.rousav.tech\/main\/master.m3u8?token=best"}
+              ]
+            }
+        """.trimIndent()
+        val extracted = NativeStreamSniffer.extractMediaUrlsFromText(rawJson)
+        assertEquals(
+            listOf(
+                "https://api.rousav.tech/main/master.m3u8?token=best",
+                "https://cdn.example.com/video/1080p.m3u8?token=xyz"
+            ),
+            extracted
         )
-        assertEquals(com.example.data.model.StreamServer.ALL_SERVERS.size, movieLinks.size)
-        assertEquals("vidlink", movieLinks.first().serverId)
-        assertTrue(movieLinks.all { it.embedUrl.startsWith("https://") && !it.embedUrl.contains("{id}") })
 
-        val tvLinks = StreamExtractor.generateAllServerLinks(
-            tmdbId = 94605,
-            title = "Arcane",
-            isTv = true,
-            season = 2,
-            episode = 3
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream?type=hls&id=5"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/stream?mime_type=video/mp4"))
+        assertEquals(
+            "application/x-mpegURL",
+            NativeStreamSniffer.detectMimeType("https://cdn.example.com/stream?type=hls&id=5")
         )
-        assertEquals(com.example.data.model.StreamServer.ALL_SERVERS.size, tvLinks.size)
-        assertTrue(tvLinks.all { it.embedUrl.startsWith("https://") && !it.embedUrl.contains("{s}") && !it.embedUrl.contains("{e}") })
+
+        val resolver = com.example.data.extractor.ServerStreamResolver
+        val nonMasterUrl = "https://cdn.example.com/hls/playlist.m3u8?token=123"
+        // During Vidly priority window, non-master links wait for main/master.m3u8
+        assertNull(
+            resolver.buildInterceptedDirectResolution(
+                rawUrl = nonMasterUrl,
+                requestHeaders = mapOf("Referer" to "https://vidly.pro/"),
+                cookieHeader = null,
+                pageUrl = "https://vidly.pro/movie/550",
+                serverName = "Vidly Pro",
+                serverId = "vidly",
+                userAgent = "Chrome-UA",
+                failedDirectUrls = emptySet(),
+                allowFallbackForVidly = false
+            )
+        )
+        // Once the fallback window opens, valid non-master streams hand off to ExoPlayer
+        val fallbackDirect = resolver.buildInterceptedDirectResolution(
+            rawUrl = nonMasterUrl,
+            requestHeaders = mapOf("Referer" to "https://vidly.pro/"),
+            cookieHeader = null,
+            pageUrl = "https://vidly.pro/movie/550",
+            serverName = "Vidly Pro",
+            serverId = "vidly",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet(),
+            allowFallbackForVidly = true
+        )
+        assertNotNull(fallbackDirect)
+        assertEquals(nonMasterUrl, fallbackDirect?.streamUrl)
+
+        assertTrue(
+            com.example.ui.screens.shouldRetryDirectStreamHeaders(
+                errorCode = androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                httpStatusCode = 403,
+                currentLevel = 0,
+                maxLevel = 4
+            )
+        )
+        assertFalse(
+            com.example.ui.screens.shouldRetryDirectStreamHeaders(
+                errorCode = androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                httpStatusCode = 404,
+                currentLevel = 0,
+                maxLevel = 4
+            )
+        )
+        assertFalse(
+            com.example.ui.screens.shouldRetryDirectStreamHeaders(
+                errorCode = androidx.media3.common.PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                httpStatusCode = 403,
+                currentLevel = 4,
+                maxLevel = 4
+            )
+        )
     }
 
 }
