@@ -283,21 +283,28 @@ object ServerStreamResolver {
         userAgent: String,
         failedDirectUrls: Set<String>,
         failedDirectServerIds: Set<String> = emptySet(),
-        allowFallbackForVidly: Boolean = false
+        allowFallbackForVidly: Boolean = false,
+        mimeTypeOverride: String? = null
     ): StreamResolution.DirectStream? {
         if (serverId.isNotBlank() && serverId in failedDirectServerIds) return null
         val normalized = NativeStreamSniffer.normalizeStreamUrl(rawUrl)
         if (!isSafeHttpUrl(normalized)) return null
+        if (isBlockedAdUrl(normalized)) return null
         val baseNormalized = stripQueryParams(normalized)
         if (normalized in failedDirectUrls || baseNormalized in failedDirectUrls) return null
-        if (!NativeStreamSniffer.isDirectMediaUrl(normalized)) return null
+        val hasVerifiedMime = !mimeTypeOverride.isNullOrBlank() &&
+            !baseNormalized.lowercase().endsWith(".ts") &&
+            !baseNormalized.lowercase().endsWith(".m4s") &&
+            !baseNormalized.lowercase().endsWith(".vtt") &&
+            !baseNormalized.lowercase().endsWith(".srt")
+        if (!hasVerifiedMime && !NativeStreamSniffer.isDirectMediaUrl(normalized)) return null
         if (NativeStreamSniffer.isAudioOnlyUrl(normalized) ||
             NativeStreamSniffer.isSubtitlePlaylistUrl(normalized)
         ) {
             return null
         }
 
-        val lower = normalized.lowercase()
+        val lower = NativeStreamSniffer.decodeUrlHints(normalized)
         val isChunklist = lower.contains("chunklist")
         val isLowQualityVariant = Regex("""\b(240|360|480)p?\.m3u8""").containsMatchIn(lower)
         if (isChunklist || isLowQualityVariant) return null
@@ -315,7 +322,8 @@ object ServerStreamResolver {
             streamUrl = normalized,
             pageUrl = pageUrl,
             requestHeaders = requestHeaders,
-            userAgent = userAgent
+            userAgent = userAgent,
+            mimeTypeOverride = mimeTypeOverride
         )
         val headers = NativeStreamSniffer.buildRequestHeaders(
             stream = sniffed,

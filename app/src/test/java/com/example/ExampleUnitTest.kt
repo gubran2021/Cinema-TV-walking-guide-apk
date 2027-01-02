@@ -1133,4 +1133,121 @@ class ExampleUnitTest {
         )
     }
 
+    @Test
+    fun testCinezoAndVidzeeProxyAndMimeExtraction() {
+        val encodedProxy = "https://proxy.example.com/m3u8-proxy?url=https%3A%2F%2Fcdn.cinezo.live%2Fvideo%2Fmaster%2Em3u8%3Ftoken%3Dabc_vast_123"
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl(encodedProxy))
+        assertTrue(NativeStreamSniffer.shouldSniffRequest(encodedProxy, "GET", mapOf("Accept" to "application/json, */*")))
+        assertEquals("application/x-mpegURL", NativeStreamSniffer.detectMimeType(encodedProxy))
+
+        val tsProxy = "https://proxy.example.com/ts-proxy?url=https%3A%2F%2Fcdn.cinezo.live%2Fseg01.ts"
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl(tsProxy))
+
+        val subProxy = "https://proxy.example.com/sub-proxy?url=https%3A%2F%2Fcdn.cinezo.live%2Far.vtt"
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl(subProxy))
+
+        val wrappedTs = "https://proxy.example.com/m3u8-proxy?url=https%3A%2F%2Fcdn.cinezo.live%2Fseg01.ts"
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl(wrappedTs))
+
+        val wrappedJson = """
+            {"hls":"https:\u002F\u002Fproxy.example.com\u002Fhls-proxy?url=https%3A%2F%2Fcdn.example.com%2Fmaster.m3u8\u0026sig=1"}
+        """.trimIndent()
+        val extracted = NativeStreamSniffer.extractMediaUrlsFromText(wrappedJson)
+        assertEquals(1, extracted.size)
+        assertTrue(extracted[0].contains("/hls-proxy?url="))
+
+        val resolver = com.example.data.extractor.ServerStreamResolver
+        val extensionlessCinezo = "https://edge.cinezo.live/v1/stream/987654"
+        assertNull(
+            resolver.buildInterceptedDirectResolution(
+                rawUrl = extensionlessCinezo,
+                requestHeaders = mapOf("Referer" to "https://player.cinezo.live/"),
+                cookieHeader = null,
+                pageUrl = "https://player.cinezo.live/embed/movie/550",
+                serverName = "Cinezo Server",
+                serverId = "cinezo",
+                userAgent = "Chrome-UA",
+                failedDirectUrls = emptySet()
+            )
+        )
+        val mimeVerifiedCinezo = resolver.buildInterceptedDirectResolution(
+            rawUrl = extensionlessCinezo,
+            requestHeaders = mapOf("Referer" to "https://player.cinezo.live/"),
+            cookieHeader = "sid=1",
+            pageUrl = "https://player.cinezo.live/embed/movie/550",
+            serverName = "Cinezo Server",
+            serverId = "cinezo",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet(),
+            mimeTypeOverride = "application/x-mpegURL"
+        )
+        assertNotNull(mimeVerifiedCinezo)
+        assertEquals("application/x-mpegURL", mimeVerifiedCinezo?.mimeType)
+        assertEquals("https://player.cinezo.live/", mimeVerifiedCinezo?.headers?.get("Referer"))
+        assertEquals("sid=1", mimeVerifiedCinezo?.headers?.get("Cookie"))
+
+        val vidzeeRelativeProxyJson = """{"playlist":[{"proxyUrl":"/m3u8-proxy?url=https%3A%2F%2Fcdn1.1shows.app%2Fmaster.m3u8"}]}"""
+        val vidzeeParsed = com.example.data.extractor.VidzeeApiExtractor.parseStreamsJson(
+            rawJson = vidzeeRelativeProxyJson,
+            userAgent = "Chrome-UA"
+        )
+        assertEquals(1, vidzeeParsed.size)
+        assertEquals(
+            "https://core.vidzee.wtf/m3u8-proxy?url=https%3A%2F%2Fcdn1.1shows.app%2Fmaster.m3u8",
+            vidzeeParsed[0].streamUrl
+        )
+        assertEquals("application/x-mpegURL", vidzeeParsed[0].mimeType)
+    }
+
+    @Test
+    fun testVidQueenStreamExtractionAndClientHints() {
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.vidqueen.st/v1/manifest.txt?t=99"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.vidqueen.st/v1/stream.txt"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.vidqueen.st/v1/video.txt"))
+        assertEquals("application/x-mpegURL", NativeStreamSniffer.detectMimeType("https://cdn.vidqueen.st/v1/manifest.txt"))
+        assertFalse(NativeStreamSniffer.isDirectMediaUrl("https://vidqueen.st/robots.txt"))
+
+        val sameOriginStream = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://vidqueen.st/hls/main.txt?sig=1",
+            pageUrl = "https://vidqueen.st/embed/movie/550?autoplay=true",
+            requestHeaders = mapOf(
+                "Referer" to "https://vidqueen.st/embed/movie/550?autoplay=true",
+                "Origin" to "https://vidqueen.st"
+            ),
+            userAgent = "Chrome-UA"
+        )
+        val lvl0 = NativeStreamSniffer.buildRequestHeaders(sameOriginStream, 0, "cf=1", "Chrome-UA")
+        val lvl1 = NativeStreamSniffer.buildRequestHeaders(sameOriginStream, 1, "cf=1", "Chrome-UA")
+        val lvl2 = NativeStreamSniffer.buildRequestHeaders(sameOriginStream, 2, "cf=1", "Chrome-UA")
+
+        assertEquals("same-origin", lvl0["Sec-Fetch-Site"])
+        assertEquals("cors", lvl0["Sec-Fetch-Mode"])
+        assertEquals("empty", lvl0["Sec-Fetch-Dest"])
+        assertNotNull(lvl0["Sec-Ch-Ua"])
+        assertEquals("?0", lvl0["Sec-Ch-Ua-Mobile"])
+        assertEquals("\"Windows\"", lvl0["Sec-Ch-Ua-Platform"])
+
+        assertNull(lvl1["Sec-Ch-Ua"])
+        assertNull(lvl1["Origin"])
+
+        assertEquals("same-origin", lvl2["Sec-Fetch-Site"])
+        assertNotNull(lvl2["Sec-Ch-Ua"])
+
+        val crossOriginStream = NativeStreamSniffer.buildSniffedStream(
+            streamUrl = "https://edge.cdn-host.xyz/stream/video.txt",
+            pageUrl = "https://vidqueen.st/embed/movie/550?autoplay=true",
+            requestHeaders = null,
+            userAgent = "Chrome-UA"
+        )
+        val crossLvl0 = NativeStreamSniffer.buildRequestHeaders(crossOriginStream, 0, null, "Chrome-UA")
+        assertEquals("cross-site", crossLvl0["Sec-Fetch-Site"])
+        assertEquals("https://vidqueen.st/", crossLvl0["Referer"])
+
+        val inlineScript = """window.__SRC__ = "https://edge.cdn-host.xyz/hls/manifest.txt?k=abc";"""
+        assertEquals(
+            listOf("https://edge.cdn-host.xyz/hls/manifest.txt?k=abc"),
+            NativeStreamSniffer.extractMediaUrlsFromText(inlineScript)
+        )
+    }
+
 }

@@ -14,11 +14,83 @@ data class SniffedStream(
 
 object NativeStreamSniffer {
 
-    private val BLOCKED_AD_DOMAINS = listOf(
+    private val BLOCKED_AD_HOSTS = listOf(
         "doubleclick", "googlesyndication", "googleadservices", "adservice",
-        "popads", "popcash", "propellerads", "histats", "analytics",
-        "yandex", "facebook.com/tr", "mc.yandex", "vast", "vmap", "adserver"
+        "popads", "popcash", "propellerads", "histats", "mc.yandex",
+        "adserver.", "adsterra", "onclickalgo", "monetag", "exoclick", "juicyads",
+        "effectivegatecpm", "highperformanceformat", "profitabledisplaynetwork"
     )
+
+    private val PROXY_HLS_HINTS = listOf(
+        "/m3u8-proxy", "/hls-proxy", "/hls_proxy", "/m3u8_proxy",
+        "/proxy/m3u8", "/proxy/hls", "format=m3u8", "format=hls",
+        "type=m3u8", "type=hls", "mime=application/vnd.apple.mpegurl",
+        "mime=application/x-mpegurl", "mime=video", "mime_type=video",
+        "content_type=application/vnd.apple.mpegurl", "content_type=application/x-mpegurl"
+    )
+
+    private val PROXY_IGNORED_PATHS = listOf(
+        "/ts-proxy", "/ts_proxy", "/seg-proxy", "/segment-proxy",
+        "/sub-proxy", "/sub_proxy", "/subtitle-proxy", "/vtt-proxy", "/image-proxy"
+    )
+
+    internal fun decodeUrlHints(url: String): String {
+        return url.lowercase()
+            .replace("%252f", "/")
+            .replace("%252e", ".")
+            .replace("%253a", ":")
+            .replace("%253f", "?")
+            .replace("%2526", "&")
+            .replace("%253d", "=")
+            .replace("%2f", "/")
+            .replace("%2e", ".")
+            .replace("%3a", ":")
+            .replace("%3f", "?")
+            .replace("%26", "&")
+            .replace("%3d", "=")
+            .replace("%23", "#")
+    }
+
+    private fun isBlockedAdHostOrPath(url: String): Boolean {
+        val lower = url.lowercase()
+        val host = runCatching { java.net.URI(url.trim()).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (host.isNotEmpty()) {
+            if (BLOCKED_AD_HOSTS.any { blocked ->
+                    val b = blocked.trimEnd('.')
+                    if (blocked.endsWith(".")) host.startsWith(blocked) || host.contains(".$blocked")
+                    else host == b || host.endsWith(".$b") || host.contains(".$b.")
+                }
+            ) {
+                return true
+            }
+        }
+        val path = lower.substringBefore('?').substringBefore('#')
+        return path.contains("/vast/") ||
+            path.endsWith("/vast.xml") ||
+            path.contains("/vmap/") ||
+            path.endsWith("/vmap.xml") ||
+            lower.contains("facebook.com/tr") ||
+            host.endsWith("analytics.google.com") ||
+            host.endsWith("google-analytics.com")
+    }
+
+    private fun hasExplicitMediaMarker(decodedLower: String): Boolean {
+        return decodedLower.contains(".m3u8") ||
+            decodedLower.contains(".mpd") ||
+            decodedLower.contains(".mp4") ||
+            decodedLower.contains(".mkv") ||
+            decodedLower.contains(".webm") ||
+            decodedLower.contains("/master.txt") ||
+            decodedLower.contains("/hls.txt") ||
+            decodedLower.contains("/playlist.txt") ||
+            decodedLower.contains("/index.txt") ||
+            decodedLower.contains("/manifest.txt") ||
+            decodedLower.contains("/stream.txt") ||
+            decodedLower.contains("/video.txt") ||
+            decodedLower.contains("/main.txt") ||
+            decodedLower.contains("/play.txt") ||
+            PROXY_HLS_HINTS.any { decodedLower.contains(it) }
+    }
 
     private val IGNORED_EXTENSIONS = listOf(
         ".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg",
@@ -213,34 +285,39 @@ object NativeStreamSniffer {
     fun isDirectMediaUrl(url: String): Boolean {
         val lower = url.lowercase()
         if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
-        if (BLOCKED_AD_DOMAINS.any { lower.contains(it) }) return false
-        if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return false
+        if (isBlockedAdHostOrPath(url)) return false
+        val decoded = decodeUrlHints(url)
+        if (isAudioOnlyUrl(url) || isAudioOnlyUrl(decoded) ||
+            isSubtitlePlaylistUrl(url) || isSubtitlePlaylistUrl(decoded)
+        ) {
+            return false
+        }
 
-        val pathWithoutQuery = lower.substringBefore('?')
+        val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
+        if (PROXY_IGNORED_PATHS.any { pathWithoutQuery.contains(it) }) return false
         if (IGNORED_EXTENSIONS.any { pathWithoutQuery.endsWith(it) }) return false
 
-        val hasExplicitMediaExt = lower.contains(".m3u8") ||
-            lower.contains(".mpd") ||
-            lower.contains(".mp4") ||
-            lower.contains(".mkv") ||
-            lower.contains(".webm") ||
-            lower.contains("/master.txt") ||
-            lower.contains("/hls.txt") ||
-            lower.contains("/playlist.txt") ||
-            lower.contains("/index.txt") ||
-            lower.contains("format=hls") ||
-            lower.contains("type=hls") ||
-            lower.contains("mime=video") ||
-            lower.contains("mime_type=video")
-        if (hasExplicitMediaExt) return true
+        // Reject proxy URLs whose wrapped target is a segment, subtitle, or image asset
+        val query = decoded.substringAfter('?', "")
+        if (query.isNotEmpty()) {
+            val wrappedTargetPath = runCatching {
+                val target = Regex("""(?:^|&)(?:url|src|u)=([^&]+)""").find(query)?.groupValues?.getOrNull(1)
+                target?.substringBefore('?')?.substringBefore('#').orEmpty()
+            }.getOrDefault("")
+            if (wrappedTargetPath.isNotEmpty() && IGNORED_EXTENSIONS.any { wrappedTargetPath.endsWith(it) }) {
+                return false
+            }
+        }
+
+        if (hasExplicitMediaMarker(decoded)) return true
 
         // Only treat generic /playlist paths as media if they don't look like JSON/API or subtitle endpoints
-        if (lower.contains("/playlist")) {
-            val isFalsePlaylist = lower.contains("/playlists") ||
-                lower.contains("playlist-info") ||
-                lower.contains("playlist_info") ||
-                lower.contains("manifest.json")
-            return !isFalsePlaylist && NON_MEDIA_URL_HINTS.none { lower.contains(it) }
+        if (decoded.contains("/playlist")) {
+            val isFalsePlaylist = decoded.contains("/playlists") ||
+                decoded.contains("playlist-info") ||
+                decoded.contains("playlist_info") ||
+                decoded.contains("manifest.json")
+            return !isFalsePlaylist && NON_MEDIA_URL_HINTS.none { decoded.contains(it) }
         }
         return false
     }
@@ -253,20 +330,8 @@ object NativeStreamSniffer {
         if (!method.isNullOrBlank() && !method.equals("GET", ignoreCase = true)) {
             return false
         }
-        val lower = url.lowercase()
-        val hasExplicitMediaExt = lower.contains(".m3u8") ||
-            lower.contains(".mpd") ||
-            lower.contains(".mp4") ||
-            lower.contains(".mkv") ||
-            lower.contains(".webm") ||
-            lower.contains("/master.txt") ||
-            lower.contains("/hls.txt") ||
-            lower.contains("/playlist.txt") ||
-            lower.contains("/index.txt") ||
-            lower.contains("format=hls") ||
-            lower.contains("type=hls") ||
-            lower.contains("mime=video") ||
-            lower.contains("mime_type=video")
+        val decoded = decodeUrlHints(url)
+        val hasExplicitMediaExt = hasExplicitMediaMarker(decoded)
         val accept = requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Accept", ignoreCase = true) }
             ?.value
@@ -311,17 +376,29 @@ object NativeStreamSniffer {
     private const val MIME_VIDEO_MATROSKA = "video/x-matroska"
 
     fun detectMimeType(url: String): String? {
-        val lower = url.lowercase()
-        val path = lower.substringBefore('?').substringBefore('#')
+        val decoded = decodeUrlHints(url)
+        val path = decoded.substringBefore('?').substringBefore('#')
         return when {
-            path.endsWith(".m3u8") || lower.contains(".m3u8") ||
-                lower.contains("format=hls") || lower.contains("type=hls") ||
-                path.endsWith("/master.txt") || lower.contains("/master.txt") ||
-                path.endsWith("/hls.txt") || lower.contains("/hls.txt") ||
-                path.endsWith("/playlist.txt") || lower.contains("/playlist.txt") ||
-                path.endsWith("/index.txt") || lower.contains("/index.txt") ->
+            path.endsWith(".m3u8") || decoded.contains(".m3u8") ||
+                decoded.contains("format=hls") || decoded.contains("type=hls") ||
+                decoded.contains("format=m3u8") || decoded.contains("type=m3u8") ||
+                decoded.contains("/m3u8-proxy") || decoded.contains("/hls-proxy") ||
+                decoded.contains("/m3u8_proxy") || decoded.contains("/hls_proxy") ||
+                decoded.contains("/proxy/m3u8") || decoded.contains("/proxy/hls") ||
+                decoded.contains("application/vnd.apple.mpegurl") ||
+                decoded.contains("application/x-mpegurl") ||
+                path.endsWith("/master.txt") || decoded.contains("/master.txt") ||
+                path.endsWith("/hls.txt") || decoded.contains("/hls.txt") ||
+                path.endsWith("/playlist.txt") || decoded.contains("/playlist.txt") ||
+                path.endsWith("/index.txt") || decoded.contains("/index.txt") ||
+                path.endsWith("/manifest.txt") || decoded.contains("/manifest.txt") ||
+                path.endsWith("/stream.txt") || decoded.contains("/stream.txt") ||
+                path.endsWith("/video.txt") || decoded.contains("/video.txt") ||
+                path.endsWith("/main.txt") || decoded.contains("/main.txt") ||
+                path.endsWith("/play.txt") || decoded.contains("/play.txt") ->
                 MIME_APPLICATION_M3U8
-            path.endsWith(".mpd") || lower.contains(".mpd") ->
+            path.endsWith(".mpd") || decoded.contains(".mpd") ||
+                decoded.contains("format=dash") || decoded.contains("application/dash+xml") ->
                 MIME_APPLICATION_MPD
             path.endsWith(".mp4") ->
                 MIME_VIDEO_MP4
@@ -329,18 +406,19 @@ object NativeStreamSniffer {
                 MIME_VIDEO_WEBM
             path.endsWith(".mkv") ->
                 MIME_VIDEO_MATROSKA
-            lower.contains(".mp4") ->
+            decoded.contains(".mp4") || decoded.contains("mime_type=video/mp4") || decoded.contains("mime=video/mp4") ->
                 MIME_VIDEO_MP4
-            lower.contains(".webm") ->
+            decoded.contains(".webm") || decoded.contains("mime_type=video/webm") || decoded.contains("mime=video/webm") ->
                 MIME_VIDEO_WEBM
-            lower.contains(".mkv") ->
+            decoded.contains(".mkv") ->
                 MIME_VIDEO_MATROSKA
             else -> null
         }
     }
 
     fun isMasterM3u8(url: String): Boolean {
-        return !isAudioOnlyUrl(url) && !isSubtitlePlaylistUrl(url) && url.lowercase().contains("master.m3u8")
+        val decoded = decodeUrlHints(url)
+        return !isAudioOnlyUrl(url) && !isSubtitlePlaylistUrl(url) && decoded.contains("master.m3u8")
     }
 
     private val TOKEN_2K_REGEX = Regex("(^|[^a-z0-9])2k([^a-z0-9]|$)")
@@ -380,8 +458,14 @@ object NativeStreamSniffer {
      */
     fun streamQualityScore(url: String): Int {
         if (isAudioOnlyUrl(url) || isSubtitlePlaylistUrl(url)) return -100
-        val lower = url.lowercase()
-        val isHls = lower.contains(".m3u8") || lower.contains("format=hls")
+        val lower = decodeUrlHints(url)
+        val isHls = lower.contains(".m3u8") || lower.contains("format=hls") || lower.contains("type=hls") ||
+            lower.contains("format=m3u8") || lower.contains("type=m3u8") ||
+            lower.contains("/m3u8-proxy") || lower.contains("/hls-proxy") ||
+            lower.contains("/hls.txt") || lower.contains("/playlist.txt") ||
+            lower.contains("/index.txt") || lower.contains("/manifest.txt") ||
+            lower.contains("/stream.txt") || lower.contains("/video.txt") ||
+            lower.contains("/main.txt") || lower.contains("/play.txt")
         val hlsBonus = if (isHls) 4 else 0
         val muxedBonus = if (isMuxedVideoAudioUrl(lower)) 2 else 0
         return when {
@@ -438,6 +522,12 @@ object NativeStreamSniffer {
         val isNgCloud = stream.streamUrl.contains("ngcloud.app", ignoreCase = true)
         val ngCloudReferer = "https://vidzee.wtf/"
         val ngCloudOrigin = "https://vidzee.wtf"
+        val secFetchSite = when {
+            isNgCloud -> "cross-site"
+            !streamOrigin.isNullOrBlank() && !refererOrigin.isNullOrBlank() &&
+                streamOrigin.equals(refererOrigin, ignoreCase = true) -> "same-origin"
+            else -> "cross-site"
+        }
         return buildMap {
             put("Accept", "*/*")
             // Critical for HTTP byte-range seeking: prevent servers/proxies from gzip-compressing streams
@@ -453,6 +543,13 @@ object NativeStreamSniffer {
                     if (!cookieHeader.isNullOrBlank()) {
                         put("Cookie", cookieHeader)
                     }
+                    // Browser client hints required by VidQueen and strict anti-bot CDNs
+                    put("Sec-Ch-Ua", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\", \"Google Chrome\";v=\"131\"")
+                    put("Sec-Ch-Ua-Mobile", "?0")
+                    put("Sec-Ch-Ua-Platform", "\"Windows\"")
+                    put("Sec-Fetch-Dest", "empty")
+                    put("Sec-Fetch-Mode", "cors")
+                    put("Sec-Fetch-Site", secFetchSite)
                 }
                 1 -> {
                     // Embed Referer only: avoids CORS Origin mismatches, stale cookies, and Linux TV UA blocks
@@ -460,7 +557,7 @@ object NativeStreamSniffer {
                     put("User-Agent", fallbackChromeUa)
                 }
                 2 -> {
-                    // Clean embed origin + Fetch metadata for strict CORS/anti-hotlink CDNs
+                    // Clean embed origin + Fetch metadata + client hints for strict CORS/anti-hotlink CDNs
                     put("User-Agent", fallbackChromeUa)
                     if (isNgCloud) {
                         put("Referer", ngCloudReferer)
@@ -469,9 +566,12 @@ object NativeStreamSniffer {
                         put("Referer", "$refererOrigin/")
                         put("Origin", refererOrigin)
                     }
+                    put("Sec-Ch-Ua", "\"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\", \"Google Chrome\";v=\"131\"")
+                    put("Sec-Ch-Ua-Mobile", "?0")
+                    put("Sec-Ch-Ua-Platform", "\"Windows\"")
                     put("Sec-Fetch-Dest", "empty")
                     put("Sec-Fetch-Mode", "cors")
-                    put("Sec-Fetch-Site", "cross-site")
+                    put("Sec-Fetch-Site", secFetchSite)
                 }
                 3 -> {
                     // Self-referential CDN origin
@@ -499,11 +599,13 @@ object NativeStreamSniffer {
         streamUrl: String,
         pageUrl: String,
         requestHeaders: Map<String, String>?,
-        userAgent: String
+        userAgent: String,
+        mimeTypeOverride: String? = null
     ): SniffedStream {
         val normalizedStreamUrl = normalizeStreamUrl(streamUrl)
         val normalizedFallbackReferer = extractOrigin(pageUrl)?.let { "$it/" } ?: when {
             pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
+            pageUrl.contains("vidqueen.st", ignoreCase = true) -> "https://vidqueen.st/"
             else -> pageUrl
         }
 
@@ -539,14 +641,19 @@ object NativeStreamSniffer {
             referer = referer,
             origin = origin,
             userAgent = effectiveUa,
-            mimeType = detectMimeType(normalizedStreamUrl),
+            mimeType = mimeTypeOverride?.takeIf { it.isNotBlank() } ?: detectMimeType(normalizedStreamUrl),
             hasRealRequestHeaders = hasRealHeaders,
             hasExplicitOrigin = headerOrigin != null
         )
     }
 
     private val TEXT_MEDIA_URL_REGEX = Regex(
-        """https?://[^"'\s<>(){}\[\]]+(?:\.m3u8|\.mpd|\.mp4|\.mkv|\.webm|/master\.txt|/hls\.txt|/playlist\.txt|/index\.txt)[^"'\s<>(){}\[\]]*""",
+        """https?://[^"'\s<>(){}\[\]]+(?:\.m3u8|%2em3u8|\.mpd|%2empd|\.mp4|%2emp4|\.mkv|%2emkv|\.webm|%2ewebm|/master\.txt|/hls\.txt|/playlist\.txt|/index\.txt|/manifest\.txt|/stream\.txt|/video\.txt|/main\.txt|/play\.txt|/m3u8-proxy|/hls-proxy|/m3u8_proxy|/hls_proxy|format=hls|format=m3u8|type=hls|type=m3u8|mime_type=video)[^"'\s<>(){}\[\]]*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val ENCODED_MEDIA_URL_REGEX = Regex(
+        """https?%3a%2f%2f[^"'\s<>(){}\[\]]+(?:\.m3u8|%2em3u8|\.mpd|%2empd|\.mp4|%2emp4|/m3u8-proxy|/hls-proxy)[^"'\s<>(){}\[\]]*""",
         RegexOption.IGNORE_CASE
     )
 
@@ -555,11 +662,32 @@ object NativeStreamSniffer {
      */
     fun extractMediaUrlsFromText(rawText: String): List<String> {
         if (rawText.isBlank()) return emptyList()
-        val unescaped = rawText.replace("\\/", "/")
-        return TEXT_MEDIA_URL_REGEX.findAll(unescaped)
-            .map { match -> normalizeStreamUrl(match.value.trimEnd(',', ';', '\\')) }
-            .filter { isDirectMediaUrl(it) && !isAudioOnlyUrl(it) && !isSubtitlePlaylistUrl(it) }
-            .distinct()
+        val unescaped = rawText
+            .replace("\\/", "/")
+            .replace("\\u002F", "/", ignoreCase = true)
+            .replace("\\u0026", "&", ignoreCase = true)
+            .replace("\\u003D", "=", ignoreCase = true)
+            .replace("\\u003F", "?", ignoreCase = true)
+
+        val candidates = linkedSetOf<String>()
+        for (match in TEXT_MEDIA_URL_REGEX.findAll(unescaped)) {
+            val cleaned = normalizeStreamUrl(match.value.trimEnd(',', ';', '\\', '.'))
+            if (isDirectMediaUrl(cleaned) && !isAudioOnlyUrl(cleaned) && !isSubtitlePlaylistUrl(cleaned)) {
+                candidates.add(cleaned)
+            }
+        }
+        // Only fall back to standalone percent-encoded URLs (not already captured inside a proxy URL)
+        for (match in ENCODED_MEDIA_URL_REGEX.findAll(unescaped)) {
+            val decodedUrl = runCatching {
+                java.net.URLDecoder.decode(match.value.trimEnd(',', ';', '\\'), "UTF-8")
+            }.getOrNull() ?: continue
+            val cleaned = normalizeStreamUrl(decodedUrl)
+            val alreadyWrapped = candidates.any { it.contains(match.value, ignoreCase = true) }
+            if (!alreadyWrapped && isDirectMediaUrl(cleaned) && !isAudioOnlyUrl(cleaned) && !isSubtitlePlaylistUrl(cleaned)) {
+                candidates.add(cleaned)
+            }
+        }
+        return candidates
             .sortedByDescending { streamQualityScore(it) }
             .toList()
     }

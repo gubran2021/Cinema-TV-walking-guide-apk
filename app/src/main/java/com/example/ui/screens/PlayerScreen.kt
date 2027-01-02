@@ -778,7 +778,10 @@ private fun NativeExoPlayerView(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val httpStatus = (error.cause as? HttpDataSource.InvalidResponseCodeException)?.responseCode
+                val httpStatus = generateSequence(error.cause) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>()
+                    .firstOrNull()
+                    ?.responseCode
                 if (shouldRetryDirectStreamHeaders(
                         errorCode = error.errorCode,
                         httpStatusCode = httpStatus,
@@ -1710,6 +1713,7 @@ private fun WebEmbedPlayerView(
         rawUrl: String,
         requestHeaders: Map<String, String>?,
         pageUrlOverride: String? = null,
+        mimeTypeOverride: String? = null,
         postAction: (Runnable) -> Unit
     ) {
         val activeRes = currentResolution
@@ -1719,11 +1723,20 @@ private fun WebEmbedPlayerView(
         val normalized = NativeStreamSniffer.normalizeStreamUrl(rawUrl)
         if (ServerStreamResolver.isBlockedAdUrl(normalized)) return
 
-        val cookieHeader = runCatching {
-            CookieManager.getInstance().getCookie(normalized)
-        }.getOrNull()
         val effectivePageUrl = pageUrlOverride?.takeIf { ServerStreamResolver.isSafeHttpUrl(it) }
             ?: activeRes.embedUrl
+        val cookieHeader = runCatching {
+            val cm = CookieManager.getInstance()
+            val c1 = cm.getCookie(normalized)?.trim().orEmpty()
+            val c2 = if (effectivePageUrl.isNotBlank()) cm.getCookie(effectivePageUrl)?.trim().orEmpty() else ""
+            listOf(c1, c2)
+                .flatMap { it.split(";") }
+                .map { it.trim() }
+                .filter { it.contains("=") }
+                .distinct()
+                .joinToString("; ")
+                .ifBlank { null }
+        }.getOrNull()
 
         val intercepted = ServerStreamResolver.buildInterceptedDirectResolution(
             rawUrl = normalized,
@@ -1735,7 +1748,8 @@ private fun WebEmbedPlayerView(
             userAgent = ServerStreamResolver.USER_AGENT,
             failedDirectUrls = activeSess.failedDirectUrls,
             failedDirectServerIds = activeSess.failedDirectServerIds,
-            allowFallbackForVidly = vidlyFallbackWindowOpen.get()
+            allowFallbackForVidly = vidlyFallbackWindowOpen.get(),
+            mimeTypeOverride = mimeTypeOverride
         )
         if (intercepted != null) {
             if (hasInterceptedStreamAtomic.compareAndSet(false, true)) {
@@ -1755,7 +1769,8 @@ private fun WebEmbedPlayerView(
                 userAgent = ServerStreamResolver.USER_AGENT,
                 failedDirectUrls = activeSess.failedDirectUrls,
                 failedDirectServerIds = activeSess.failedDirectServerIds,
-                allowFallbackForVidly = true
+                allowFallbackForVidly = true,
+                mimeTypeOverride = mimeTypeOverride
             )
             if (candidate != null) {
                 pendingVidlyFallback.updateAndGet { existing ->
@@ -1807,19 +1822,53 @@ private fun WebEmbedPlayerView(
     val streamScanJs = remember {
         """
         (function() {
-          function report(raw, pageUrl) {
+          function mimeFromContentType(ct) {
+            if (!ct || typeof ct !== 'string') return '';
+            var lower = ct.toLowerCase();
+            if (lower.indexOf('mpegurl') !== -1) return 'application/x-mpegURL';
+            if (lower.indexOf('dash+xml') !== -1) return 'application/dash+xml';
+            if (lower.indexOf('video/mp4') !== -1) return 'video/mp4';
+            if (lower.indexOf('video/webm') !== -1) return 'video/webm';
+            if (lower.indexOf('video/x-matroska') !== -1) return 'video/x-matroska';
+            return '';
+          }
+          function report(raw, pageUrl, mimeType) {
             try {
               if (!raw || typeof raw !== 'string') return;
+              if (raw.indexOf('blob:') === 0 || raw.indexOf('data:') === 0) return;
               var abs = new URL(raw, pageUrl || window.location.href).href;
-              if (window.CinemaStreamSniffer && typeof window.CinemaStreamSniffer.onStreamUrl === 'function') {
-                window.CinemaStreamSniffer.onStreamUrl(abs, pageUrl || window.location.href);
+              if (window.CinemaStreamSniffer) {
+                if (typeof window.CinemaStreamSniffer.onStreamUrlWithMime === 'function') {
+                  window.CinemaStreamSniffer.onStreamUrlWithMime(abs, pageUrl || window.location.href, mimeType || '');
+                } else if (typeof window.CinemaStreamSniffer.onStreamUrl === 'function') {
+                  window.CinemaStreamSniffer.onStreamUrl(abs, pageUrl || window.location.href);
+                }
               }
             } catch(e) {}
           }
-          function reportText(txt, pageUrl) {
+          function hasMediaSignal(txt) {
+            var l = txt.toLowerCase();
+            return l.indexOf('.m3u8') !== -1 || l.indexOf('%2em3u8') !== -1 ||
+              l.indexOf('.mpd') !== -1 || l.indexOf('.mp4') !== -1 ||
+              l.indexOf('/master.txt') !== -1 || l.indexOf('/hls.txt') !== -1 ||
+              l.indexOf('/playlist.txt') !== -1 || l.indexOf('/index.txt') !== -1 ||
+              l.indexOf('/manifest.txt') !== -1 || l.indexOf('/stream.txt') !== -1 ||
+              l.indexOf('/video.txt') !== -1 || l.indexOf('/main.txt') !== -1 ||
+              l.indexOf('/play.txt') !== -1 ||
+              l.indexOf('/m3u8-proxy') !== -1 || l.indexOf('/hls-proxy') !== -1 ||
+              l.indexOf('format=hls') !== -1 || l.indexOf('format=m3u8') !== -1 ||
+              l.indexOf('type=hls') !== -1 || l.indexOf('type=m3u8') !== -1 ||
+              l.indexOf('#extm3u') !== -1;
+          }
+          function reportText(txt, pageUrl, sourceUrl) {
             try {
               if (!txt || typeof txt !== 'string' || txt.length > 500000) return;
-              if (txt.indexOf('.m3u8') === -1 && txt.indexOf('.mpd') === -1 && txt.indexOf('.mp4') === -1 && txt.indexOf('/master.txt') === -1 && txt.indexOf('/hls.txt') === -1) return;
+              var trimmed = txt.trimStart();
+              if (sourceUrl && trimmed.indexOf('#EXTM3U') === 0) {
+                report(sourceUrl, pageUrl, 'application/x-mpegURL');
+                return;
+              }
+              if (!hasMediaSignal(txt)) return;
               if (window.CinemaStreamSniffer && typeof window.CinemaStreamSniffer.onResponseText === 'function') {
                 window.CinemaStreamSniffer.onResponseText(txt, pageUrl || window.location.href);
               }
@@ -1832,19 +1881,23 @@ private fun WebEmbedPlayerView(
               if (typeof w.fetch === 'function') {
                 var origFetch = w.fetch;
                 w.fetch = function() {
+                  var arg0 = arguments[0];
+                  var reqUrl = '';
                   try {
-                    var arg0 = arguments[0];
-                    var reqUrl = (typeof arg0 === 'string') ? arg0 : (arg0 && arg0.url ? arg0.url : '');
-                    if (reqUrl) report(reqUrl, w.location.href);
+                    reqUrl = (typeof arg0 === 'string') ? arg0 : (arg0 && arg0.url ? arg0.url : '');
+                    if (reqUrl) report(reqUrl, w.location.href, '');
                   } catch(e) {}
                   var p = origFetch.apply(this, arguments);
                   try {
                     p.then(function(resp) {
                       try {
                         var ct = (resp.headers && resp.headers.get('content-type')) || '';
-                        if (resp.url) report(resp.url, w.location.href);
-                        if (ct.indexOf('json') !== -1 || ct.indexOf('mpegurl') !== -1 || ct.indexOf('text') !== -1) {
-                          resp.clone().text().then(function(t) { reportText(t, w.location.href); }).catch(function(){});
+                        var mime = mimeFromContentType(ct);
+                        var finalUrl = resp.url || reqUrl;
+                        if (finalUrl) report(finalUrl, w.location.href, mime);
+                        var shouldRead = ct === '' || ct.indexOf('json') !== -1 || ct.indexOf('mpegurl') !== -1 || ct.indexOf('text') !== -1 || ct.indexOf('octet-stream') !== -1 || ct.indexOf('xml') !== -1 || ct.indexOf('dash') !== -1;
+                        if (shouldRead) {
+                          resp.clone().text().then(function(t) { reportText(t, w.location.href, finalUrl); }).catch(function(){});
                         }
                       } catch(e) {}
                     }).catch(function(){});
@@ -1855,13 +1908,20 @@ private fun WebEmbedPlayerView(
               if (w.XMLHttpRequest && w.XMLHttpRequest.prototype) {
                 var origOpen = w.XMLHttpRequest.prototype.open;
                 w.XMLHttpRequest.prototype.open = function(method, url) {
+                  var reqUrl = url ? String(url) : '';
                   try {
-                    if (url) report(String(url), w.location.href);
+                    if (reqUrl) report(reqUrl, w.location.href, '');
                     this.addEventListener('load', function() {
                       try {
-                        if (this.responseURL) report(this.responseURL, w.location.href);
+                        var ct = '';
+                        try { ct = this.getResponseHeader('content-type') || ''; } catch(e) {}
+                        var mime = mimeFromContentType(ct);
+                        var finalUrl = this.responseURL || reqUrl;
+                        if (finalUrl) report(finalUrl, w.location.href, mime);
                         if (!this.responseType || this.responseType === 'text') {
-                          reportText(this.responseText, w.location.href);
+                          reportText(this.responseText, w.location.href, finalUrl);
+                        } else if (this.responseType === 'json' && this.response) {
+                          reportText(JSON.stringify(this.response), w.location.href, finalUrl);
                         }
                       } catch(e) {}
                     });
@@ -1877,14 +1937,45 @@ private fun WebEmbedPlayerView(
             try {
               var entries = w.performance && w.performance.getEntriesByType ? w.performance.getEntriesByType('resource') : [];
               for (var i = 0; i < entries.length; i++) {
-                if (entries[i] && entries[i].name) report(entries[i].name, w.location.href);
+                if (entries[i] && entries[i].name) report(entries[i].name, w.location.href, '');
+              }
+            } catch(e) {}
+            try {
+              if (!w.__cinemaScriptsScanned) {
+                w.__cinemaScriptsScanned = true;
+                var scripts = w.document.querySelectorAll('script:not([src])');
+                for (var sc = 0; sc < scripts.length; sc++) {
+                  var scText = scripts[sc].textContent || '';
+                  if (scText && scText.length < 300000 && hasMediaSignal(scText)) {
+                    reportText(scText, w.location.href, '');
+                  }
+                }
               }
             } catch(e) {}
             try {
               var vids = w.document.querySelectorAll('video, source');
               for (var j = 0; j < vids.length; j++) {
-                if (vids[j].currentSrc) report(vids[j].currentSrc, w.location.href);
-                if (vids[j].src) report(vids[j].src, w.location.href);
+                var typeAttr = vids[j].getAttribute ? (vids[j].getAttribute('type') || '') : '';
+                var hintMime = mimeFromContentType(typeAttr);
+                if (vids[j].currentSrc) report(vids[j].currentSrc, w.location.href, hintMime);
+                if (vids[j].src) report(vids[j].src, w.location.href, hintMime);
+                var dataSrc = vids[j].getAttribute ? vids[j].getAttribute('data-src') : '';
+                if (dataSrc) report(dataSrc, w.location.href, hintMime);
+              }
+            } catch(e) {}
+            try {
+              if (w.hls && typeof w.hls.url === 'string') {
+                report(w.hls.url, w.location.href, 'application/x-mpegURL');
+              }
+            } catch(e) {}
+            try {
+              if (w.videojs && typeof w.videojs.getAllPlayers === 'function') {
+                var vplayers = w.videojs.getAllPlayers() || [];
+                for (var vp = 0; vp < vplayers.length; vp++) {
+                  var vsrc = (typeof vplayers[vp].currentSrc === 'function') ? vplayers[vp].currentSrc() : '';
+                  var vtype = (typeof vplayers[vp].currentType === 'function') ? vplayers[vp].currentType() : '';
+                  if (vsrc) report(vsrc, w.location.href, mimeFromContentType(vtype));
+                }
               }
             } catch(e) {}
             try {
@@ -1893,26 +1984,32 @@ private fun WebEmbedPlayerView(
                 if (p && typeof p.getPlaylist === 'function') {
                   var pl = p.getPlaylist() || [];
                   for (var k = 0; k < pl.length; k++) {
-                    if (pl[k].file) report(pl[k].file, w.location.href);
+                    if (pl[k].file) report(pl[k].file, w.location.href, '');
                     var srcs = pl[k].sources || [];
                     for (var s = 0; s < srcs.length; s++) {
-                      if (srcs[s] && srcs[s].file) report(srcs[s].file, w.location.href);
+                      if (srcs[s] && srcs[s].file) report(srcs[s].file, w.location.href, '');
                     }
                   }
                 }
-                if (p && typeof p.play === 'function') { p.play(); }
+                if (p && typeof p.play === 'function') {
+                  var st = (typeof p.getState === 'function') ? String(p.getState() || '').toLowerCase() : '';
+                  if (st !== 'playing' && st !== 'buffering') { p.play(); }
+                }
               }
             } catch(e) {}
+            var activeVid = null;
             try {
-              var v = w.document.querySelector('video');
-              if (v && v.paused) {
-                var pr = v.play();
+              activeVid = w.document.querySelector('video');
+              if (activeVid && activeVid.paused) {
+                var pr = activeVid.play();
                 if (pr && typeof pr.catch === 'function') { pr.catch(function(){}); }
               }
             } catch(e) {}
             try {
-              var playBtn = w.document.querySelector('.jw-icon-display, .vjs-big-play-button, .plyr__control--overlaid, .play-btn, button[aria-label*="Play" i], .btn-play, #play');
-              if (playBtn) { playBtn.click(); }
+              if (!activeVid || activeVid.paused) {
+                var playBtn = w.document.querySelector('.jw-icon-display, .vjs-big-play-button, .plyr__control--overlaid, .play-btn, button[aria-label*="Play" i], .btn-play, #play');
+                if (playBtn) { playBtn.click(); }
+              }
             } catch(e) {}
           }
           scanWin(window);
@@ -2095,6 +2192,11 @@ private fun WebEmbedPlayerView(
                         object {
                             @JavascriptInterface
                             fun onStreamUrl(url: String?, pageUrl: String?) {
+                                onStreamUrlWithMime(url, pageUrl, null)
+                            }
+
+                            @JavascriptInterface
+                            fun onStreamUrlWithMime(url: String?, pageUrl: String?, mimeType: String?) {
                                 if (url.isNullOrBlank()) return
                                 val originHeaders = pageUrl?.takeIf { ServerStreamResolver.isSafeHttpUrl(it) }?.let { pg ->
                                     val ref = ServerStreamResolver.cleanRefererFor(pg)
@@ -2107,6 +2209,7 @@ private fun WebEmbedPlayerView(
                                     rawUrl = url,
                                     requestHeaders = originHeaders,
                                     pageUrlOverride = pageUrl,
+                                    mimeTypeOverride = mimeType?.takeIf { it.isNotBlank() },
                                     postAction = { action -> post(action) }
                                 )
                             }
@@ -2117,7 +2220,7 @@ private fun WebEmbedPlayerView(
                                 val urls = NativeStreamSniffer.extractMediaUrlsFromText(text)
                                 for (foundUrl in urls) {
                                     if (hasInterceptedStreamAtomic.get()) break
-                                    onStreamUrl(foundUrl, pageUrl)
+                                    onStreamUrlWithMime(foundUrl, pageUrl, null)
                                 }
                             }
                         },
@@ -2188,9 +2291,13 @@ private fun WebEmbedPlayerView(
                                     requestHeaders = request?.requestHeaders
                                 )
                             ) {
+                                val reqReferer = request?.requestHeaders?.entries
+                                    ?.firstOrNull { it.key.equals("Referer", ignoreCase = true) }
+                                    ?.value
                                 tryDispatchCandidate(
                                     rawUrl = reqUrl,
                                     requestHeaders = request?.requestHeaders,
+                                    pageUrlOverride = reqReferer,
                                     postAction = { action -> post(action) }
                                 )
                             }
@@ -2221,19 +2328,25 @@ private fun WebEmbedPlayerView(
                                             p.setCurrentQuality(autoIdx);
                                           }
                                         }
-                                        if (p && typeof p.play === 'function') { p.play(); }
+                                        if (p && typeof p.play === 'function') {
+                                          var st = (typeof p.getState === 'function') ? String(p.getState() || '').toLowerCase() : '';
+                                          if (st !== 'playing' && st !== 'buffering') { p.play(); }
+                                        }
                                       }
                                     } catch(e) {}
+                                    var v = null;
                                     try {
-                                      var v = w.document.querySelector('video');
+                                      v = w.document.querySelector('video');
                                       if (v && v.paused) {
                                         var pr = v.play();
                                         if (pr && typeof pr.catch === 'function') { pr.catch(function(){}); }
                                       }
                                     } catch(e) {}
                                     try {
-                                      var playBtn = w.document.querySelector('.jw-icon-display, .vjs-big-play-button, .plyr__control--overlaid, .play-btn, button[aria-label*="Play" i]');
-                                      if (playBtn) { playBtn.click(); }
+                                      if (!v || v.paused) {
+                                        var playBtn = w.document.querySelector('.jw-icon-display, .vjs-big-play-button, .plyr__control--overlaid, .play-btn, button[aria-label*="Play" i]');
+                                        if (playBtn) { playBtn.click(); }
+                                      }
                                     } catch(e) {}
                                   }
                                   function applyAuto() {

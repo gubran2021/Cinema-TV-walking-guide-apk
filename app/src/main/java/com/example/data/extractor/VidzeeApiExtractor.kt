@@ -15,11 +15,14 @@ import java.util.concurrent.TimeUnit
 object VidzeeApiExtractor {
 
     private const val CORE_BASE_URL = "https://core.vidzee.wtf/streams"
+    private const val CORE_ORIGIN = "https://core.vidzee.wtf"
     private const val DEFAULT_REFERER = "https://vidzee.site/"
     private const val DEFAULT_ORIGIN = "https://vidzee.site"
+    private const val PLAYER_REFERER = "https://player.vidzee.wtf/"
+    private const val PLAYER_ORIGIN = "https://player.vidzee.wtf"
     private const val NGCLOUD_REFERER = "https://vidzee.wtf/"
     private const val NGCLOUD_ORIGIN = "https://vidzee.wtf"
-    private val SERVER_SLUGS = listOf("tik", "dcloud")
+    private val SERVER_SLUGS = listOf("tik", "dcloud", "ipcloud")
     private val moshi = Moshi.Builder().build()
     private val anyAdapter = moshi.adapter(Any::class.java)
 
@@ -87,25 +90,33 @@ object VidzeeApiExtractor {
         endpoint: String,
         userAgent: String
     ): List<SniffedStream> {
-        return runCatching {
-            val request = Request.Builder()
-                .url(endpoint)
-                .get()
-                .header("Accept", "application/json, text/plain, */*")
-                .header("Referer", DEFAULT_REFERER)
-                .header("Origin", DEFAULT_ORIGIN)
-                .header("User-Agent", userAgent)
-                .build()
+        val headerPairs = listOf(
+            DEFAULT_REFERER to DEFAULT_ORIGIN,
+            PLAYER_REFERER to PLAYER_ORIGIN
+        )
+        for ((referer, origin) in headerPairs) {
+            val parsed = runCatching {
+                val request = Request.Builder()
+                    .url(endpoint)
+                    .get()
+                    .header("Accept", "application/json, text/plain, */*")
+                    .header("Referer", referer)
+                    .header("Origin", origin)
+                    .header("User-Agent", userAgent)
+                    .build()
 
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@use emptyList()
-                val body = response.body?.string()?.trim().orEmpty()
-                if (body.isEmpty() || (!body.startsWith("{") && !body.startsWith("["))) {
-                    return@use emptyList()
+                client.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) return@use emptyList()
+                    val body = response.body?.string()?.trim().orEmpty()
+                    if (body.isEmpty() || (!body.startsWith("{") && !body.startsWith("["))) {
+                        return@use emptyList()
+                    }
+                    parseStreamsJson(body, userAgent)
                 }
-                parseStreamsJson(body, userAgent)
-            }
-        }.getOrDefault(emptyList())
+            }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return parsed
+        }
+        return emptyList()
     }
 
     /**
@@ -155,14 +166,19 @@ object VidzeeApiExtractor {
             }
         }
 
-        val directUrlKeys = listOf("url", "link", "file", "src", "streamUrl", "stream")
+        val directUrlKeys = listOf("url", "link", "file", "src", "streamUrl", "stream", "hls", "videoUrl", "proxyUrl", "source")
         for (key in directUrlKeys) {
             val raw = (map[key] as? String)?.trim().orEmpty()
-            if (raw.startsWith("http://", ignoreCase = true) ||
-                raw.startsWith("https://", ignoreCase = true) ||
-                raw.startsWith("//")
-            ) {
-                val normalized = NativeStreamSniffer.normalizeStreamUrl(raw)
+            val candidateUrl = when {
+                raw.startsWith("http://", ignoreCase = true) ||
+                    raw.startsWith("https://", ignoreCase = true) ||
+                    raw.startsWith("//") -> raw
+                raw.startsWith("/m3u8-proxy", ignoreCase = true) ||
+                    raw.startsWith("/hls-proxy", ignoreCase = true) -> "$CORE_ORIGIN$raw"
+                else -> ""
+            }
+            if (candidateUrl.isNotEmpty()) {
+                val normalized = NativeStreamSniffer.normalizeStreamUrl(candidateUrl)
                 if (NativeStreamSniffer.isDirectMediaUrl(normalized) &&
                     !NativeStreamSniffer.isAudioOnlyUrl(normalized) &&
                     !NativeStreamSniffer.isSubtitlePlaylistUrl(normalized)
@@ -199,7 +215,7 @@ object VidzeeApiExtractor {
             }
         }
 
-        val nestedKeys = listOf("sources", "streams", "data", "links", "results")
+        val nestedKeys = listOf("sources", "streams", "data", "links", "results", "playlist")
         for (key in nestedKeys) {
             when (val nested = map[key]) {
                 is List<*> -> collectFromList(nested, mergedHeaders, userAgent, out)
