@@ -118,9 +118,9 @@ fun SubtitleOverlayView(
                         textAlign = TextAlign.Center,
                         textDirection = TextDirection.ContentOrRtl,
                         shadow = Shadow(
-                            color = Color.Black.copy(alpha = 0.95f),
-                            offset = Offset(1.5f, 1.5f),
-                            blurRadius = 4f
+                            color = Color.Black,
+                            offset = Offset(2f, 2f),
+                            blurRadius = 6f
                         )
                     )
                 )

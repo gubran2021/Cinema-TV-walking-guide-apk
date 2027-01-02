@@ -74,6 +74,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -383,6 +384,8 @@ private fun NativeExoPlayerView(
         val trackSelector = DefaultTrackSelector(context).apply {
             parameters = buildUponParameters()
                 .clearVideoSizeConstraints()
+                .setPreferredAudioLanguages("ar", "en")
+                .setPreferredTextLanguages("ar", "en")
                 .setForceHighestSupportedBitrate(false)
                 .build()
         }
@@ -714,10 +717,21 @@ private fun NativeExoPlayerView(
                         modifier = Modifier.weight(1f)
                     ) {
                         PlayerPillButton(
-                            text = "رجوع",
-                            icon = Icons.AutoMirrored.Filled.ArrowBack,
-                            onClick = onBack,
-                            modifier = Modifier.testTag("player_back_button")
+                            text = when (resizeMode) {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT -> "تكبير (Zoom)"
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> "ملء الشاشة"
+                                else -> "أصل الفيديو"
+                            },
+                            icon = Icons.Filled.AspectRatio,
+                            onClick = {
+                                resizeMode = when (resizeMode) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                                    else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                                scheduleAutoHide()
+                            },
+                            modifier = Modifier.testTag("player_zoom_button")
                         )
                         Column {
                             Text(
@@ -742,7 +756,24 @@ private fun NativeExoPlayerView(
                         }
                     }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(CinemaSurfaceVariant)
+                                .border(1.dp, CinemaCardBorder, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        ) {
+                            Text(
+                                text = "✨ AI Dark Scene Enhancer",
+                                color = CinemaGold,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         PlayerPillButton(
                             text = "الترجمة",
                             icon = Icons.Filled.Subtitles,
@@ -811,12 +842,12 @@ private fun NativeExoPlayerView(
                     }
                 }
 
-                // Bottom Transport HUD
+                // Bottom Transport HUD on the seekbar line (far right)
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .align(Alignment.BottomCenter),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     val progressFraction = if (durationMs > 0L) {
                         (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
@@ -824,83 +855,70 @@ private fun NativeExoPlayerView(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
+                        // Rewind, Play/Pause, Forward on the right
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            PlayerIconButton(
+                                icon = Icons.Filled.FastRewind,
+                                contentDescription = "تراجع 10 ثوانٍ",
+                                onClick = { seekBy(-10_000L) },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("player_rewind_button")
+                            )
+                            PlayerIconButton(
+                                icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                                isPrimary = true,
+                                onClick = { togglePlayPause() },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .focusRequester(playPauseFocusRequester)
+                                    .testTag("player_play_pause_button")
+                            )
+                            PlayerIconButton(
+                                icon = Icons.Filled.FastForward,
+                                contentDescription = "تقديم 10 ثوانٍ",
+                                onClick = { seekBy(10_000L) },
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .testTag("player_forward_button")
+                            )
+                        }
+
                         Text(
                             text = formatDuration(currentPosMs),
                             color = TextWhite,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                        Text(
-                            text = "الأسهم يمين/يسار للتقديم والتأخير • OK تشغيل/إيقاف",
-                            color = TextGray,
-                            fontSize = 11.sp
+
+                        TvRemoteSeekbar(
+                            progress = progressFraction,
+                            onSeekLeft = { seekBy(-10_000L) },
+                            onSeekRight = { seekBy(10_000L) },
+                            onTogglePlayPause = { togglePlayPause() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(32.dp)
+                                .testTag("player_seekbar")
                         )
+
                         Text(
                             text = formatDuration(durationMs),
                             color = TextGray,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.SemiBold
                         )
-                    }
 
-                    TvRemoteSeekbar(
-                        progress = progressFraction,
-                        onSeekLeft = { seekBy(-10_000L) },
-                        onSeekRight = { seekBy(10_000L) },
-                        onTogglePlayPause = { togglePlayPause() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("player_seekbar")
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        PlayerIconButton(
-                            icon = Icons.Filled.FastRewind,
-                            contentDescription = "تراجع 10 ثوانٍ",
-                            onClick = { seekBy(-10_000L) },
-                            modifier = Modifier.testTag("player_rewind_button")
-                        )
-                        Spacer(modifier = Modifier.width(18.dp))
-                        PlayerIconButton(
-                            icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
-                            isPrimary = true,
-                            onClick = { togglePlayPause() },
-                            modifier = Modifier
-                                .focusRequester(playPauseFocusRequester)
-                                .testTag("player_play_pause_button")
-                        )
-                        Spacer(modifier = Modifier.width(18.dp))
-                        PlayerIconButton(
-                            icon = Icons.Filled.FastForward,
-                            contentDescription = "تقديم 10 ثوانٍ",
-                            onClick = { seekBy(10_000L) },
-                            modifier = Modifier.testTag("player_forward_button")
-                        )
-                        Spacer(modifier = Modifier.width(24.dp))
-                        PlayerIconButton(
-                            icon = Icons.Filled.AspectRatio,
-                            contentDescription = "تبديل أبعاد الشاشة",
-                            onClick = {
-                                resizeMode = if (resizeMode == AspectRatioFrameLayout.RESIZE_MODE_FIT) {
-                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                } else {
-                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
-                                }
-                                scheduleAutoHide()
-                            },
-                            modifier = Modifier.testTag("player_aspect_button")
-                        )
                         if (session.currentEpisodeIndex >= 0 &&
                             session.currentEpisodeIndex + 1 < session.episodes.size
                         ) {
-                            Spacer(modifier = Modifier.width(14.dp))
                             PlayerPillButton(
                                 text = "الحلقة التالية",
                                 icon = Icons.Filled.SkipNext,
@@ -1653,81 +1671,30 @@ private fun WebEmbedPlayerView(
                 webView.resumeTimers()
                 if (loadedEmbedUrl != resolution.embedUrl) {
                     loadedEmbedUrl = resolution.embedUrl
-                    isWebLoading = true
-                    webErrorMessage = null
                     hasInterceptedStream = false
                     loadResolutionInWebView(webView, resolution)
                 }
             },
             modifier = Modifier
-                .fillMaxSize()
-                .testTag("web_embed_player")
+                .size(1.dp)
+                .alpha(0.001f)
+                .testTag("web_embed_sniffer")
         )
 
-        AnimatedVisibility(
-            visible = isWebLoading,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.fillMaxSize()
+        // شاشة سوداء ودائرة حمراء تدور فقط
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
+            CircularProgressIndicator(
+                color = CinemaRed,
+                strokeWidth = 4.dp,
                 modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black),
-                contentAlignment = Alignment.Center
-            ) {
-                CircularProgressIndicator(
-                    color = CinemaRed,
-                    modifier = Modifier.size(48.dp)
-                )
-            }
-        }
-
-        if (webErrorMessage != null) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(CinemaBlack.copy(alpha = 0.94f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    modifier = Modifier.padding(24.dp)
-                ) {
-                    Text(
-                        text = webErrorMessage.orEmpty(),
-                        color = TextWhite,
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PlayerPillButton(
-                            text = "إعادة المحاولة",
-                            icon = Icons.Filled.PlayArrow,
-                            onClick = {
-                                webErrorMessage = null
-                                isWebLoading = true
-                                hasInterceptedStream = false
-                                webViewRef?.let { loadResolutionInWebView(it, resolution) }
-                            },
-                            modifier = Modifier.testTag("web_player_retry_button")
-                        )
-                        if (session.servers.size > 1) {
-                            PlayerPillButton(
-                                text = "تغيير السيرفر",
-                                icon = Icons.Filled.Dns,
-                                onClick = {
-                                    showControls = true
-                                    showServers = true
-                                    scheduleAutoHide()
-                                },
-                                modifier = Modifier.testTag("web_player_error_servers_button")
-                            )
-                        }
-                    }
-                }
-            }
+                    .size(56.dp)
+                    .testTag("web_embed_loading_spinner")
+            )
         }
 
         val activeWebCue = if (subtitleStyle.enabled) {
