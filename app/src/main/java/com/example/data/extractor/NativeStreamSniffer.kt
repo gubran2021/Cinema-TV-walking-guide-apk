@@ -617,6 +617,15 @@ object NativeStreamSniffer {
         val normalizedFallbackReferer = extractOrigin(pageUrl)?.let { "$it/" } ?: when {
             pageUrl.contains("vidzee.site", ignoreCase = true) -> "https://vidzee.site/"
             pageUrl.contains("vidqueen.st", ignoreCase = true) -> "https://vidqueen.st/"
+            pageUrl.contains("cinezo.live", ignoreCase = true) -> "https://player.cinezo.live/"
+            pageUrl.contains("vidup.to", ignoreCase = true) -> "https://vidup.to/"
+            pageUrl.contains("vidfast.vc", ignoreCase = true) -> "https://player.vidfast.vc/"
+            pageUrl.contains("vidy.st", ignoreCase = true) -> "https://vidy.st/"
+            pageUrl.contains("vidrock.net", ignoreCase = true) -> "https://vidrock.net/"
+            pageUrl.contains("vidrock.to", ignoreCase = true) -> "https://vidrock.to/"
+            pageUrl.contains("movenerds.space", ignoreCase = true) -> "https://movenerds.space/"
+            pageUrl.contains("vidlink.pro", ignoreCase = true) -> "https://vidlink.pro/"
+            pageUrl.contains("vidly.pro", ignoreCase = true) -> "https://vidly.pro/"
             else -> pageUrl
         }
 

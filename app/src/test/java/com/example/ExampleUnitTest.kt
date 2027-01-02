@@ -1323,4 +1323,38 @@ class ExampleUnitTest {
         assertEquals(chunklistUrl, chunkFallback?.streamUrl)
     }
 
+    @Test
+    fun testAllServersUnifiedExtractionAndReferers() {
+        val servers = com.example.data.model.StreamServer.ALL_SERVERS
+        assertEquals(11, servers.size)
+
+        for (srv in servers) {
+            val movieUrl = srv.getStreamUrl(tmdbId = 550, isTv = false)
+            assertTrue("Server ${srv.id} URL must start with https://", movieUrl.startsWith("https://"))
+            val sniffed = NativeStreamSniffer.buildSniffedStream(
+                streamUrl = "https://cdn.example.com/${srv.id}/master.m3u8",
+                pageUrl = movieUrl,
+                requestHeaders = null,
+                userAgent = "Chrome-UA"
+            )
+            assertTrue("Server ${srv.id} referer must be safe HTTP", NativeStreamSniffer.extractOrigin(sniffed.referer) != null)
+
+            // Test intercepted resolution
+            val intercepted = com.example.data.extractor.ServerStreamResolver.buildInterceptedDirectResolution(
+                rawUrl = "https://cdn.example.com/${srv.id}/master.m3u8",
+                requestHeaders = mapOf("Referer" to sniffed.referer),
+                cookieHeader = null,
+                pageUrl = movieUrl,
+                serverName = srv.name,
+                serverId = srv.id,
+                userAgent = "Chrome-UA",
+                failedDirectUrls = emptySet()
+            )
+            assertNotNull("Server ${srv.id} must intercept direct master.m3u8 cleanly", intercepted)
+            assertEquals(srv.id, intercepted?.serverId)
+            assertEquals("https://cdn.example.com/${srv.id}/master.m3u8", intercepted?.streamUrl)
+        }
+    }
+
 }
+

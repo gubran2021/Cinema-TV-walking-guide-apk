@@ -23,8 +23,8 @@ object ServerStreamResolver {
     )
 
     private val SPA_EMBED_SERVERS = setOf(
-        "vidly", "vidqueen", "cinezo", "vidy", "vidup",
-        "vidfast", "vidrock_net", "vidrock_to", "movenerds", "vidlink"
+        "vidly", "vidqueen", "cinezo", "vidup", "vidfast",
+        "vidy", "vidzee", "vidrock_net", "vidrock_to", "movenerds", "vidlink"
     )
 
     val httpClient: OkHttpClient by lazy {
