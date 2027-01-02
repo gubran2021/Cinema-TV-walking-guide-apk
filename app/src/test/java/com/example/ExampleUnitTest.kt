@@ -953,6 +953,64 @@ class ExampleUnitTest {
         assertEquals(srtCues[1], service.findActiveCue(srtCues, 4500L, offsetMs = -500L))
     }
 
+    @Test
+    fun testArabicTrackDetectionAndSubtitleDefaults() {
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata("ar", null))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata("ara", null))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata("ar-SA", null))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata("ar_EG", null))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata(null, "Arabic (Dolby)"))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata("und", "العربية"))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata("und", "مدبلج عربي"))
+        assertTrue(com.example.ui.screens.isArabicTrackMetadata(null, "Audio [AR]"))
+
+        assertFalse(com.example.ui.screens.isArabicTrackMetadata("en", "English"))
+        assertFalse(com.example.ui.screens.isArabicTrackMetadata("en-US", "Standard Audio"))
+        assertFalse(com.example.ui.screens.isArabicTrackMetadata("ja", "Japanese"))
+        assertFalse(com.example.ui.screens.isArabicTrackMetadata(null, "Paranormal Audio"))
+
+        assertEquals(36, com.example.data.subtitle.SubtitleStylePrefs.DEFAULT_FONT_SIZE_SP)
+        assertEquals(0.0f, com.example.data.subtitle.SubtitleStylePrefs.DEFAULT_BG_OPACITY, 0.001f)
+    }
+
+    @Test
+    fun testSeekbarThumbOffsetClampingAndDirection() {
+        val trackWidth = 1000f
+        val thumbSize = 40f
+
+        val start = com.example.ui.screens.computeSeekbarThumbOffsetPx(0f, trackWidth, thumbSize)
+        val quarter = com.example.ui.screens.computeSeekbarThumbOffsetPx(0.25f, trackWidth, thumbSize)
+        val middle = com.example.ui.screens.computeSeekbarThumbOffsetPx(0.5f, trackWidth, thumbSize)
+        val end = com.example.ui.screens.computeSeekbarThumbOffsetPx(1f, trackWidth, thumbSize)
+
+        assertEquals(0, start)
+        assertEquals(240, quarter)
+        assertEquals(480, middle)
+        assertEquals(960, end)
+        assertTrue(start < quarter && quarter < middle && middle < end)
+
+        // Out-of-bounds progress stays clamped inside the visible track line
+        assertEquals(0, com.example.ui.screens.computeSeekbarThumbOffsetPx(-0.5f, trackWidth, thumbSize))
+        assertEquals(960, com.example.ui.screens.computeSeekbarThumbOffsetPx(1.5f, trackWidth, thumbSize))
+
+        // Tiny track never produces negative offset
+        assertEquals(0, com.example.ui.screens.computeSeekbarThumbOffsetPx(0.8f, 10f, 40f))
+    }
+
+    @Test
+    fun testServerAutoSwitchTimeoutAndRotation() {
+        assertEquals(35_000L, com.example.ui.screens.SERVER_LOAD_TIMEOUT_MS)
+
+        // Advances sequentially from current server and wraps around
+        assertEquals(1, com.example.ui.screens.resolveNextServerIndex(0, 4, setOf(0)))
+        assertEquals(2, com.example.ui.screens.resolveNextServerIndex(1, 4, setOf(0, 1)))
+        assertEquals(0, com.example.ui.screens.resolveNextServerIndex(3, 4, setOf(3)))
+        assertEquals(1, com.example.ui.screens.resolveNextServerIndex(0, 4, setOf(3, 0)))
+
+        // Stops once all servers have been tried
+        assertNull(com.example.ui.screens.resolveNextServerIndex(2, 4, setOf(0, 1, 2, 3)))
+        assertNull(com.example.ui.screens.resolveNextServerIndex(0, 1, setOf(0)))
+        assertNull(com.example.ui.screens.resolveNextServerIndex(0, 0, emptySet()))
+    }
+
 }
-
-

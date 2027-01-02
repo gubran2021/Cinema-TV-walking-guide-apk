@@ -30,8 +30,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -53,7 +51,6 @@ import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
-import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
@@ -63,6 +60,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -88,17 +86,23 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -253,84 +257,179 @@ fun PlayerScreen(
         }
     }
 
-    if (session == null || session.isResolving || session.resolution == null) {
-        Box(
-            modifier = modifier
-                .fillMaxSize()
-                .background(CinemaBlack)
-        ) {
-            Column(
-                modifier = Modifier.align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+    val serverAttemptKey = remember(
+        session?.tmdbId,
+        session?.season,
+        session?.episode,
+        session?.activeServerIndex,
+        session?.customUrl
+    ) {
+        Triple(
+            session?.tmdbId,
+            session?.season to session?.episode,
+            session?.activeServerIndex to session?.customUrl
+        )
+    }
+    var hasStreamAppeared by remember(serverAttemptKey) { mutableStateOf(false) }
+    var autoTriedServerIndices by remember(
+        session?.tmdbId,
+        session?.season,
+        session?.episode,
+        session?.customUrl
+    ) { mutableStateOf(emptySet<Int>()) }
+    var allServersTimedOut by remember(
+        session?.tmdbId,
+        session?.season,
+        session?.episode,
+        session?.customUrl
+    ) { mutableStateOf(false) }
+    var autoSwitchBanner by remember { mutableStateOf<String?>(null) }
+
+    val handleManualSwitchServer: (Int) -> Unit = { serverIdx ->
+        autoTriedServerIndices = setOf(serverIdx)
+        allServersTimedOut = false
+        autoSwitchBanner = null
+        onSwitchServer(serverIdx)
+    }
+
+    LaunchedEffect(serverAttemptKey, hasStreamAppeared, session?.servers?.size) {
+        val current = session ?: return@LaunchedEffect
+        if (hasStreamAppeared) return@LaunchedEffect
+        delay(SERVER_LOAD_TIMEOUT_MS)
+        if (hasStreamAppeared) return@LaunchedEffect
+        val updatedTried = autoTriedServerIndices + current.activeServerIndex
+        autoTriedServerIndices = updatedTried
+        val nextIdx = resolveNextServerIndex(
+            activeIndex = current.activeServerIndex,
+            serverCount = current.servers.size,
+            triedIndices = updatedTried
+        )
+        if (nextIdx != null) {
+            val nextName = current.servers.getOrNull(nextIdx)?.name.orEmpty()
+            autoSwitchBanner = "لم يستجب السيرفر بعد 35 ثانية، جاري الانتقال إلى $nextName..."
+            onSwitchServer(nextIdx)
+        } else {
+            allServersTimedOut = true
+            autoSwitchBanner = null
+        }
+    }
+
+    LaunchedEffect(autoSwitchBanner) {
+        if (autoSwitchBanner != null) {
+            delay(3500)
+            autoSwitchBanner = null
+        }
+    }
+
+    Box(modifier = modifier.fillMaxSize()) {
+        if (session == null || session.isResolving || session.resolution == null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(CinemaBlack)
             ) {
-                CircularProgressIndicator(
-                    color = CinemaGold,
-                    modifier = Modifier.size(52.dp)
-                )
-                Text(
-                    text = "جاري تجهيز البث لـ ${session?.title ?: "العمل"}...",
-                    color = TextWhite,
-                    fontSize = 18.sp,
-                    fontWeight = FontWeight.Bold
-                )
-                session?.activeServer?.let { srv ->
+                Column(
+                    modifier = Modifier.align(Alignment.Center),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    CircularProgressIndicator(
+                        color = CinemaRed,
+                        modifier = Modifier.size(52.dp)
+                    )
                     Text(
-                        text = srv.name,
-                        color = CinemaGold,
-                        fontSize = 14.sp
+                        text = "جاري تجهيز البث لـ ${session?.title ?: "العمل"}...",
+                        color = TextWhite,
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    session?.activeServer?.let { srv ->
+                        Text(
+                            text = srv.name,
+                            color = CinemaGold,
+                            fontSize = 14.sp
+                        )
+                    }
+                }
+                PlayerPillButton(
+                    text = "رجوع",
+                    icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(24.dp)
+                        .testTag("player_loading_back_button")
+                )
+            }
+        } else {
+            when (val resolution = session.resolution) {
+                is StreamResolution.DirectStream -> {
+                    NativeExoPlayerView(
+                        session = session,
+                        resolution = resolution,
+                        autoPlayNext = autoPlayNext,
+                        subtitleCues = activeSubtitleCues,
+                        subtitleStyle = subtitleStyle,
+                        onOpenSubtitles = { showSubtitlesModal = true },
+                        onBack = onBack,
+                        onSwitchServer = handleManualSwitchServer,
+                        onFallbackToWeb = { onFallbackToWeb(resolution.streamUrl) },
+                        onStreamReady = {
+                            hasStreamAppeared = true
+                            allServersTimedOut = false
+                            autoSwitchBanner = null
+                        },
+                        onNextEpisode = onNextEpisode,
+                        onSaveProgress = onSaveProgress,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+
+                is StreamResolution.WebEmbed -> {
+                    WebEmbedPlayerView(
+                        session = session,
+                        resolution = resolution,
+                        subtitleCues = activeSubtitleCues,
+                        subtitleStyle = subtitleStyle,
+                        allServersTimedOut = allServersTimedOut,
+                        onOpenSubtitles = { showSubtitlesModal = true },
+                        onBack = onBack,
+                        onSwitchServer = handleManualSwitchServer,
+                        onStreamIntercepted = onStreamIntercepted,
+                        onNextEpisode = onNextEpisode,
+                        onSaveProgress = onSaveProgress,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
-            PlayerPillButton(
-                text = "رجوع",
-                icon = Icons.AutoMirrored.Filled.ArrowBack,
-                onClick = onBack,
+        }
+
+        AnimatedVisibility(
+            visible = autoSwitchBanner != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 72.dp, start = 24.dp, end = 24.dp)
+        ) {
+            Box(
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(24.dp)
-                    .testTag("player_loading_back_button")
-            )
-        }
-        return
-    }
-
-    when (val resolution = session.resolution) {
-        is StreamResolution.DirectStream -> {
-            NativeExoPlayerView(
-                session = session,
-                resolution = resolution,
-                autoPlayNext = autoPlayNext,
-                subtitleCues = activeSubtitleCues,
-                subtitleStyle = subtitleStyle,
-                onOpenSubtitles = { showSubtitlesModal = true },
-                onBack = onBack,
-                onSwitchServer = onSwitchServer,
-                onFallbackToWeb = { onFallbackToWeb(resolution.streamUrl) },
-                onNextEpisode = onNextEpisode,
-                onSaveProgress = onSaveProgress,
-                modifier = modifier
-            )
-        }
-
-        is StreamResolution.WebEmbed -> {
-            WebEmbedPlayerView(
-                session = session,
-                resolution = resolution,
-                subtitleCues = activeSubtitleCues,
-                subtitleStyle = subtitleStyle,
-                onOpenSubtitles = { showSubtitlesModal = true },
-                onBack = onBack,
-                onSwitchServer = onSwitchServer,
-                onStreamIntercepted = onStreamIntercepted,
-                onNextEpisode = onNextEpisode,
-                onSaveProgress = onSaveProgress,
-                modifier = modifier
-            )
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(CinemaDark.copy(alpha = 0.92f))
+                    .border(1.dp, CinemaGold.copy(alpha = 0.6f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = autoSwitchBanner.orEmpty(),
+                    color = CinemaGold,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 
-    if (showSubtitlesModal) {
+    if (showSubtitlesModal && session != null && !session.isResolving && session.resolution != null) {
         OnlineSubtitlesModal(
             tracks = subtitleTracks,
             selectedTrack = selectedSubtitleTrack,
@@ -346,7 +445,6 @@ fun PlayerScreen(
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NativeExoPlayerView(
     session: PlayerSession,
@@ -358,6 +456,7 @@ private fun NativeExoPlayerView(
     onBack: () -> Unit,
     onSwitchServer: (Int) -> Unit,
     onFallbackToWeb: () -> Unit,
+    onStreamReady: () -> Unit,
     onNextEpisode: () -> Boolean,
     onSaveProgress: (Long, Long) -> Unit,
     modifier: Modifier = Modifier
@@ -365,7 +464,18 @@ private fun NativeExoPlayerView(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val exoPlayer = remember(resolution.streamUrl, resolution.headers) {
+    val trackSelector = remember(resolution.streamUrl, resolution.headers) {
+        DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .clearVideoSizeConstraints()
+                .setPreferredAudioLanguages("ar", "en")
+                .setPreferredTextLanguages("ar", "en")
+                .setForceHighestSupportedBitrate(false)
+                .build()
+        }
+    }
+
+    val exoPlayer = remember(resolution.streamUrl, resolution.headers, trackSelector) {
         val mergedHeaders = LinkedHashMap<String, String>(resolution.headers)
         if (mergedHeaders.keys.none { it.equals("User-Agent", ignoreCase = true) }) {
             mergedHeaders["User-Agent"] = ServerStreamResolver.USER_AGENT
@@ -381,15 +491,6 @@ private fun NativeExoPlayerView(
             .setUserAgent(mergedHeaders["User-Agent"] ?: ServerStreamResolver.USER_AGENT)
             .setDefaultRequestProperties(mergedHeaders)
 
-        val trackSelector = DefaultTrackSelector(context).apply {
-            parameters = buildUponParameters()
-                .clearVideoSizeConstraints()
-                .setPreferredAudioLanguages("ar", "en")
-                .setPreferredTextLanguages("ar", "en")
-                .setForceHighestSupportedBitrate(false)
-                .build()
-        }
-
         ExoPlayer.Builder(context)
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
@@ -404,6 +505,9 @@ private fun NativeExoPlayerView(
     var showServerMenu by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var seekFeedbackText by remember { mutableStateOf<String?>(null) }
+    var isArabicAudio by remember(resolution.streamUrl) { mutableStateOf(false) }
+    var isEmbeddedSubtitleArabic by remember(resolution.streamUrl) { mutableStateOf(false) }
+    var embeddedSubtitleText by remember(resolution.streamUrl) { mutableStateOf<String?>(null) }
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
@@ -460,14 +564,75 @@ private fun NativeExoPlayerView(
         }
     }
 
-    DisposableEffect(exoPlayer) {
+    LaunchedEffect(trackSelector, isArabicAudio, subtitleStyle.enabled) {
+        val shouldDisableText = isArabicAudio || !subtitleStyle.enabled
+        val builder = trackSelector.buildUponParameters()
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, shouldDisableText)
+        if (!shouldDisableText) {
+            builder.setPreferredTextLanguages("ar", "en")
+        }
+        trackSelector.parameters = builder.build()
+        if (shouldDisableText) {
+            embeddedSubtitleText = null
+        }
+    }
+
+    DisposableEffect(exoPlayer, trackSelector) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) {
+                    onStreamReady()
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                var detectedArabicAudio = false
+                var detectedArabicSub = false
+                for (group in tracks.groups) {
+                    if (group.type == C.TRACK_TYPE_AUDIO) {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSelected(i)) {
+                                val format = group.getTrackFormat(i)
+                                if (isArabicTrackMetadata(format.language, format.label)) {
+                                    detectedArabicAudio = true
+                                }
+                            }
+                        }
+                    } else if (group.type == C.TRACK_TYPE_TEXT) {
+                        for (i in 0 until group.length) {
+                            if (group.isTrackSelected(i)) {
+                                val format = group.getTrackFormat(i)
+                                if (isArabicTrackMetadata(format.language, format.label)) {
+                                    detectedArabicSub = true
+                                }
+                            }
+                        }
+                    }
+                }
+                isArabicAudio = detectedArabicAudio
+                isEmbeddedSubtitleArabic = detectedArabicSub
+                if (detectedArabicAudio) {
+                    embeddedSubtitleText = null
+                    trackSelector.parameters = trackSelector.buildUponParameters()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                }
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                if (isArabicAudio) {
+                    embeddedSubtitleText = null
+                    return
+                }
+                embeddedSubtitleText = extractCueText(cueGroup)
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_READY) {
+                    onStreamReady()
+                }
                 if (playbackState == Player.STATE_ENDED) {
                     onSaveProgress(
                         exoPlayer.duration.coerceAtLeast(0L),
@@ -481,6 +646,10 @@ private fun NativeExoPlayerView(
                         showControls = true
                     }
                 }
+            }
+
+            override fun onRenderedFirstFrame() {
+                onStreamReady()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -629,11 +798,16 @@ private fun NativeExoPlayerView(
                     isFocusableInTouchMode = false
                     descendantFocusability = ViewGroup.FOCUS_BLOCK_DESCENDANTS
                     this.resizeMode = resizeMode
+                    // Hide default ExoPlayer SubtitleView so embedded cues render via SubtitleOverlayView
+                    subtitleView?.visibility = View.GONE
                 }
             },
             update = { view ->
                 if (view.resizeMode != resizeMode) {
                     view.resizeMode = resizeMode
+                }
+                if (view.subtitleView?.visibility != View.GONE) {
+                    view.subtitleView?.visibility = View.GONE
                 }
             },
             modifier = Modifier
@@ -650,11 +824,17 @@ private fun NativeExoPlayerView(
             )
         }
 
-        val activeNativeCue = if (subtitleStyle.enabled) {
+        val activeOnlineCue = if (subtitleStyle.enabled && !isArabicAudio) {
             OnlineSubtitleService.findActiveCue(subtitleCues, currentPosMs, subtitleStyle.offsetMs)
         } else null
+        val unifiedSubtitleText = when {
+            isArabicAudio || !subtitleStyle.enabled -> null
+            isEmbeddedSubtitleArabic -> embeddedSubtitleText?.takeIf { it.isNotBlank() }
+            activeOnlineCue != null -> activeOnlineCue.text
+            else -> embeddedSubtitleText?.takeIf { it.isNotBlank() }
+        }
         SubtitleOverlayView(
-            text = activeNativeCue?.text,
+            text = unifiedSubtitleText,
             style = subtitleStyle,
             controlsVisible = showControls,
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -680,6 +860,82 @@ private fun NativeExoPlayerView(
                     fontSize = 16.sp,
                     fontWeight = FontWeight.Bold
                 )
+            }
+        }
+
+        val sharedProgressFraction = if (durationMs > 0L) {
+            (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+
+        AnimatedVisibility(
+            visible = !showControls && seekFeedbackText != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 20.dp)
+        ) {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(CinemaBlack.copy(alpha = 0.72f))
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = formatDuration(currentPosMs),
+                        color = TextWhite,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    BoxWithConstraints(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(20.dp),
+                        contentAlignment = Alignment.CenterStart
+                    ) {
+                        val thumbSize = 14.dp
+                        val thumbPx = with(density) { thumbSize.toPx() }
+                        val thumbOffsetX = computeSeekbarThumbOffsetPx(
+                            progress = sharedProgressFraction,
+                            trackWidthPx = constraints.maxWidth.toFloat(),
+                            thumbSizePx = thumbPx
+                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(CinemaSurfaceVariant)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(sharedProgressFraction)
+                                    .fillMaxHeight()
+                                    .background(CinemaRed)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .offset { IntOffset(thumbOffsetX, 0) }
+                                .size(thumbSize)
+                                .clip(CircleShape)
+                                .background(CinemaGold)
+                                .border(2.dp, CinemaRed, CircleShape)
+                        )
+                    }
+                    Text(
+                        text = formatDuration(durationMs),
+                        color = TextGray,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
             }
         }
 
@@ -783,12 +1039,6 @@ private fun NativeExoPlayerView(
                             },
                             modifier = Modifier.testTag("player_subtitles_button")
                         )
-                        PlayerPillButton(
-                            text = "وضع الويب",
-                            icon = Icons.Filled.Language,
-                            onClick = onFallbackToWeb,
-                            modifier = Modifier.testTag("player_web_mode_button")
-                        )
                         if (session.servers.isNotEmpty()) {
                             PlayerPillButton(
                                 text = "السيرفرات",
@@ -803,16 +1053,17 @@ private fun NativeExoPlayerView(
                     }
                 }
 
-                // Server Picker Overlay
+                // Vertical Server Picker Overlay
                 if (showServerMenu && session.servers.isNotEmpty()) {
                     Column(
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(top = 64.dp)
+                            .width(240.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(CinemaDark)
                             .border(1.dp, CinemaCardBorder, RoundedCornerShape(16.dp))
-                            .padding(16.dp),
+                            .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
@@ -821,11 +1072,11 @@ private fun NativeExoPlayerView(
                             fontSize = 16.sp,
                             fontWeight = FontWeight.Bold
                         )
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
-                                .heightIn(max = 260.dp)
+                                .fillMaxWidth()
+                                .heightIn(max = 320.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
                             session.servers.forEachIndexed { idx, srv ->
@@ -835,14 +1086,15 @@ private fun NativeExoPlayerView(
                                     onClick = {
                                         showServerMenu = false
                                         onSwitchServer(idx)
-                                    }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
                     }
                 }
 
-                // Bottom Transport HUD on the seekbar line (far right)
+                // Bottom Transport HUD: LTR seekbar on the left, controls anchored on the far right
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -853,78 +1105,82 @@ private fun NativeExoPlayerView(
                         (currentPosMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
                     } else 0f
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        // Rewind, Play/Pause, Forward on the right
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            PlayerIconButton(
-                                icon = Icons.Filled.FastRewind,
-                                contentDescription = "تراجع 10 ثوانٍ",
-                                onClick = { seekBy(-10_000L) },
+                            Text(
+                                text = formatDuration(currentPosMs),
+                                color = TextWhite,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            TvRemoteSeekbar(
+                                progress = progressFraction,
+                                onSeekLeft = { seekBy(-10_000L) },
+                                onSeekRight = { seekBy(10_000L) },
+                                onTogglePlayPause = { togglePlayPause() },
                                 modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("player_rewind_button")
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("player_seekbar")
                             )
-                            PlayerIconButton(
-                                icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
-                                isPrimary = true,
-                                onClick = { togglePlayPause() },
-                                modifier = Modifier
-                                    .size(44.dp)
-                                    .focusRequester(playPauseFocusRequester)
-                                    .testTag("player_play_pause_button")
+
+                            Text(
+                                text = formatDuration(durationMs),
+                                color = TextGray,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            PlayerIconButton(
-                                icon = Icons.Filled.FastForward,
-                                contentDescription = "تقديم 10 ثوانٍ",
-                                onClick = { seekBy(10_000L) },
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .testTag("player_forward_button")
-                            )
-                        }
 
-                        Text(
-                            text = formatDuration(currentPosMs),
-                            color = TextWhite,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                            if (session.currentEpisodeIndex >= 0 &&
+                                session.currentEpisodeIndex + 1 < session.episodes.size
+                            ) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                    PlayerPillButton(
+                                        text = "الحلقة التالية",
+                                        icon = Icons.Filled.SkipNext,
+                                        onClick = { onNextEpisode() },
+                                        modifier = Modifier.testTag("player_next_episode_button")
+                                    )
+                                }
+                            }
 
-                        TvRemoteSeekbar(
-                            progress = progressFraction,
-                            onSeekLeft = { seekBy(-10_000L) },
-                            onSeekRight = { seekBy(10_000L) },
-                            onTogglePlayPause = { togglePlayPause() },
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(32.dp)
-                                .testTag("player_seekbar")
-                        )
-
-                        Text(
-                            text = formatDuration(durationMs),
-                            color = TextGray,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold
-                        )
-
-                        if (session.currentEpisodeIndex >= 0 &&
-                            session.currentEpisodeIndex + 1 < session.episodes.size
-                        ) {
-                            PlayerPillButton(
-                                text = "الحلقة التالية",
-                                icon = Icons.Filled.SkipNext,
-                                onClick = { onNextEpisode() },
-                                modifier = Modifier.testTag("player_next_episode_button")
-                            )
+                            // Rewind, Play/Pause, Forward anchored at the far right of the seekbar line
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                PlayerIconButton(
+                                    icon = Icons.Filled.FastRewind,
+                                    contentDescription = "تراجع 10 ثوانٍ",
+                                    onClick = { seekBy(-10_000L) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("player_rewind_button")
+                                )
+                                PlayerIconButton(
+                                    icon = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                    contentDescription = if (isPlaying) "إيقاف مؤقت" else "تشغيل",
+                                    isPrimary = true,
+                                    onClick = { togglePlayPause() },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .focusRequester(playPauseFocusRequester)
+                                        .testTag("player_play_pause_button")
+                                )
+                                PlayerIconButton(
+                                    icon = Icons.Filled.FastForward,
+                                    contentDescription = "تقديم 10 ثوانٍ",
+                                    onClick = { seekBy(10_000L) },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("player_forward_button")
+                                )
+                            }
                         }
                     }
                 }
@@ -942,71 +1198,76 @@ private fun TvRemoteSeekbar(
     modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
 
-    BoxWithConstraints(
-        modifier = modifier
-            .height(28.dp)
-            .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
-            .onPreviewKeyEvent { event ->
-                if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                when (event.key) {
-                    Key.DirectionLeft, Key.MediaRewind -> {
-                        onSeekLeft()
-                        true
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        BoxWithConstraints(
+            modifier = modifier
+                .height(48.dp)
+                .onFocusChanged { isFocused = it.isFocused }
+                .focusable()
+                .onPreviewKeyEvent { event ->
+                    if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                    when (event.key) {
+                        Key.DirectionLeft, Key.MediaRewind -> {
+                            onSeekLeft()
+                            true
+                        }
+                        Key.DirectionRight, Key.MediaFastForward -> {
+                            onSeekRight()
+                            true
+                        }
+                        Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
+                            onTogglePlayPause()
+                            true
+                        }
+                        else -> false
                     }
-                    Key.DirectionRight, Key.MediaFastForward -> {
-                        onSeekRight()
-                        true
-                    }
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.Spacebar -> {
-                        onTogglePlayPause()
-                        true
-                    }
-                    else -> false
                 }
-            }
-            .clickable { onTogglePlayPause() },
-        contentAlignment = Alignment.CenterStart
-    ) {
-        val barHeight = if (isFocused) 10.dp else 6.dp
-        val clamped = progress.coerceIn(0f, 1f)
-        val trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
-        val thumbSize = if (isFocused) 20.dp else 14.dp
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(barHeight)
-                .clip(RoundedCornerShape(6.dp))
-                .background(CinemaSurfaceVariant)
-                .then(
-                    if (isFocused) {
-                        Modifier.border(1.5.dp, FocusBorderGlow, RoundedCornerShape(6.dp))
-                    } else {
-                        Modifier
-                    }
-                )
+                .clickable { onTogglePlayPause() },
+            contentAlignment = Alignment.CenterStart
         ) {
+            val barHeight = if (isFocused) 10.dp else 6.dp
+            val clamped = progress.coerceIn(0f, 1f)
+            val thumbSize = if (isFocused) 20.dp else 16.dp
+            val thumbPx = with(density) { thumbSize.toPx() }
+            val thumbOffsetX = computeSeekbarThumbOffsetPx(
+                progress = clamped,
+                trackWidthPx = constraints.maxWidth.toFloat(),
+                thumbSizePx = thumbPx
+            )
+
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(clamped)
-                    .fillMaxHeight()
-                    .background(if (isFocused) CinemaGold else CinemaRed)
+                    .fillMaxWidth()
+                    .height(barHeight)
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(CinemaSurfaceVariant)
+                    .then(
+                        if (isFocused) {
+                            Modifier.border(1.5.dp, FocusBorderGlow, RoundedCornerShape(6.dp))
+                        } else {
+                            Modifier
+                        }
+                    )
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clamped)
+                        .fillMaxHeight()
+                        .background(if (isFocused) CinemaGold else CinemaRed)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(thumbOffsetX, 0) }
+                    .size(thumbSize)
+                    .clip(CircleShape)
+                    .background(if (isFocused) TextWhite else CinemaGold)
+                    .border(2.dp, CinemaRed, CircleShape)
             )
         }
-
-        Box(
-            modifier = Modifier
-                .offset {
-                    val x = (clamped * (trackWidthPx - 40f)).roundToInt().coerceAtLeast(0)
-                    IntOffset(x, 0)
-                }
-                .size(thumbSize)
-                .clip(CircleShape)
-                .background(if (isFocused) TextWhite else CinemaGold)
-                .border(2.dp, CinemaRed, CircleShape)
-        )
     }
 }
 
@@ -1083,7 +1344,8 @@ private fun PlayerPillButton(
 private fun ServerChip(
     text: String,
     active: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var isFocused by remember { mutableStateOf(false) }
     Surface(
@@ -1099,20 +1361,27 @@ private fun ServerChip(
             width = if (isFocused) 2.dp else 1.dp,
             color = if (isFocused) FocusBorderGlow else Color.Transparent
         ),
-        modifier = Modifier
+        modifier = modifier
             .height(48.dp)
             .onFocusChanged { isFocused = it.isFocused }
     ) {
         Box(
-            contentAlignment = Alignment.Center,
-            modifier = Modifier.padding(horizontal = 14.dp)
+            contentAlignment = Alignment.CenterStart,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp)
         ) {
-            Text(text = text, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(
+                text = text,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun WebEmbedPlayerView(
@@ -1120,6 +1389,7 @@ private fun WebEmbedPlayerView(
     resolution: StreamResolution.WebEmbed,
     subtitleCues: List<SubtitleCue>,
     subtitleStyle: SubtitleStylePrefs,
+    allServersTimedOut: Boolean = false,
     onOpenSubtitles: () -> Unit,
     onBack: () -> Unit,
     onSwitchServer: (Int) -> Unit,
@@ -1681,20 +1951,45 @@ private fun WebEmbedPlayerView(
                 .testTag("web_embed_sniffer")
         )
 
-        // شاشة سوداء ودائرة حمراء تدور فقط
+        // شاشة سوداء ودائرة حمراء تدور فقط (بدون إظهار وضع الويب أبداً)
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
-            CircularProgressIndicator(
-                color = CinemaRed,
-                strokeWidth = 4.dp,
-                modifier = Modifier
-                    .size(56.dp)
-                    .testTag("web_embed_loading_spinner")
-            )
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                CircularProgressIndicator(
+                    color = CinemaRed,
+                    strokeWidth = 4.dp,
+                    modifier = Modifier
+                        .size(56.dp)
+                        .testTag("web_embed_loading_spinner")
+                )
+                if (allServersTimedOut) {
+                    Text(
+                        text = "لم يستجب أي سيرفر، اختر سيرفراً آخر يدوياً",
+                        color = TextWhite,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    if (session.servers.size > 1) {
+                        PlayerPillButton(
+                            text = "فتح السيرفرات",
+                            icon = Icons.Filled.Dns,
+                            onClick = {
+                                showControls = true
+                                showServers = true
+                                scheduleAutoHide()
+                            },
+                            modifier = Modifier.testTag("web_embed_retry_servers_button")
+                        )
+                    }
+                }
+            }
         }
 
         val activeWebCue = if (subtitleStyle.enabled) {
@@ -1772,7 +2067,7 @@ private fun WebEmbedPlayerView(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${resolution.serverName} • وضع الويب",
+                                    text = resolution.serverName,
                                     color = CinemaGold,
                                     fontSize = 12.sp
                                 )
@@ -1814,11 +2109,16 @@ private fun WebEmbedPlayerView(
                     }
 
                     if (showServers) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        Column(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier
-                                .heightIn(max = 240.dp)
+                                .align(Alignment.End)
+                                .width(240.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(CinemaDark)
+                                .border(1.dp, CinemaCardBorder, RoundedCornerShape(14.dp))
+                                .padding(12.dp)
+                                .heightIn(max = 280.dp)
                                 .verticalScroll(rememberScrollState())
                         ) {
                             session.servers.forEachIndexed { idx, srv ->
@@ -1828,7 +2128,8 @@ private fun WebEmbedPlayerView(
                                     onClick = {
                                         showServers = false
                                         onSwitchServer(idx)
-                                    }
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             }
                         }
@@ -1890,3 +2191,68 @@ private fun formatDuration(ms: Long): String {
         "%02d:%02d".format(minutes, seconds)
     }
 }
+
+private val EMBEDDED_HTML_TAG_REGEX = Regex("""<[^>]+>""")
+private val EMBEDDED_ASS_TAG_REGEX = Regex("""\{\\[^}]*\}""")
+
+internal fun isArabicTrackMetadata(language: String?, label: String?): Boolean {
+    val lang = language?.trim()?.lowercase().orEmpty()
+    if (lang == "ar" || lang == "ara" || lang.startsWith("ar-") || lang.startsWith("ar_") || lang.contains("arabic")) {
+        return true
+    }
+    val lbl = label?.trim()?.lowercase().orEmpty()
+    if (lbl.contains("arabic") || lbl.contains("العربية") || lbl.contains("عربي") || lbl.contains("مدبلج")) {
+        return true
+    }
+    return Regex("""(^|[^a-z])(ar|ara)([^a-z]|$)""").containsMatchIn(lbl)
+}
+
+private fun extractCueText(cueGroup: CueGroup): String? {
+    val lines = cueGroup.cues.mapNotNull { cue ->
+        cue.text?.toString()
+            ?.replace("\\N", "\n")
+            ?.replace("\\n", "\n")
+            ?.replace(EMBEDDED_ASS_TAG_REGEX, "")
+            ?.replace(EMBEDDED_HTML_TAG_REGEX, "")
+            ?.replace("&amp;", "&")
+            ?.replace("&lt;", "<")
+            ?.replace("&gt;", ">")
+            ?.replace("&quot;", "\"")
+            ?.replace("&#39;", "'")
+            ?.replace("&nbsp;", " ")
+            ?.lines()
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?.joinToString("\n")
+            ?.takeIf { it.isNotBlank() }
+    }
+    return lines.takeIf { it.isNotEmpty() }?.joinToString("\n")
+}
+
+internal fun computeSeekbarThumbOffsetPx(
+    progress: Float,
+    trackWidthPx: Float,
+    thumbSizePx: Float
+): Int {
+    val clampedProgress = progress.coerceIn(0f, 1f)
+    val safeTrackWidth = trackWidthPx.coerceAtLeast(0f)
+    val safeThumbSize = thumbSizePx.coerceAtLeast(0f)
+    val maxOffsetPx = (safeTrackWidth - safeThumbSize).roundToInt().coerceAtLeast(0)
+    return (clampedProgress * maxOffsetPx).roundToInt().coerceIn(0, maxOffsetPx)
+}
+
+internal const val SERVER_LOAD_TIMEOUT_MS = 35_000L
+
+internal fun resolveNextServerIndex(
+    activeIndex: Int,
+    serverCount: Int,
+    triedIndices: Set<Int>
+): Int? {
+    if (serverCount <= 1) return null
+    for (step in 1 until serverCount) {
+        val candidate = (activeIndex + step) % serverCount
+        if (candidate !in triedIndices) return candidate
+    }
+    return null
+}
+

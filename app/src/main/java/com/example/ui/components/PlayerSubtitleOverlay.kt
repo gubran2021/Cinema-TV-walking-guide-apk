@@ -53,6 +53,10 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -108,24 +112,62 @@ fun SubtitleOverlayView(
                     .testTag("player_subtitle_overlay"),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
+                OutlinedSubtitleText(
                     text = text.orEmpty(),
-                    style = TextStyle(
-                        color = textColor,
-                        fontSize = style.fontSizeSp.sp,
-                        lineHeight = (style.fontSizeSp + 9).sp,
-                        fontWeight = FontWeight.Bold,
-                        textAlign = TextAlign.Center,
-                        textDirection = TextDirection.ContentOrRtl,
-                        shadow = Shadow(
-                            color = Color.Black,
-                            offset = Offset(2f, 2f),
-                            blurRadius = 6f
-                        )
-                    )
+                    textColor = textColor,
+                    fontSizeSp = style.fontSizeSp
                 )
             }
         }
+    }
+}
+
+@Composable
+fun OutlinedSubtitleText(
+    text: String,
+    textColor: Color,
+    fontSizeSp: Int,
+    modifier: Modifier = Modifier
+) {
+    val density = LocalDensity.current
+    val strokeWidthPx = with(density) {
+        (fontSizeSp * 0.13f).coerceIn(2.5f, 6.0f).dp.toPx()
+    }
+    val baseStyle = TextStyle(
+        fontSize = fontSizeSp.sp,
+        lineHeight = (fontSizeSp + 9).sp,
+        fontWeight = FontWeight.Bold,
+        textAlign = TextAlign.Center,
+        textDirection = TextDirection.ContentOrRtl
+    )
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        // Black outline + soft drop shadow layer
+        Text(
+            text = text,
+            style = baseStyle.copy(
+                color = Color.Black,
+                drawStyle = Stroke(
+                    width = strokeWidthPx,
+                    miter = 4f,
+                    join = StrokeJoin.Round,
+                    cap = StrokeCap.Round
+                ),
+                shadow = Shadow(
+                    color = Color.Black.copy(alpha = 0.85f),
+                    offset = Offset(2f, 3f),
+                    blurRadius = 5f
+                )
+            )
+        )
+        // Foreground solid text layer
+        Text(
+            text = text,
+            style = baseStyle.copy(color = textColor)
+        )
     }
 }
 
@@ -221,21 +263,10 @@ fun OnlineSubtitlesModal(
                             .background(Color.Black.copy(alpha = style.bgOpacity))
                             .padding(horizontal = 16.dp, vertical = 7.dp)
                     ) {
-                        Text(
+                        OutlinedSubtitleText(
                             text = if (style.enabled) "معاينة حجم وشكل الترجمة العربية" else "الترجمة متوقفة حالياً",
-                            style = TextStyle(
-                                color = if (style.enabled) previewColor else TextGray,
-                                fontSize = style.fontSizeSp.sp,
-                                lineHeight = (style.fontSizeSp + 9).sp,
-                                fontWeight = FontWeight.Bold,
-                                textAlign = TextAlign.Center,
-                                textDirection = TextDirection.ContentOrRtl,
-                                shadow = Shadow(
-                                    color = Color.Black.copy(alpha = 0.95f),
-                                    offset = Offset(1.5f, 1.5f),
-                                    blurRadius = 4f
-                                )
-                            )
+                            textColor = if (style.enabled) previewColor else TextGray,
+                            fontSizeSp = style.fontSizeSp
                         )
                     }
                 }
