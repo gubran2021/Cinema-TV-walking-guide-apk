@@ -1250,4 +1250,77 @@ class ExampleUnitTest {
         )
     }
 
+    @Test
+    fun testTvSeriesStreamExtractionAndFallback() {
+        // Subbed TV/anime master video playlists must NOT be mistaken for subtitle playlists
+        assertFalse(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/tv/1399/1/2/sub/master.m3u8"))
+        assertTrue(NativeStreamSniffer.isDirectMediaUrl("https://cdn.example.com/tv/1399/1/2/sub/master.m3u8"))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/tv/1399/main/subs/er-cc-1/index.m3u8"))
+        assertTrue(NativeStreamSniffer.isSubtitlePlaylistUrl("https://cdn.example.com/tv/1399/subs/ar.m3u8"))
+
+        // Protocol-relative, hex-escaped, and relative proxy URLs resolve against baseUrl
+        val tvPayload = """
+            {
+              "a": "//cdn.example.com/tv/1399/2/3/master.m3u8",
+              "b": "/m3u8-proxy?url=https%3A%2F%2Fcdn2.example.com%2Fep3.m3u8",
+              "c": "https:\x2F\x2Fcdn3.example.com\x2Ftv\x2Fep3.mp4"
+            }
+        """.trimIndent()
+        val extracted = NativeStreamSniffer.extractMediaUrlsFromText(
+            rawText = tvPayload,
+            baseUrl = "https://player.cinezo.live/embed/tv/1399/2/3"
+        )
+        assertTrue(extracted.contains("https://cdn.example.com/tv/1399/2/3/master.m3u8"))
+        assertTrue(extracted.contains("https://player.cinezo.live/m3u8-proxy?url=https%3A%2F%2Fcdn2.example.com%2Fep3.m3u8"))
+        assertTrue(extracted.contains("https://cdn3.example.com/tv/ep3.mp4"))
+
+        // Multi-episode TV JSON matches only the requested season & episode
+        val episodesJson = """
+            {
+              "episodes": [
+                {"season": 1, "episode": 1, "url": "https://cdn.example.com/tv/s1e1/master.m3u8"},
+                {"season": 2, "episode": 5, "url": "https://cdn.example.com/tv/s2e5/master.m3u8"}
+              ]
+            }
+        """.trimIndent()
+        val epParsed = com.example.data.extractor.VidzeeApiExtractor.parseStreamsJson(
+            rawJson = episodesJson,
+            userAgent = "Chrome-UA",
+            targetSeason = 2,
+            targetEpisode = 5
+        )
+        assertEquals(1, epParsed.size)
+        assertEquals("https://cdn.example.com/tv/s2e5/master.m3u8", epParsed[0].streamUrl)
+
+        // Chunklist playlists wait during initial window, then work as fallback if no master arrived
+        val resolver = com.example.data.extractor.ServerStreamResolver
+        val chunklistUrl = "https://cdn.example.com/tv/1399/2/5/chunklist_b2000000.m3u8"
+        assertNull(
+            resolver.buildInterceptedDirectResolution(
+                rawUrl = chunklistUrl,
+                requestHeaders = mapOf("Referer" to "https://vidqueen.st/"),
+                cookieHeader = null,
+                pageUrl = "https://vidqueen.st/embed/tv/1399/2/5?autoplay=true",
+                serverName = "VidQueen Server",
+                serverId = "vidqueen",
+                userAgent = "Chrome-UA",
+                failedDirectUrls = emptySet(),
+                allowChunklistFallback = false
+            )
+        )
+        val chunkFallback = resolver.buildInterceptedDirectResolution(
+            rawUrl = chunklistUrl,
+            requestHeaders = mapOf("Referer" to "https://vidqueen.st/"),
+            cookieHeader = null,
+            pageUrl = "https://vidqueen.st/embed/tv/1399/2/5?autoplay=true",
+            serverName = "VidQueen Server",
+            serverId = "vidqueen",
+            userAgent = "Chrome-UA",
+            failedDirectUrls = emptySet(),
+            allowChunklistFallback = true
+        )
+        assertNotNull(chunkFallback)
+        assertEquals(chunklistUrl, chunkFallback?.streamUrl)
+    }
+
 }

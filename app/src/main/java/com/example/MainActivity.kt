@@ -227,19 +227,21 @@ fun CinemaApp() {
         val initialIdx = initialServerId?.let { id ->
             orderedServers.indexOfFirst { it.id == id }.takeIf { it >= 0 }
         } ?: 0
+        val safeSeason = season.coerceAtLeast(1)
+        val safeEpisode = episode.coerceAtLeast(1)
         val epIndex = if (isTv && episodes.isNotEmpty()) {
-            episodes.indexOfFirst { it.season == season && it.episode == episode }
+            episodes.indexOfFirst { it.season == safeSeason && it.episode == safeEpisode }
         } else {
             -1
         }
-        val subtitle = if (isTv) "الموسم $season • الحلقة $episode" else ""
+        val subtitle = if (isTv) "الموسم $safeSeason • الحلقة $safeEpisode" else ""
         playerSession = PlayerSession(
             tmdbId = tmdbId,
             title = title,
             subtitle = subtitle,
             isTv = isTv,
-            season = season,
-            episode = episode,
+            season = safeSeason,
+            episode = safeEpisode,
             posterPath = posterPath,
             backdropPath = backdropPath,
             customUrl = customUrl,

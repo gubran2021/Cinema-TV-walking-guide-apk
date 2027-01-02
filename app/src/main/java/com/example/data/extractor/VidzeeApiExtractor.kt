@@ -67,7 +67,13 @@ object VidzeeApiExtractor {
                 "$CORE_BASE_URL/movie/$tmdbId"
             }
             val endpoint = "$basePath?s=$slug&e=0"
-            val fetched = fetchEndpoint(callClient, endpoint, userAgent)
+            val fetched = fetchEndpoint(
+                client = callClient,
+                endpoint = endpoint,
+                userAgent = userAgent,
+                targetSeason = if (isTv) season.coerceAtLeast(1) else null,
+                targetEpisode = if (isTv) episode.coerceAtLeast(1) else null
+            )
             fetched.forEach { stream ->
                 val existing = results[stream.streamUrl]
                 results[stream.streamUrl] = if (existing != null) {
@@ -88,7 +94,9 @@ object VidzeeApiExtractor {
     private fun fetchEndpoint(
         client: OkHttpClient,
         endpoint: String,
-        userAgent: String
+        userAgent: String,
+        targetSeason: Int? = null,
+        targetEpisode: Int? = null
     ): List<SniffedStream> {
         val headerPairs = listOf(
             DEFAULT_REFERER to DEFAULT_ORIGIN,
@@ -111,7 +119,12 @@ object VidzeeApiExtractor {
                     if (body.isEmpty() || (!body.startsWith("{") && !body.startsWith("["))) {
                         return@use emptyList()
                     }
-                    parseStreamsJson(body, userAgent)
+                    parseStreamsJson(
+                        rawJson = body,
+                        userAgent = userAgent,
+                        targetSeason = targetSeason,
+                        targetEpisode = targetEpisode
+                    )
                 }
             }.getOrDefault(emptyList())
             if (parsed.isNotEmpty()) return parsed
@@ -126,7 +139,9 @@ object VidzeeApiExtractor {
      */
     internal fun parseStreamsJson(
         rawJson: String,
-        userAgent: String
+        userAgent: String,
+        targetSeason: Int? = null,
+        targetEpisode: Int? = null
     ): List<SniffedStream> {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) return emptyList()
@@ -134,8 +149,8 @@ object VidzeeApiExtractor {
         val found = mutableListOf<SniffedStream>()
         val root = runCatching { anyAdapter.fromJson(trimmed) }.getOrNull() ?: return emptyList()
         when (root) {
-            is List<*> -> collectFromList(root, emptyMap(), userAgent, found)
-            is Map<*, *> -> collectFromMap(root, emptyMap(), userAgent, found)
+            is List<*> -> collectFromList(root, emptyMap(), userAgent, targetSeason, targetEpisode, found)
+            is Map<*, *> -> collectFromMap(root, emptyMap(), userAgent, targetSeason, targetEpisode, found)
         }
 
         return found
@@ -143,10 +158,18 @@ object VidzeeApiExtractor {
             .sortedByDescending { NativeStreamSniffer.streamQualityScore(it.streamUrl) }
     }
 
+    private fun extractOptionalInt(value: Any?): Int? = when (value) {
+        is Number -> value.toInt()
+        is String -> value.trim().toIntOrNull()
+        else -> null
+    }
+
     private fun collectFromMap(
         map: Map<*, *>,
         inheritedHeaders: Map<String, String>,
         userAgent: String,
+        targetSeason: Int?,
+        targetEpisode: Int?,
         out: MutableList<SniffedStream>
     ) {
         // Skip encrypted payload blobs (e=1 fallback)
@@ -155,6 +178,12 @@ object VidzeeApiExtractor {
         ) {
             return
         }
+
+        // If a multi-episode payload tags entries with season/episode numbers, match only the requested one
+        val entrySeason = extractOptionalInt(map["season"] ?: map["season_number"] ?: map["seasonNumber"])
+        val entryEpisode = extractOptionalInt(map["episode"] ?: map["episode_number"] ?: map["episodeNumber"])
+        if (targetSeason != null && entrySeason != null && entrySeason != targetSeason) return
+        if (targetEpisode != null && entryEpisode != null && entryEpisode != targetEpisode) return
 
         val mergedHeaders = HashMap<String, String>(inheritedHeaders)
         val headersObj = map["headers"] as? Map<*, *>
@@ -174,7 +203,9 @@ object VidzeeApiExtractor {
                     raw.startsWith("https://", ignoreCase = true) ||
                     raw.startsWith("//") -> raw
                 raw.startsWith("/m3u8-proxy", ignoreCase = true) ||
-                    raw.startsWith("/hls-proxy", ignoreCase = true) -> "$CORE_ORIGIN$raw"
+                    raw.startsWith("/hls-proxy", ignoreCase = true) ||
+                    raw.startsWith("/proxy/m3u8", ignoreCase = true) ||
+                    raw.startsWith("/proxy/hls", ignoreCase = true) -> "$CORE_ORIGIN$raw"
                 else -> ""
             }
             if (candidateUrl.isNotEmpty()) {
@@ -215,11 +246,14 @@ object VidzeeApiExtractor {
             }
         }
 
-        val nestedKeys = listOf("sources", "streams", "data", "links", "results", "playlist")
+        val nestedKeys = listOf(
+            "sources", "streams", "data", "links", "results", "playlist",
+            "servers", "providers", "episodes", "seasons", "items", "media", "files"
+        )
         for (key in nestedKeys) {
             when (val nested = map[key]) {
-                is List<*> -> collectFromList(nested, mergedHeaders, userAgent, out)
-                is Map<*, *> -> collectFromMap(nested, mergedHeaders, userAgent, out)
+                is List<*> -> collectFromList(nested, mergedHeaders, userAgent, targetSeason, targetEpisode, out)
+                is Map<*, *> -> collectFromMap(nested, mergedHeaders, userAgent, targetSeason, targetEpisode, out)
             }
         }
     }
@@ -228,11 +262,13 @@ object VidzeeApiExtractor {
         list: List<*>,
         inheritedHeaders: Map<String, String>,
         userAgent: String,
+        targetSeason: Int?,
+        targetEpisode: Int?,
         out: MutableList<SniffedStream>
     ) {
         for (item in list) {
             if (item is Map<*, *>) {
-                collectFromMap(item, inheritedHeaders, userAgent, out)
+                collectFromMap(item, inheritedHeaders, userAgent, targetSeason, targetEpisode, out)
             }
         }
     }

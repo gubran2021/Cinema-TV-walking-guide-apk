@@ -74,8 +74,15 @@ fun EpisodePickerModal(
     var episodes by remember { mutableStateOf<List<TvEpisode>>(emptyList()) }
     var isLoadingEpisodes by remember { mutableStateOf(false) }
 
-    // Total seasons from tvDetails or at least 1
-    val seasonsCount = maxOf(1, tvDetails.numberOfSeasons)
+    // Use actual positive season numbers from TMDB when available, falling back to 1..numberOfSeasons
+    val availableSeasonNumbers = remember(tvDetails.seasons, tvDetails.numberOfSeasons) {
+        val realSeasons = tvDetails.seasons
+            .filter { it.seasonNumber > 0 && it.episodeCount > 0 }
+            .map { it.seasonNumber }
+            .distinct()
+            .sorted()
+        realSeasons.ifEmpty { (1..maxOf(1, tvDetails.numberOfSeasons)).toList() }
+    }
 
     LaunchedEffect(selectedSeasonNum) {
         isLoadingEpisodes = true
@@ -148,8 +155,7 @@ fun EpisodePickerModal(
                     contentPadding = PaddingValues(horizontal = 4.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    items(seasonsCount) { index ->
-                        val seasonNum = index + 1
+                    items(availableSeasonNumbers, key = { it }) { seasonNum ->
                         val isSeasonSelected = seasonNum == selectedSeasonNum
                         var isFocused by remember { mutableStateOf(false) }
 

@@ -162,9 +162,20 @@ object NativeStreamSniffer {
     fun isSubtitlePlaylistUrl(url: String): Boolean {
         val lower = url.lowercase()
         val pathWithoutQuery = lower.substringBefore('?').substringBefore('#')
+        val isSubbedVideoMaster = (pathWithoutQuery.endsWith("/master.m3u8") ||
+            pathWithoutQuery.endsWith("/master.txt") ||
+            lower.contains("type=video") ||
+            lower.contains("mime=video")) &&
+            !lower.contains("main/subs/") &&
+            !lower.contains("/subs/") &&
+            !lower.contains("/subtitles/") &&
+            !lower.contains("/subtitle/") &&
+            !lower.contains("/captions/") &&
+            !lower.contains("/caption/") &&
+            !lower.contains("er-cc-")
         if (lower.contains("main/subs/") ||
             lower.contains("/subs/") ||
-            lower.contains("/sub/") ||
+            (lower.contains("/sub/") && !isSubbedVideoMaster) ||
             lower.contains("/subtitles/") ||
             lower.contains("/subtitle/") ||
             lower.contains("/captions/") ||
@@ -648,7 +659,12 @@ object NativeStreamSniffer {
     }
 
     private val TEXT_MEDIA_URL_REGEX = Regex(
-        """https?://[^"'\s<>(){}\[\]]+(?:\.m3u8|%2em3u8|\.mpd|%2empd|\.mp4|%2emp4|\.mkv|%2emkv|\.webm|%2ewebm|/master\.txt|/hls\.txt|/playlist\.txt|/index\.txt|/manifest\.txt|/stream\.txt|/video\.txt|/main\.txt|/play\.txt|/m3u8-proxy|/hls-proxy|/m3u8_proxy|/hls_proxy|format=hls|format=m3u8|type=hls|type=m3u8|mime_type=video)[^"'\s<>(){}\[\]]*""",
+        """(?:https?:)?//[^"'\s<>(){}\[\]]+(?:\.m3u8|%2em3u8|\.mpd|%2empd|\.mp4|%2emp4|\.mkv|%2emkv|\.webm|%2ewebm|/master\.txt|/hls\.txt|/playlist\.txt|/index\.txt|/manifest\.txt|/stream\.txt|/video\.txt|/main\.txt|/play\.txt|/m3u8-proxy|/hls-proxy|/m3u8_proxy|/hls_proxy|/proxy/m3u8|/proxy/hls|format=hls|format=m3u8|type=hls|type=m3u8|mime_type=video)[^"'\s<>(){}\[\]]*""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val RELATIVE_PROXY_URL_REGEX = Regex(
+        """/(?:m3u8-proxy|hls-proxy|m3u8_proxy|hls_proxy|proxy/m3u8|proxy/hls)\?[^"'\s<>(){}\[\]]+""",
         RegexOption.IGNORE_CASE
     )
 
@@ -659,8 +675,9 @@ object NativeStreamSniffer {
 
     /**
      * Extracts valid, non-audio/non-subtitle video URLs from raw JSON/HTML/JS response text.
+     * Resolves protocol-relative and relative proxy URLs against [baseUrl] when provided.
      */
-    fun extractMediaUrlsFromText(rawText: String): List<String> {
+    fun extractMediaUrlsFromText(rawText: String, baseUrl: String? = null): List<String> {
         if (rawText.isBlank()) return emptyList()
         val unescaped = rawText
             .replace("\\/", "/")
@@ -668,12 +685,29 @@ object NativeStreamSniffer {
             .replace("\\u0026", "&", ignoreCase = true)
             .replace("\\u003D", "=", ignoreCase = true)
             .replace("\\u003F", "?", ignoreCase = true)
+            .replace("\\u003A", ":", ignoreCase = true)
+            .replace("\\x2F", "/", ignoreCase = true)
+            .replace("\\x26", "&", ignoreCase = true)
+            .replace("\\x3D", "=", ignoreCase = true)
+            .replace("\\x3F", "?", ignoreCase = true)
+            .replace("\\x3A", ":", ignoreCase = true)
 
+        val baseOrigin = baseUrl?.takeIf { it.isNotBlank() }?.let { extractOrigin(it) }
         val candidates = linkedSetOf<String>()
         for (match in TEXT_MEDIA_URL_REGEX.findAll(unescaped)) {
             val cleaned = normalizeStreamUrl(match.value.trimEnd(',', ';', '\\', '.'))
             if (isDirectMediaUrl(cleaned) && !isAudioOnlyUrl(cleaned) && !isSubtitlePlaylistUrl(cleaned)) {
                 candidates.add(cleaned)
+            }
+        }
+        if (!baseOrigin.isNullOrBlank()) {
+            for (match in RELATIVE_PROXY_URL_REGEX.findAll(unescaped)) {
+                val raw = match.value.trimEnd(',', ';', '\\', '.')
+                val absolute = "$baseOrigin$raw"
+                val alreadyAbsolute = candidates.any { it.contains(raw, ignoreCase = true) }
+                if (!alreadyAbsolute && isDirectMediaUrl(absolute) && !isAudioOnlyUrl(absolute) && !isSubtitlePlaylistUrl(absolute)) {
+                    candidates.add(absolute)
+                }
             }
         }
         // Only fall back to standalone percent-encoded URLs (not already captured inside a proxy URL)

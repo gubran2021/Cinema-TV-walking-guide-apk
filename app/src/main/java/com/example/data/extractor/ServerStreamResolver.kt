@@ -284,7 +284,8 @@ object ServerStreamResolver {
         failedDirectUrls: Set<String>,
         failedDirectServerIds: Set<String> = emptySet(),
         allowFallbackForVidly: Boolean = false,
-        mimeTypeOverride: String? = null
+        mimeTypeOverride: String? = null,
+        allowChunklistFallback: Boolean = false
     ): StreamResolution.DirectStream? {
         if (serverId.isNotBlank() && serverId in failedDirectServerIds) return null
         val normalized = NativeStreamSniffer.normalizeStreamUrl(rawUrl)
@@ -307,7 +308,7 @@ object ServerStreamResolver {
         val lower = NativeStreamSniffer.decodeUrlHints(normalized)
         val isChunklist = lower.contains("chunklist")
         val isLowQualityVariant = Regex("""\b(240|360|480)p?\.m3u8""").containsMatchIn(lower)
-        if (isChunklist || isLowQualityVariant) return null
+        if ((isChunklist && !allowChunklistFallback) || isLowQualityVariant) return null
 
         // For Vidly Pro, lock onto main/master.m3u8 or master.m3u8 first so secondary playlists
         // never prematurely tear down the WebView before the real master stream loads.

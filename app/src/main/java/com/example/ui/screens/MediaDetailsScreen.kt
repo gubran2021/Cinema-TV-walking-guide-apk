@@ -141,6 +141,15 @@ fun MediaDetailsScreen(
                 tvDetails = repository.getTvDetails(item.id).getOrNull()
                 isLoading = false
             }
+            val validSeasons = tvDetails?.seasons
+                ?.filter { it.seasonNumber > 0 && it.episodeCount > 0 }
+                ?.map { it.seasonNumber }
+                ?.sorted()
+                .orEmpty()
+            if (validSeasons.isNotEmpty() && selectedSeason !in validSeasons) {
+                selectedSeason = validSeasons.first()
+                selectedEpisode = 1
+            }
         } else {
             if (movieDetails == null) {
                 isLoading = true
