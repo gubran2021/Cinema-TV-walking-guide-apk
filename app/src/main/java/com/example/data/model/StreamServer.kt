@@ -50,9 +50,9 @@ data class StreamServer(
                 id = "cinezo",
                 name = "Cinezo Server (سيرفر 3)",
                 description = "مشغل حديث يدعم الأفلام والمسلسلات والأنمي بدقة ممتازة",
-                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}",
-                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}",
-                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}"
+                movieUrlPattern = "https://player.cinezo.live/embed/movie/{id}?autoplay=false&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff",
+                tvUrlPattern = "https://player.cinezo.live/embed/tv/{id}/{s}/{e}?autoplay=false&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff",
+                animeUrlPattern = "https://player.cinezo.live/embed/anime/{id}/{e}?autoplay=false&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff"
             ),
             StreamServer(
                 id = "vidup",

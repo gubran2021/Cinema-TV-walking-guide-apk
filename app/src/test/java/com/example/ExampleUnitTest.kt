@@ -44,7 +44,8 @@ class ExampleUnitTest {
 
         val cinezo = links.find { it.serverId == "cinezo" }
         assertTrue(cinezo != null)
-        assertEquals("https://player.cinezo.live/embed/movie/$tmdbId", cinezo?.embedUrl)
+        val expectedCinezoParams = "autoplay=false&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff"
+        assertEquals("https://player.cinezo.live/embed/movie/$tmdbId?$expectedCinezoParams", cinezo?.embedUrl)
     }
 
     @Test
@@ -68,12 +69,13 @@ class ExampleUnitTest {
         val vidzee = links.find { it.serverId == "vidzee" }
         assertEquals("https://vidzee.site/embed/tv/$tmdbId/$season/$episode?autoplay=true", vidzee?.embedUrl)
 
+        val expectedCinezoParams = "autoplay=false&poster=true&chromecast=true&servericon=true&setting=true&pip=true&font=Roboto&fontcolor=6f63ff&fontsize=20&opacity=0.5&primarycolor=e8b86d&secondarycolor=0a0a12&iconcolor=ffffff"
         val cinezoTv = links.find { it.serverId == "cinezo" }
-        assertEquals("https://player.cinezo.live/embed/tv/$tmdbId/$season/$episode", cinezoTv?.embedUrl)
+        assertEquals("https://player.cinezo.live/embed/tv/$tmdbId/$season/$episode?$expectedCinezoParams", cinezoTv?.embedUrl)
 
         val cinezoServer = com.example.data.model.StreamServer.findById("cinezo")
         assertEquals(
-            "https://player.cinezo.live/embed/anime/$tmdbId/$episode",
+            "https://player.cinezo.live/embed/anime/$tmdbId/$episode?$expectedCinezoParams",
             cinezoServer?.getStreamUrl(tmdbId = tmdbId, season = season, episode = episode, isTv = true, isAnime = true)
         )
     }
